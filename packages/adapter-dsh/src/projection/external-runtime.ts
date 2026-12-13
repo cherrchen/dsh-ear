@@ -61,6 +61,7 @@ export const externalAgentRuntimeProjectionSchema = z.object({
   lastTurnOutcome: z.custom<TurnOutcome>().optional(),
   title: z.string().optional(),
   usage: z.custom<ReportedUsage>().optional(),
+  promotedSessionId: z.string().optional(),
 }) as unknown as z.ZodType<ExternalAgentRuntimeProjection>
 
 const EMPTY: ExternalAgentRuntimeProjection = Object.freeze({
@@ -72,7 +73,8 @@ const EMPTY: ExternalAgentRuntimeProjection = Object.freeze({
 })
 
 /** Record suffixes this unit consumes; `output` and unknown kinds fold to nothing. */
-type RecordKind = 'binding' | 'capabilities' | 'status' | 'session' | 'turn' | 'permission' | 'output'
+type RecordKind =
+  'binding' | 'capabilities' | 'status' | 'session' | 'turn' | 'permission' | 'output' | 'promotion'
 
 function recordKindOf(event: SessionEvent): RecordKind | undefined {
   if (event.ignorable !== true) return undefined
@@ -87,6 +89,7 @@ function recordKindOf(event: SessionEvent): RecordKind | undefined {
     case 'turn':
     case 'permission':
     case 'output':
+    case 'promotion':
       return kind
     default:
       return undefined
@@ -100,6 +103,8 @@ interface EventRecord {
     readonly status?: string
   }
   readonly capabilities?: AgentCapabilities
+  /** Promotion marker written on the promoted NATIVE session. */
+  readonly sessionId?: string
 }
 
 function pendingOf(request: PermissionRequest): ExternalPendingPermission {
@@ -179,6 +184,11 @@ function foldRecord(
         default:
           return state
       }
+    }
+    case 'promotion': {
+      const promoted = record.sessionId
+      if (promoted === undefined || promoted === '' || state.promotedSessionId === promoted) return state
+      return { ...state, promotedSessionId: promoted }
     }
     case 'turn': {
       const event = record.event

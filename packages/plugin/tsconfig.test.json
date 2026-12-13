@@ -15,6 +15,7 @@
     "test/client-surfaces.dom.spec.tsx",
     "test/client-surfaces.spec.tsx",
     "test/client-views.spec.tsx",
-    "test/support/ui-primitives-stub.ts"
+    "test/support/ui-primitives-stub.ts",
+    "test/client-runtime-settings.dom.spec.tsx"
   ]
 }

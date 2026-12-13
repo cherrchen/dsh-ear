@@ -179,7 +179,7 @@ describe('plugin-absent window after `dsh plugin remove` (G6.1c)', () => {
 
     // FAIL CLOSED: `session/prompt` resolves the agent through
     // resumeObserved → composeAgent(presetForObservation) →
-    // agentPresets.resolve('dsh-ear/external') →
+    // agentPresets.resolve('dsh-ear') →
     // RemoteError('agent-preset/not-found'), which resolve() re-wraps as
     // gateway/internal "resume failed … Unknown agent preset …". No native
     // agent is published, no turn/start or turn/end is appended.
@@ -203,7 +203,7 @@ describe('plugin-absent window after `dsh plugin remove` (G6.1c)', () => {
     expect(promptError, 'native prompt must fail closed').toBeDefined()
     expect(promptCode).toBe('gateway/internal')
     expect(promptError).toContain('resume failed')
-    expect(promptError).toContain('dsh-ear/external')
+    expect(promptError).toContain('dsh-ear')
 
     // No native agent was published and the log gained no turn events.
     expect(agents(ctx).get(externalSessionId), 'still no agent after refused prompt').toBeUndefined()
@@ -238,6 +238,6 @@ describe('plugin-absent window after `dsh plugin remove` (G6.1c)', () => {
       values?: Record<string, unknown>
     } | null
     console.log(`[host-absent] agentPreset projection: ${JSON.stringify(projections?.values?.agentPreset)}`)
-    expect(projections?.values?.agentPreset).toBe('dsh-ear/external')
+    expect(projections?.values?.agentPreset).toBe('dsh-ear')
   }, 300_000)
 })

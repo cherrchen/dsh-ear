@@ -22,6 +22,7 @@ import type {
   InboxState,
   InboxTarget,
   Model,
+  ModelSelection,
 } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEventInput, TurnEndCancelCause, TurnEndReason } from '@deepseek-ai/dsh-session'
@@ -60,6 +61,18 @@ export interface ExternalAgentDeps {
   readonly readInbox: () => InboxState
   /** Plugin-record writer for this session. */
   readonly records: SessionRecordWriter
+  /**
+   * Virtual model selection this session was created/resumed with (Phase B).
+   * Written to the session log by the transaction after the agent is
+   * announced; exposed here so `model.current()` is correct immediately.
+   */
+  readonly modelSelection?: ModelSelection
+  /**
+   * Declared virtual model ids for this session's runtime, when the runtime
+   * configuration declares any. `undefined` means "no declaration"; the
+   * harness config option then decides.
+   */
+  readonly declaredModels?: (providerId: string) => readonly string[] | undefined
 }
 
 interface TurnEndWaiter {
@@ -100,6 +113,8 @@ export class ExternalAgent implements Agent {
   private readonly inboxImpl: ExternalInbox
   private readonly unsubscribeRuntime: () => void
 
+  /** The virtual model selection currently recorded on this session. */
+  private selection: Readonly<ModelSelection> | undefined
   private phase: 'idle' | 'running' = 'idle'
   private nextTurnNumber: number
   private driver: Promise<void> | undefined
@@ -130,7 +145,16 @@ export class ExternalAgent implements Agent {
       provider: EXTERNAL_MODEL_PROVIDER,
       model: deps.agentDefinitionId,
     })
-    this.model = createExternalModel()
+    this.selection = deps.modelSelection
+    this.model = createExternalModel({
+      providerId: deps.agentDefinitionId,
+      current: () => this.selection,
+      declaredModels: () => this.deps.declaredModels?.(this.deps.agentDefinitionId),
+      configOptions: () => this.deps.runtime.configOptions(),
+      apply: (selection, option) => {
+        this.applyModelSelection(selection, option)
+      },
+    })
     this.dispatch = agentEvents(deps.hostCtx, this)
     this.scope = createScope(deps.hostCtx, this)
     // Claim the scope parent link before any preset registry can: external
@@ -303,6 +327,36 @@ export class ExternalAgent implements Agent {
     if (this.disposing) {
       throw new Error(`agent "${this.id}" is disposed`)
     }
+  }
+
+  /**
+   * Record a same-runtime model switch: append the durable `model/selection`
+   * (the native picker's projection reads it), then apply the harness config
+   * asynchronously. A failed harness apply reverts the durable selection so
+   * the picker never claims a model the harness did not accept.
+   */
+  private applyModelSelection(selection: ModelSelection, option: { readonly id: string }): void {
+    this.assertAlive()
+    if (this.selection?.provider === selection.provider && this.selection.model === selection.model) {
+      return
+    }
+    const previous = this.selection
+    this.session.append([['model/selection', selection]])
+    this.selection = selection
+    void this.deps.runtime.setConfigOption(option.id, selection.model).catch((error: unknown) => {
+      this.deps.hostCtx.logger.warn(
+        `external agent "${this.id}": harness model switch to "${selection.model}" failed: ${String(error)}`,
+      )
+      if (this.selection?.model !== selection.model) return
+      this.selection = previous
+      if (previous !== undefined) {
+        try {
+          this.session.append([['model/selection', previous]])
+        } catch {
+          // The durable picker stays stale, never wrong about the harness.
+        }
+      }
+    })
   }
 
   private wake(): void {

@@ -47,11 +47,97 @@ export interface AcpProcess {
 }
 
 /**
- * Environment handed to the harness: the inherited environment plus the
- * definition's `launch.env` entries. Nothing else is added or removed.
+ * POSIX system base variables admitted by the `minimal` environment policy.
+ * Locale `LC_*` variables are admitted by prefix, not by this list.
+ */
+export const POSIX_BASE_ENV: readonly string[] = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'LANG',
+  'TERM',
+  'TMPDIR',
+  'TZ',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR',
+  'DISPLAY',
+  'WAYLAND_DISPLAY',
+]
+
+/** Windows system base variables admitted by the `minimal` environment policy. */
+export const WINDOWS_BASE_ENV: readonly string[] = [
+  'PATH',
+  'PATHEXT',
+  'SystemRoot',
+  'SystemDrive',
+  'windir',
+  'ComSpec',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'PROGRAMDATA',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'COMMONPROGRAMFILES',
+  'TEMP',
+  'TMP',
+  'NUMBER_OF_PROCESSORS',
+  'PROCESSOR_ARCHITECTURE',
+  'OS',
+]
+
+/** Environment variable name admitted by `passEnv` and `launch.env`. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+function copyEnv(name: string, target: NodeJS.ProcessEnv): void {
+  const value = process.env[name]
+  if (value !== undefined) target[name] = value
+}
+
+/**
+ * The `minimal` policy environment: system base variables (platform-specific,
+ * plus `LC_*`), the explicitly passed-through names, and finally the
+ * definition's `launch.env` additions.
+ */
+function minimalLaunchEnv(definition: AgentDefinition): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const name of process.platform === 'win32' ? WINDOWS_BASE_ENV : POSIX_BASE_ENV) {
+    copyEnv(name, env)
+  }
+  for (const name of Object.keys(process.env)) {
+    if (name.startsWith('LC_')) copyEnv(name, env)
+  }
+  for (const name of definition.launch.passEnv ?? []) {
+    // Names come from validated config; a malformed name is ignored rather than
+    // widening the allowlist with an unexpected key.
+    if (typeof name === 'string' && ENV_NAME.test(name)) copyEnv(name, env)
+  }
+  return { ...env, ...definition.launch.env }
+}
+
+/**
+ * Environment handed to the harness process (ADR-0010).
+ *
+ * The default `minimal` policy carries only the platform's system base
+ * variables, {@link AgentLaunchSpec.passEnv} entries, and the definition's
+ * `launch.env`. Host-only secrets (`DEEPSEEK*`, `DSH_*`, cloud credentials,
+ * Desktop/Web tokens) stay out of the harness process unless the runtime
+ * explicitly opts into `envPolicy: 'inherit'` or names the variable in
+ * `passEnv`.
+ * @param definition - launch definition whose policy and additions decide the result.
+ * @returns the environment object handed to `spawn`.
  */
 export function buildLaunchEnv(definition: AgentDefinition): NodeJS.ProcessEnv {
-  return { ...process.env, ...definition.launch.env }
+  const policy = definition.launch.envPolicy === 'inherit' ? 'inherit' : 'minimal'
+  if (policy === 'inherit') return { ...process.env, ...definition.launch.env }
+  return minimalLaunchEnv(definition)
 }
 
 /**

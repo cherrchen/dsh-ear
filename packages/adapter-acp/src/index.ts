@@ -13,7 +13,13 @@ import type { AcpRuntimeOptions } from './runtime.ts'
 export type { AcpRuntimeOptions }
 export type { AcpFlavor } from './flavors/index.ts'
 export { ACP_MODE_OPTION_ID } from './projection/config-options.ts'
-export { buildLaunchEnv, resolveProcessCwd, STDERR_TAIL_BYTES } from './transport/acp-process.ts'
+export {
+  buildLaunchEnv,
+  POSIX_BASE_ENV,
+  WINDOWS_BASE_ENV,
+  resolveProcessCwd,
+  STDERR_TAIL_BYTES,
+} from './transport/acp-process.ts'
 export type { AcpProcess, AcpProcessExit, SpawnImpl } from './transport/acp-process.ts'
 
 /**

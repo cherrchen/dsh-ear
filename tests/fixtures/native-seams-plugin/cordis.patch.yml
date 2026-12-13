@@ -1,0 +1,10 @@
+# Fixture native-seams probe: mounts one cordis row that registers a virtual
+# LLM provider (`probe-ext`) and records pre-step/session-event traffic. The
+# row injects the services it reads, so it simply does not start on a host
+# that lacks them.
+- insert:
+    - id: ear-fixture-native-seams
+      name: dsh-ear-fixture-native-seams
+      inject:
+        - llm
+        - agentDefaultModel

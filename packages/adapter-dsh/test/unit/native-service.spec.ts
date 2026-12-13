@@ -1,0 +1,580 @@
+/**
+ * Unit tests for `ExternalAgentNativeService`: runtime registry CRUD, virtual
+ * model route registration/replacement, model discovery, and the native →
+ * external session promotion decision (including fail-closed revert paths and
+ * deployment-default restoration).
+ *
+ * The fakes mirror the real host contracts this service consumes — they do not
+ * mock the service's own logic. Promotion is driven by invoking the registered
+ * `session/event` listener exactly as cordis would.
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  createFakeCordisContext,
+  createFakeRuntimeHandle,
+  createFakeSession,
+  flush,
+} from '../support/fakes.ts'
+import { ExternalAgent } from '../../src/agent/external-agent.ts'
+import { SessionRecordWriter } from '../../src/persistence/plugin-records.ts'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { AgentDefinition } from '@dsh-ear/contracts'
+import type { Domain } from '@deepseek-ai/dsh-storage-domain'
+import { RuntimeConfigStore } from '../../src/native/runtime-config.ts'
+import type { RuntimeConfigEntry } from '../../src/native/runtime-config.ts'
+import type { KnownHarnessDefinition } from '../../src/native/harness-detection.ts'
+import { ExternalAgentNativeService } from '../../src/native/service.ts'
+import type { ConfiguredRuntime } from '../../src/native/service.ts'
+
+// ---------------------------------------------------------------------------
+// Fakes
+// ---------------------------------------------------------------------------
+
+function fakeDomain() {
+  const records = new Map<string, RuntimeConfigEntry>()
+  const domain = {
+    table: () => ({
+      get: (key: string) => records.get(key),
+      entries: () => records.entries(),
+      put: async (key: string, value: RuntimeConfigEntry) => {
+        records.set(key, value)
+      },
+      delete: async (key: string) => {
+        records.delete(key)
+      },
+    }),
+    close: async () => {},
+  }
+  return { domain: domain as unknown as Domain<never>, records }
+}
+
+interface FakeLlm {
+  providers: Map<string, unknown>
+  registerAdapter(
+    list: string[],
+    adapter: unknown,
+  ): {
+    (): void
+    replace(next: string[]): void
+  }
+  listProviders(): { id: string; name: string }[]
+}
+
+function fakeLlm(): FakeLlm {
+  const providers = new Map<string, unknown>()
+  const llm: FakeLlm = {
+    providers,
+    registerAdapter(list, adapter) {
+      if (list.length === 0) throw new Error('an adapter must register at least one provider')
+      for (const provider of list) {
+        if (providers.has(provider)) throw new Error(`duplicate provider ${provider}`)
+      }
+      let owned = [...list]
+      for (const provider of owned) providers.set(provider, adapter)
+      const handle = (() => {
+        for (const provider of owned) providers.delete(provider)
+        owned = []
+      }) as { (): void; replace(next: string[]): void }
+      handle.replace = (next) => {
+        for (const provider of owned) providers.delete(provider)
+        owned = [...next]
+        for (const provider of next) providers.set(provider, adapter)
+      }
+      return handle
+    },
+    listProviders: () => [...providers.keys()].map((id) => ({ id, name: id })),
+  }
+  return llm
+}
+
+interface FakeSession {
+  id: ReturnType<typeof SessionId>
+  header: { cwd?: string }
+  ownEvents(): { type: string; data: unknown; seq: number }[]
+  append(inputs: readonly (readonly [string, unknown])[]): []
+}
+
+function fakeSession(id: string, options: { cwd?: string; events?: { type: string; data: unknown }[] } = {}) {
+  const events = (options.events ?? []).map((event, index) => ({ ...event, seq: index }))
+  const appended: (readonly [string, unknown])[] = []
+  const session: FakeSession = {
+    id: SessionId(id),
+    header: { ...(options.cwd === undefined ? {} : { cwd: options.cwd }) },
+    ownEvents: () => events,
+    append(inputs) {
+      for (const input of inputs) {
+        appended.push(input)
+        events.push({ type: input[0], data: input[1], seq: events.length })
+      }
+      return []
+    },
+  }
+  return { session, appended, events }
+}
+
+function fakeDefaults(initial = { provider: 'deepseek-official', model: 'deepseek-flash' }) {
+  let value = { ...initial }
+  const saves: unknown[] = []
+  const service = {
+    currentSelection: () => ({ ...value }),
+    async saveSelection(next: { provider: string; model: string }) {
+      saves.push(next)
+      value = { ...next }
+    },
+  }
+  return { service, saves, current: () => value }
+}
+
+function fakeExternalDsh() {
+  const created: { agentId: unknown; cwd: string; modelSelection?: unknown }[] = []
+  let counter = 0
+  const bindings: { sessionId: string; agentDefinitionId: string; status: string }[] = []
+  const runtime = {
+    probeAgent: vi.fn(async (id: unknown) => ({
+      definitionId: String(id),
+      reachable: true,
+      auth: 'unknown',
+      problems: [],
+    })),
+  }
+  const service = {
+    runtime,
+    created,
+    bindings,
+    async createSession(request: { agentId: unknown; cwd: string; modelSelection?: unknown }) {
+      created.push(request)
+      counter += 1
+      const sessionId = `external-${counter}`
+      bindings.push({ sessionId, agentDefinitionId: String(request.agentId), status: 'active' })
+      return { session: { id: SessionId(sessionId) } }
+    },
+    async listBindings() {
+      return bindings
+    },
+  }
+  return service
+}
+
+const CONFIG_DEFINITION: AgentDefinition = {
+  id: 'devin' as AgentDefinition['id'],
+  displayName: 'Devin',
+  runtimeId: 'acp' as AgentDefinition['runtimeId'],
+  launch: { command: 'devin', args: ['acp'], env: { TOKEN: 'secret' } },
+}
+
+interface Harness {
+  native: ExternalAgentNativeService
+  host: ReturnType<typeof createFakeCordisContext>
+  store: RuntimeConfigStore
+  records: Map<string, RuntimeConfigEntry>
+  llm: FakeLlm
+  defaults: ReturnType<typeof fakeDefaults>
+  external: ReturnType<typeof fakeExternalDsh>
+  sessions: Map<string, FakeSession>
+  agents: Map<string, unknown>
+  turnCounts: Map<string, number>
+  definitions: { calls: AgentDefinition[][] }
+  dispose(): Promise<void>
+}
+
+async function harness(
+  options: {
+    configured?: ConfiguredRuntime[]
+    entries?: () => Promise<RuntimeConfigEntry[]>
+    discoverModels?: () => Promise<{ models: readonly string[]; notes: readonly string[] }>
+    knownHarnesses?: readonly KnownHarnessDefinition[]
+  } = {},
+): Promise<Harness> {
+  const { domain, records } = fakeDomain()
+  const store = new RuntimeConfigStore(domain)
+  for (const entry of (await options.entries?.()) ?? []) {
+    await store.upsert(
+      {
+        id: entry.id,
+        displayName: entry.displayName,
+        command: entry.command,
+        args: entry.args,
+        env: entry.env,
+        envPolicy: entry.envPolicy,
+        passEnv: entry.passEnv,
+        ...(entry.flavor === undefined ? {} : { flavor: entry.flavor }),
+        enabled: entry.enabled,
+        models: entry.models,
+      },
+      undefined,
+    )
+  }
+  const llm = fakeLlm()
+  const defaults = fakeDefaults()
+  const external = fakeExternalDsh()
+  const sessions = new Map<string, FakeSession>()
+  const agents = new Map<string, unknown>()
+  const turnCounts = new Map<string, number>()
+  const definitions = { calls: [] as AgentDefinition[][] }
+
+  const host = createFakeCordisContext()
+  host.ctx.provide('llm', llm)
+  host.ctx.provide('agentDefaultModel', defaults.service)
+  host.ctx.provide('externalAgentDsh', external)
+  host.ctx.provide('sessions', { get: (id: unknown) => sessions.get(String(id)) })
+  host.ctx.provide('agents', {
+    get: (id: unknown) => agents.get(String(id)),
+    turnBoundaryOf: (session: unknown) => ({
+      lastTurn: turnCounts.get(String((session as FakeSession).id)) ?? 0,
+      openTurnStartSeq: null,
+    }),
+  })
+
+  const native = new ExternalAgentNativeService(host.ctx, {
+    store,
+    configured: options.configured ?? [
+      { definition: CONFIG_DEFINITION, models: ['swe-2'], enabled: true },
+      {
+        definition: { ...CONFIG_DEFINITION, id: 'agy' as AgentDefinition['id'], displayName: 'Agy' },
+        models: ['m1'],
+        enabled: false,
+      },
+    ],
+    ...(options.discoverModels === undefined
+      ? {}
+      : { discoverModels: async () => options.discoverModels!() }),
+    ...(options.knownHarnesses === undefined ? {} : { knownHarnesses: options.knownHarnesses }),
+    onDefinitionsChanged: (next) => definitions.calls.push([...next]),
+  })
+  await flush(12)
+  return {
+    native,
+    host,
+    store,
+    records,
+    llm,
+    defaults,
+    external,
+    sessions,
+    agents,
+    turnCounts,
+    definitions,
+    async dispose() {
+      for (const effect of host.effects) await effect()
+    },
+  }
+}
+
+/** Invoke the registered `session/event` listener the way cordis would. */
+function emitSessionEvent(
+  harness: Harness,
+  session: FakeSession,
+  event: { type: string; data: unknown },
+): void {
+  const listeners = harness.host.listeners.get('session/event') ?? []
+  for (const listener of listeners) listener(session, event)
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('ExternalAgentNativeService routes', () => {
+  it('detects known harnesses on the Host PATH and marks declared ids', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'dsh-ear-native-detect-'))
+    const executable = join(directory, 'dev-in-a-box')
+    writeFileSync(executable, '#!/bin/sh\n')
+    chmodSync(executable, 0o755)
+    try {
+      const known: readonly KnownHarnessDefinition[] = [
+        { id: 'box', displayName: 'Box', command: executable, args: ['acp'] },
+        { id: 'missing', displayName: 'Missing', command: join(directory, 'missing'), args: [] },
+      ]
+      const h = await harness({ knownHarnesses: known })
+      const found = await h.native.detectKnownHarnesses()
+      expect(found.map((entry) => entry.id)).toEqual(['box'])
+      expect(found[0]).toMatchObject({ path: executable, registered: false })
+      await h.dispose()
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('registers enabled configured runtimes with models and merges the registry view', async () => {
+    const h = await harness()
+    expect([...h.llm.providers.keys()]).toEqual(['devin'])
+    const views = await h.native.listRuntimes()
+    expect(views.map((view) => view.id)).toEqual(['agy', 'devin'])
+    const devin = views.find((view) => view.id === 'devin')!
+    expect(devin).toMatchObject({
+      source: 'config',
+      editable: false,
+      models: ['swe-2'],
+      envKeys: ['TOKEN'],
+      envPolicy: 'minimal',
+      passEnv: [],
+      enabled: true,
+    })
+    expect(devin.args).toEqual(['acp'])
+    const agy = views.find((view) => view.id === 'agy')!
+    expect(agy.enabled).toBe(false)
+    expect(h.definitions.calls.at(-1)?.map((definition) => String(definition.id))).toEqual(['devin', 'agy'])
+    await h.dispose()
+  })
+
+  it('adds registry runtimes to the routes and removes them on delete/disable', async () => {
+    const h = await harness({
+      configured: [{ definition: CONFIG_DEFINITION, models: [], enabled: true }],
+    })
+    expect([...h.llm.providers.keys()]).toEqual([])
+    const created = await h.native.createRuntime({
+      id: 'local',
+      displayName: 'Local',
+      command: 'local',
+      models: ['m1'],
+    })
+    expect(created.source).toBe('registry')
+    expect(created.revision).toBe(0)
+    expect([...h.llm.providers.keys()]).toEqual(['local'])
+
+    await h.native.setRuntimeEnabled('local', false)
+    expect([...h.llm.providers.keys()]).toEqual([])
+    await h.native.setRuntimeEnabled('local', true)
+    expect([...h.llm.providers.keys()]).toEqual(['local'])
+
+    await h.native.deleteRuntime('local')
+    expect([...h.llm.providers.keys()]).toEqual([])
+    expect(await h.store.get('local')).toBeUndefined()
+    await h.dispose()
+  })
+
+  it('rejects id collisions with config entries and real LLM providers', async () => {
+    const h = await harness()
+    await expect(
+      h.native.createRuntime({ id: 'devin', displayName: 'X', command: 'x' }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+    // A real host provider is not ours to shadow.
+    ;(h.llm.providers as Map<string, unknown>).set('deepseek-official', {})
+    await expect(
+      h.native.createRuntime({ id: 'deepseek-official', displayName: 'X', command: 'x' }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+    await h.dispose()
+  })
+
+  it('updates partially, preserving Host-only env values, and enforces revisions', async () => {
+    const h = await harness({ configured: [] })
+    await h.native.createRuntime({
+      id: 'local',
+      displayName: 'Local',
+      command: 'local',
+      env: { TOKEN: 'secret' },
+      envPolicy: 'inherit',
+      passEnv: ['HTTP_PROXY'],
+      models: ['m1'],
+    })
+    const updated = await h.native.updateRuntime({ id: 'local', displayName: 'Local 2' }, 0)
+    expect(updated).toMatchObject({ displayName: 'Local 2', revision: 1 })
+    expect(updated.envKeys).toEqual(['TOKEN'])
+    expect(updated.envPolicy).toBe('inherit')
+    expect(updated.passEnv).toEqual(['HTTP_PROXY'])
+    const entry = await h.store.get('local')
+    expect(entry?.env).toEqual({ TOKEN: 'secret' })
+    expect(entry?.envPolicy).toBe('inherit')
+    expect(entry?.passEnv).toEqual(['HTTP_PROXY'])
+
+    await expect(h.native.updateRuntime({ id: 'local', displayName: 'x' }, 0)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    })
+    await expect(h.native.updateRuntime({ id: 'missing', displayName: 'x' }, 0)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    })
+    await h.dispose()
+  })
+
+  it('refuses to delete a runtime that active external sessions still use', async () => {
+    const h = await harness({ configured: [] })
+    await h.native.createRuntime({ id: 'local', displayName: 'Local', command: 'local' })
+    h.external.bindings.push({ sessionId: 'external-1', agentDefinitionId: 'local', status: 'active' })
+    await expect(h.native.deleteRuntime('local')).rejects.toMatchObject({ code: 'CONFLICT' })
+    h.external.bindings.length = 0
+    await h.native.deleteRuntime('local')
+    await h.dispose()
+  })
+
+  it('probes and discovers models through the injected hook', async () => {
+    const h = await harness({
+      configured: [{ definition: CONFIG_DEFINITION, models: [], enabled: true }],
+      discoverModels: async () => ({ models: ['fast', 'smart'], notes: ['from harness'] }),
+    })
+    await h.native.createRuntime({ id: 'local', displayName: 'Local', command: 'local' })
+    const probe = await h.native.probeRuntime('local')
+    expect(probe.reachable).toBe(true)
+
+    const discovered = await h.native.discoverRuntimeModels('local')
+    expect(discovered.models).toEqual(['fast', 'smart'])
+    expect((await h.store.get('local'))?.models).toEqual(['fast', 'smart'])
+    expect([...h.llm.providers.keys()]).toEqual(['local'])
+
+    // Config-managed runtimes report discovery but cannot persist it.
+    const configuredDiscovery = await h.native.discoverRuntimeModels('devin')
+    expect(configuredDiscovery.notes.join(' ')).toContain('cordis config')
+    expect(configuredDiscovery.models).toEqual(['fast', 'smart'])
+    expect(await h.store.get('devin')).toBeUndefined()
+    await h.dispose()
+  })
+
+  it('reports missing discovery and unknown runtimes', async () => {
+    const h = await harness()
+    await expect(h.native.discoverRuntimeModels('devin')).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+    await expect(h.native.probeRuntime('missing')).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    await h.dispose()
+  })
+})
+
+describe('ExternalAgentNativeService promotion', () => {
+  function seedNative(
+    h: Harness,
+    options: { cwd?: string; turns?: number; events?: { type: string; data: unknown }[] },
+  ) {
+    const created = fakeSession('native-1', {
+      ...(options.cwd === undefined ? { cwd: '/work' } : { cwd: options.cwd }),
+      ...(options.events === undefined ? {} : { events: options.events }),
+    })
+    h.sessions.set('native-1', created.session)
+    h.agents.set('native-1', { id: SessionId('native-1') })
+    h.turnCounts.set('native-1', options.turns ?? 0)
+    return created
+  }
+
+  it('creates an external session for a blank native session that selected a virtual model', async () => {
+    const h = await harness()
+    const { session, appended } = seedNative(h, {})
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+
+    expect(h.external.created).toHaveLength(1)
+    expect(h.external.created[0]).toMatchObject({ cwd: '/work' })
+    expect(h.external.created[0]?.modelSelection).toEqual({ provider: 'devin', model: 'swe-2' })
+    // The native session's virtual selection is reverted to the real default.
+    expect(appended).toContainEqual(['model/selection', h.defaults.current()])
+    expect(h.defaults.current().provider).toBe('deepseek-official')
+
+    // Idempotent: a repeated selection event does not create a second session.
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    expect(h.external.created).toHaveLength(1)
+    await h.dispose()
+  })
+
+  it('ignores real providers and unknown virtual models', async () => {
+    const h = await harness()
+    const { session } = seedNative(h, {})
+    emitSessionEvent(h, session, {
+      type: 'model/selection',
+      data: { provider: 'deepseek-official', model: 'x' },
+    })
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'nope' } })
+    await flush(8)
+    expect(h.external.created).toHaveLength(0)
+    await h.dispose()
+  })
+
+  it('does not promote a session without a working directory', async () => {
+    const h = await harness()
+    const created = fakeSession('native-1', {})
+    h.sessions.set('native-1', created.session)
+    h.agents.set('native-1', {})
+    h.turnCounts.set('native-1', 0)
+    const { session, appended } = created
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    expect(h.external.created).toHaveLength(0)
+    expect(appended.some(([type]) => type === 'model/selection')).toBe(true)
+    await h.dispose()
+  })
+
+  it('reverts instead of promoting once a native session has started a turn', async () => {
+    const h = await harness()
+    const real = { provider: 'deepseek-official', model: 'deepseek-flash' }
+    const { session, appended } = seedNative(h, {
+      turns: 1,
+      events: [{ type: 'model/selection', data: real }],
+    })
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    expect(h.external.created).toHaveLength(0)
+    expect(appended).toContainEqual(['model/selection', real])
+    await h.dispose()
+  })
+
+  it('explicit promoteSession returns the created id and rejects invalid states', async () => {
+    const h = await harness()
+    // Unknown session.
+    await expect(h.native.promoteSession('missing')).rejects.toMatchObject({ code: 'NOT_FOUND' })
+
+    // Live session without a virtual selection.
+    const empty = seedNative(h, {})
+    h.sessions.set('native-2', empty.session)
+    h.agents.set('native-2', {})
+    h.turnCounts.set('native-2', 0)
+    await expect(h.native.promoteSession('native-1')).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+
+    // Virtual selection on a non-blank session.
+    const nonBlank = fakeSession('native-3', {
+      cwd: '/work',
+      events: [{ type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } }],
+    })
+    h.sessions.set('native-3', nonBlank.session)
+    h.agents.set('native-3', {})
+    h.turnCounts.set('native-3', 2)
+    await expect(h.native.promoteSession('native-3')).rejects.toMatchObject({ code: 'INVALID_STATE' })
+
+    const promoted = fakeSession('native-4', {
+      cwd: '/work',
+      events: [{ type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } }],
+    })
+    h.sessions.set('native-4', promoted.session)
+    h.agents.set('native-4', {})
+    h.turnCounts.set('native-4', 0)
+    const id = await h.native.promoteSession('native-4')
+    expect(id).toBe('external-1')
+    expect(h.external.created).toHaveLength(1)
+    await h.dispose()
+  })
+
+  it('restores the deployment default after a virtual selection on an external session', async () => {
+    const h = await harness()
+    // Simulate the post-save state: the default is virtual when the event
+    // arrives, so the service must fall back to the last real default.
+    await h.defaults.service.saveSelection({ provider: 'devin', model: 'swe-2' })
+    const externalSession = fakeSession('external-1', { cwd: '/work' })
+    h.sessions.set('external-1', externalSession.session)
+    // A real ExternalAgent instance: the service branches on instanceof.
+    const fakeRuntime = createFakeRuntimeHandle()
+    const { session: agentSession, inboxState } = createFakeSession('external-1')
+    const agent = new ExternalAgent({
+      hostCtx: h.host.ctx,
+      session: agentSession,
+      runtime: fakeRuntime,
+      agentDefinitionId: 'devin',
+      lastTurn: 0,
+      readInbox: () => inboxState,
+      records: new SessionRecordWriter(agentSession),
+    })
+    h.agents.set('external-1', agent)
+    h.turnCounts.set('external-1', 0)
+    emitSessionEvent(h, externalSession.session, {
+      type: 'model/selection',
+      data: { provider: 'devin', model: 'swe-2' },
+    })
+    await flush(4)
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    await flush(4)
+    expect(h.defaults.current().provider).toBe('deepseek-official')
+    expect(h.external.created).toHaveLength(0)
+    await h.dispose()
+  })
+})

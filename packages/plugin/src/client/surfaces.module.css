@@ -133,3 +133,194 @@
   flex: 1;
   min-width: 0;
 }
+
+/* ------------------------------------------------------------------------ */
+/* External runtime management settings section.                             */
+/* ------------------------------------------------------------------------ */
+
+.runtimes {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 720px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.runtimesHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+/* The text column yields first: a long intro must never squeeze the action
+   into a wrapping sliver (the settings column is narrow). */
+.runtimesHeaderText {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.runtimesHeaderAction {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Secondary line under the section header and under a control. */
+.hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.runtimesTitle {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.runtimesIntro {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.runtimeList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.runtimeRow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.25));
+  border-radius: 8px;
+}
+
+.runtimeIdentity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.runtimeName {
+  font-size: 14px;
+}
+
+.runtimeId {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.runtimeMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  opacity: 0.8;
+  word-break: break-all;
+}
+
+.runtimeProbe {
+  font-size: 12px;
+}
+
+.runtimeActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.runtimeNotes {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+.runtimeEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.25));
+  border-radius: 8px;
+}
+
+.runtimeField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.runtimeInput,
+.runtimeTextarea {
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.3));
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.runtimeTextarea {
+  min-height: 64px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.runtimeToggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.runtimeEditorHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.runtimeFieldLabel {
+  font-weight: 500;
+}
+
+/* Native select styled like the settings form inputs: the OS arrow is replaced
+   by the shared chevron so the control matches SettingsValueField. */
+.runtimeSelect {
+  appearance: none;
+  width: 100%;
+  max-width: 360px;
+  padding: 8px 32px 8px 10px;
+  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.3));
+  border-radius: 8px;
+  background-color: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2381858C' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.runtimeSelect:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

@@ -59,4 +59,10 @@ export interface ExternalAgentRuntimeProjection {
   readonly title?: string
   /** Latest `usage.reported` figures, exactly as the harness sent them. */
   readonly usage?: ReportedUsage
+  /**
+   * External session created for this native blank Session after the user
+   * picked a virtual external-runtime model in the native picker. The browser
+   * navigates to that session; the marker keeps the promotion idempotent.
+   */
+  readonly promotedSessionId?: string
 }

@@ -31,15 +31,20 @@ import type {
   RuntimeId,
 } from '@dsh-ear/contracts'
 import { createRuntimeService } from '@dsh-ear/core'
-import type { AgentDefinitionSource, HostServices, Logger } from '@dsh-ear/core'
+import type { AgentDefinitionSource, AgentRuntimePort, HostServices, Logger } from '@dsh-ear/core'
 import { createAcpRuntime } from '@dsh-ear/adapter-acp'
 import { createMcpToolExposure } from '@dsh-ear/tool-bridge-mcp'
 import {
   DshIntegrationService,
+  ExternalAgentNativeService,
   ExternalAgentRuntimeRemoteService,
+  definitionOf,
   openBindingStore,
+  openRuntimeConfigStore,
 } from '@dsh-ear/adapter-dsh'
+import type { ConfiguredRuntime } from '@dsh-ear/adapter-dsh'
 import { createSchemaValidator } from './schema-validator.ts'
+import { KNOWN_HARNESSES } from './known-harnesses.ts'
 
 /** Host capabilities one agent definition may opt in to (AD-05, default off). */
 const hostCapabilitiesSchema = z
@@ -64,11 +69,30 @@ const agentDefinitionSchema = z
      * user configuration and may be sensitive: they are never logged.
      */
     env: z.record(z.string(), z.string()).optional(),
+    /**
+     * Environment inheritance policy (ADR-0010). Defaults to `minimal`: the
+     * harness gets only system base variables, `passEnv`, and `env`.
+     * `inherit` must be requested explicitly.
+     */
+    envPolicy: z.enum(['inherit', 'minimal']).optional(),
+    /** Host variable NAMES passed through under `minimal` (values stay on the Host). */
+    passEnv: z
+      .array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/))
+      .max(128)
+      .optional(),
     /** Optional runtime compatibility flavor (e.g. `codex`, `claude-code`). */
     flavor: z.string().min(1).optional(),
     hostCapabilities: hostCapabilitiesSchema.optional(),
     /** Runtime-specific options interpreted only by the selected runtime. */
     runtimeOptions: z.record(z.string(), z.unknown()).optional(),
+    /**
+     * Declared virtual model ids (Phase B). When non-empty and the runtime is
+     * enabled, `<id>/<model>` appears in the native model picker and a native
+     * blank Session that selects it is promoted to an external session.
+     */
+    models: z.array(z.string().min(1)).optional(),
+    /** Whether this runtime is offered in the native model picker (default true). */
+    enabled: z.boolean().optional(),
   })
   .strict()
 
@@ -92,15 +116,25 @@ export const inject = ['externalAgentRuntimeCompat', 'storageDomain']
  * @param config - the row's validated config.
  */
 export function apply(ctx: Context, config: ServiceConfig): void {
-  const definitions = (config.agents ?? []).map(toAgentDefinition)
-  const agentSource: AgentDefinitionSource = {
-    list: () => definitions,
-    get: (id) => definitions.find((definition) => definition.id === id),
-  }
+  const configured: ConfiguredRuntime[] = (config.agents ?? []).map(toConfiguredRuntime)
   const host = createHostServices(ctx)
 
   ctx.effect(async () => {
     const bindings = await openBindingStore(ctx)
+    // Native session integration: the GUI-managed runtime registry lives in
+    // its own storage domain; the core definition source reads the merged
+    // (config + registry) cache and is refreshed after every registry change.
+    const runtimeConfig = await openRuntimeConfigStore(ctx)
+    let definitions = new Map<string, AgentDefinition>(
+      configured.map((entry) => [String(entry.definition.id), entry.definition]),
+    )
+    for (const entry of await runtimeConfig.store.list()) {
+      definitions.set(entry.id, definitionOf(entry))
+    }
+    const agentSource: AgentDefinitionSource = {
+      list: () => [...definitions.values()],
+      get: (id) => definitions.get(String(id)),
+    }
     const runtime = createRuntimeService({
       runtimes: [createAcpRuntime()],
       agents: agentSource,
@@ -112,30 +146,122 @@ export function apply(ctx: Context, config: ServiceConfig): void {
       toolExposure: createMcpToolExposure(),
     })
     ctx.provide('externalAgentRuntime', runtime)
-    const integration = ctx.plugin(DshIntegrationService, { runtime, bindings })
+    const integration = ctx.plugin(DshIntegrationService, {
+      runtime,
+      bindings,
+      // Resolved lazily: the native service starts after this row and owns
+      // the declared virtual model ids the ExternalAgent accepts.
+      declaredModels: (providerId) => ctx.get('externalAgentNative')?.declaredModels(providerId),
+    })
     const remote = ctx.plugin(ExternalAgentRuntimeRemoteService)
+    const native = ctx.plugin(ExternalAgentNativeService, {
+      store: runtimeConfig.store,
+      configured,
+      discoverModels: createAcpModelDiscovery(host),
+      knownHarnesses: KNOWN_HARNESSES,
+      onDefinitionsChanged: (next) => {
+        definitions = new Map(next.map((definition) => [String(definition.id), definition]))
+      },
+    })
     try {
       // Settling here means the eager lazy re-registration pass has at
       // least been scheduled; per-binding failures are isolated inside it.
       await integration
       await remote
+      await native
     } catch (error: unknown) {
+      await native.dispose().catch(() => {})
       await integration.dispose().catch(() => {})
       await remote.dispose().catch(() => {})
       await runtime.dispose().catch(() => {})
       await bindings.close().catch(() => {})
+      await runtimeConfig.close().catch(() => {})
       throw error
     }
     return async () => {
-      // Ordered teardown: the integration detaches every live external
-      // agent first, then the runtime releases what remains, and only then
-      // does the durable store close.
+      // Ordered teardown: stop native promotion/listening first, then the
+      // integration detaches every live external agent, the runtime releases
+      // what remains, and only then do the durable stores close.
+      await native.dispose()
       await integration.dispose()
       await remote.dispose()
       await runtime.dispose()
       await bindings.close()
+      await runtimeConfig.close()
     }
   }, 'externalAgentRuntime composition')
+}
+
+/** Map one config entry plus its virtual-model declaration onto a runtime. */
+function toConfiguredRuntime(entry: z.infer<typeof agentDefinitionSchema>): ConfiguredRuntime {
+  return {
+    definition: toAgentDefinition(entry),
+    models: entry.models ?? [],
+    enabled: entry.enabled ?? true,
+  }
+}
+
+/** Discovery result shape. Kept local (not imported from a workspace package)
+ * so `lib/types/service.d.ts` stays free of `@dsh-ear/*` imports — the packed
+ * tarball must be self-contained (pack:check). */
+export interface AcpModelDiscoveryResult {
+  readonly models: readonly string[]
+  readonly notes: readonly string[]
+}
+
+/**
+ * Discover a harness's own model values through a short-lived ACP probe
+ * session: connect, `session/new`, read the `model` config option values,
+ * close everything. No DSH session, binding, or persisted record is created.
+ *
+ * Types are structural on purpose: the exported signature must not leak
+ * workspace-package types into the packed declarations.
+ * @param host - host services the ACP runtime expects (no filesystem/terminal
+ *   capabilities are advertised during discovery).
+ */
+export function createAcpModelDiscovery(
+  host: object,
+  createRuntime: () => object = createAcpRuntime,
+): (definition: object, signal: AbortSignal) => Promise<AcpModelDiscoveryResult> {
+  return async (definition, signal) => {
+    const runtime = createRuntime() as unknown as AgentRuntimePort
+    const hostServices = host as HostServices
+    const target = definition as AgentDefinition
+    let connection: Awaited<ReturnType<typeof runtime.connect>> | undefined
+    try {
+      connection = await runtime.connect(target, hostServices, signal)
+      const session = await connection.createSession({
+        cwd: process.cwd(),
+        toolEndpoints: [],
+        sink: {
+          emit() {
+            // Discovery ignores harness output by design.
+          },
+          async requestPermission() {
+            return { kind: 'cancelled' }
+          },
+        },
+        signal,
+      })
+      try {
+        const option = session.configOptions.find(
+          (candidate) => candidate.category === 'model' || candidate.id === 'model',
+        )
+        const models = option === undefined ? [] : option.values.map((value) => value.value)
+        return {
+          models,
+          notes:
+            option === undefined
+              ? ['the harness advertises no model config option; declare model ids manually']
+              : [],
+        }
+      } finally {
+        await session.close().catch(() => {})
+      }
+    } finally {
+      await connection?.close().catch(() => {})
+    }
+  }
 }
 
 /** Map one config entry onto the contract's {@link AgentDefinition}. */
@@ -148,6 +274,8 @@ function toAgentDefinition(entry: z.infer<typeof agentDefinitionSchema>): AgentD
     launch: {
       command: entry.command,
       args: entry.args ?? [],
+      envPolicy: entry.envPolicy ?? 'minimal',
+      ...(entry.passEnv === undefined ? {} : { passEnv: entry.passEnv }),
       ...(entry.env !== undefined ? { env: entry.env } : {}),
     },
     ...(entry.flavor !== undefined ? { flavor: entry.flavor } : {}),

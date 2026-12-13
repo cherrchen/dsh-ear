@@ -68,6 +68,38 @@ interface AppBootModule {
   loadLayeredEnv(binName: string, cwd?: string): unknown
 }
 
+/**
+ * Process-global hooks one `runProfile` leaves behind: `installFailLoud`'s
+ * `uncaughtException`/`unhandledRejection` pair plus the SIGTERM/SIGINT
+ * shutdown hooks. They are removed as soon as the boot settles — see
+ * {@link bootWebHost}.
+ */
+const HOST_PROCESS_EVENTS = ['uncaughtException', 'unhandledRejection', 'SIGTERM', 'SIGINT'] as const
+
+// `process.listeners`/`process.off` are overloaded per event name; widen the
+// signatures once so the event list stays a plain string union. They are
+// EventEmitter methods and need `process` bound as `this`.
+const listenersOf = (process.listeners as unknown as (event: string) => unknown[]).bind(process)
+const offListener = (process.off as unknown as (event: string, listener: unknown) => void).bind(process)
+
+function snapshotProcessListeners(): Map<(typeof HOST_PROCESS_EVENTS)[number], Set<unknown>> {
+  const snapshot = new Map<(typeof HOST_PROCESS_EVENTS)[number], Set<unknown>>()
+  for (const event of HOST_PROCESS_EVENTS) {
+    snapshot.set(event, new Set(listenersOf(event)))
+  }
+  return snapshot
+}
+
+/** Remove exactly the listeners this boot added; pre-existing ones stay. */
+function removeAddedProcessListeners(before: Map<(typeof HOST_PROCESS_EVENTS)[number], Set<unknown>>): void {
+  for (const event of HOST_PROCESS_EVENTS) {
+    const prior = before.get(event) ?? new Set<unknown>()
+    for (const listener of listenersOf(event)) {
+      if (!prior.has(listener)) offListener(event, listener)
+    }
+  }
+}
+
 let modulesPromise: Promise<{ profileBoot: ProfileBootModule; appBoot: AppBootModule }> | undefined
 
 /**
@@ -106,13 +138,61 @@ export async function bootWebHost(options: {
   const { profileBoot, appBoot } = await runtimeModules()
   process.env.DSH_HOME = options.home
   const environment = appBoot.loadLayeredEnv('dsh', options.workdir)
-  const { ctx, shutdown } = await profileBoot.runProfile({
-    environment,
-    profile: 'web',
-    patchFiles: options.overlayPath === undefined ? [] : [options.overlayPath],
-    args: ['--no-open', '--port', '0', '--host', '127.0.0.1'],
-  })
-  return { ctx, shutdown, home: options.home }
+  const listenersBefore = snapshotProcessListeners()
+  let result!: RunProfileResult
+  try {
+    result = await profileBoot.runProfile({
+      environment,
+      profile: 'web',
+      patchFiles: options.overlayPath === undefined ? [] : [options.overlayPath],
+      args: ['--no-open', '--port', '0', '--host', '127.0.0.1'],
+    })
+  } finally {
+    // `runProfile` installs process-global handlers that outlive the host:
+    // fail-loud's uncaughtException/unhandledRejection pair (whose release
+    // hook disposes `app.current.fiber` — whichever host booted LAST) and
+    // the SIGTERM/SIGINT shutdown hooks. Left in place, a later stray
+    // rejection — e.g. the shutdown force-exit's stubbed `process.exit`
+    // throwing under vitest — asynchronously disposes a live host's context
+    // (the Linux-only restart flake: host2 lost `agents` mid-boot). They are
+    // only meaningful while the profile is booting, so the lane removes
+    // exactly what this boot added; vitest's own handlers keep reporting.
+    removeAddedProcessListeners(listenersBefore)
+  }
+  const { ctx, shutdown } = result
+  return {
+    ctx,
+    shutdown: {
+      shutdown: async (code: number) => {
+        // The profile's shutdown controller arms a 5s force-exit backstop
+        // (`createProcessShutdown`) that calls `process.exit`. Under vitest
+        // that throws inside the timer and surfaces as an uncaught exception
+        // — which used to cascade through the fail-loud handlers above. The
+        // backstop cannot unblock the await anyway (a wedged dispose still
+        // hangs `pending`), so the lane records forced exits instead of
+        // letting them throw; a recorded exit means dispose outlived the
+        // grace period and is worth a warning, never a flake.
+        const realExit = process.exit
+        const forced: (number | undefined)[] = []
+        process.exit = ((exitCode?: number) => {
+          forced.push(exitCode)
+          return undefined as never
+        }) as typeof process.exit
+        try {
+          await shutdown.shutdown(code)
+        } finally {
+          process.exit = realExit
+        }
+        if (forced.length > 0) {
+          console.warn(
+            `[host-it] profile shutdown requested forced exit(s) ${forced.join(', ')} ` +
+              `(dispose exceeded the 5s grace period)`,
+          )
+        }
+      },
+    },
+    home: options.home,
+  }
 }
 
 /** Cordis service lookup tolerant of `ctx.get` vs direct property access. */

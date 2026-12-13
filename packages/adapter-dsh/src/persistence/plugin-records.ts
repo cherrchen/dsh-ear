@@ -49,6 +49,14 @@ declare module '@deepseek-ai/dsh-session' {
      * itself has no binding.
      */
     'plugin:dsh-ear/binding': ExternalBindingRecord
+    /**
+     * Promotion marker: a native blank Session selected a virtual
+     * external-runtime model and this plugin replaced it with an external
+     * Session in the same workspace. Written to the NATIVE session log (the
+     * promotion source), not to the external session, so the client can
+     * navigate and a repeated selection stays idempotent.
+     */
+    'plugin:dsh-ear/promotion': ExternalPromotionRecord
   }
 }
 
@@ -66,6 +74,16 @@ declare module '@deepseek-ai/dsh-session' {
 export interface ExternalAgentRecord {
   readonly event: RuntimeEvent
   readonly stream?: string
+}
+
+/** The promotion marker carried by the promotion record. */
+export interface ExternalPromotionRecord {
+  /** External session created for the promoted native Session. */
+  readonly sessionId: string
+  /** Runtime/definition that was selected. */
+  readonly agentDefinitionId: string
+  /** Virtual model id that triggered the promotion. */
+  readonly model: string
 }
 
 /** The capability snapshot carried by the capabilities record. */
@@ -99,12 +117,31 @@ const RECORD_TYPE = {
   status: 'plugin:dsh-ear/status',
   capabilities: 'plugin:dsh-ear/capabilities',
   binding: 'plugin:dsh-ear/binding',
+  promotion: 'plugin:dsh-ear/promotion',
 } as const
 
 type RecordType = (typeof RECORD_TYPE)[keyof typeof RECORD_TYPE]
 
 /** Flush window for coalesced deltas. */
 export const DELTA_FLUSH_MS = 250
+
+/**
+ * Write the promotion marker onto the NATIVE session that selected a virtual
+ * external-runtime model. Kept in this module because ADR-0007 confines
+ * `appendPluginRecord` callers to it.
+ * @param session - the promoted native session (must already be announced).
+ * @param record - external session id + selected runtime/model.
+ * @returns whether the marker was written; append failures are contained.
+ */
+export function markPromotedSession(session: Session, record: ExternalPromotionRecord): boolean {
+  try {
+    appendPluginRecord(session, RECORD_TYPE.promotion, record)
+    return true
+  } catch {
+    // Contained: the marker is a navigation hint, never a gate.
+    return false
+  }
+}
 
 type DeltaEvent = Extract<RuntimeEvent, { type: 'message.delta' | 'reasoning.delta' }>
 

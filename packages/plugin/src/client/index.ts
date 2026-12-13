@@ -8,12 +8,18 @@
  *   through the keyed `conversation.chat.node` slot with its own view.
  *   History replay and live updates share the same definitions, so a
  *   reconnected client rebuilds the identical timeline with no custom cache.
- * - **Slot surfaces** — the "New external session" entries, the header
- *   badge + runtime config modal, and the composer dock notice. Every
- *   entry injects the same registrant
- *   face: the typed Remote client, the workspace navigation capability
- *   (soft — absent compositions degrade to an honest notice), and the
- *   Session Controller for default-cwd resolution.
+ * - **Slot surfaces** — the header badge + runtime config modal, the
+ *   composer dock (config entry for external sessions, promotion navigation
+ *   for native sessions that selected a virtual external-runtime model), and
+ *   the Settings "External runtimes" section (register/edit/delete/enable/
+ *   probe/discover). Every entry injects the same registrant face: the typed
+ *   Remote client, the workspace navigation capability (soft — absent
+ *   compositions degrade honestly), and the Session Controller.
+ *
+ * External sessions are created through the NATIVE "New chat" flow and the
+ * native model picker: selecting `<runtime>/<model>` promotes the blank
+ * native Session to an external session on the Host. The independent "New
+ * external session" entries were removed in Phase B.
  * - **Locale** — one `external-agent` namespace (zh canonical, en mirror)
  *   registered for the lifetime of the plugin fiber.
  *
@@ -45,6 +51,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+// Type-only: the settings shell's SlotMap merge (the 'settings.section' entry).
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 
 import { EXTERNAL_NODE_DEFINITIONS } from './nodes.ts'
 import { en, zh } from './locales.ts'
@@ -57,12 +65,8 @@ import {
   ExternalReasoningView,
   ExternalToolView,
 } from './views.tsx'
-import {
-  ExternalRuntimeDock,
-  ExternalSessionBadge,
-  HeroExternalSessionEntry,
-  SidebarExternalSessionEntry,
-} from './surfaces.tsx'
+import { ExternalRuntimeDock, ExternalSessionBadge } from './surfaces.tsx'
+import { RuntimeSectionIcon, RuntimeSettingsSection } from './runtime-settings.tsx'
 
 export { CHANNEL } from '../contract.ts'
 
@@ -166,29 +170,26 @@ export function apply(ctx: ClientContext): void {
     ),
   )
 
-  /* "New external session" entries (session hero + sidebar foot). */
-  ctx.slots.inject('conversation.hero.options', () =>
+  /* Settings section: GUI lifecycle for external runtimes. */
+  ctx.slots.inject('settings.section', () =>
     ctx.slots.register(
       {
-        name: 'conversation.hero.options',
-        id: 'external-agent',
-        order: 30,
+        name: 'settings.section',
+        id: 'external-runtimes',
+        order: 40,
+        // The nav label is a thunk so it follows the active locale without
+        // re-registering; the shell renders the section title from it.
+        label: () => ctx.locale.bind(NS)('runtimes.nav'),
         locale: NS,
         inject: () => face,
       },
-      HeroExternalSessionEntry,
+      RuntimeSettingsSection,
     ),
   )
-  ctx.slots.inject('sidebar.footer.action', () =>
+  ctx.slots.inject('settings.section.icon', () =>
     ctx.slots.register(
-      {
-        name: 'sidebar.footer.action',
-        id: 'external-agent',
-        order: 30,
-        locale: NS,
-        inject: () => face,
-      },
-      SidebarExternalSessionEntry,
+      { name: 'settings.section.icon', id: 'external-runtimes', order: 40 },
+      RuntimeSectionIcon,
     ),
   )
 }

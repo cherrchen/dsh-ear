@@ -10,7 +10,7 @@
 
 ## 2. 传输与进程（`transport/`）
 
-- `connect()` spawn `definition.launch.command/args`；env = `process.env` + `launch.env`（不增删其他变量）；进程 cwd 默认 `os.homedir()`（可用 `processCwd` 覆盖）；会话 cwd 经 ACP `session/new|load|resume` 的 `cwd` 传递。
+- `connect()` spawn `definition.launch.command/args`；env 由 `launch.envPolicy` 决定（[ADR-0010](../decisions/ADR-0010-harness-environment-inheritance.md)）：默认 `minimal` = 平台系统基础变量 + `launch.passEnv` + `launch.env`；`inherit` = `process.env` + `launch.env`。进程 cwd 默认 `os.homedir()`（可用 `processCwd` 覆盖）；会话 cwd 经 ACP `session/new|load|resume` 的 `cwd` 传递。
 - Unix：`detached: true`，关闭时对**进程组** SIGTERM → `shutdownGraceMs`（默认 3000ms）→ SIGKILL，避免 Harness 子进程泄漏。Windows 路径实现为 `taskkill /T /F`，**NOT VERIFIED**（本机验证仅 macOS arm64）。
 - stderr 进 64 KiB 环形缓冲，只用于失败 details（截断，不含 env）。
 - spawn ENOENT → `RUNTIME_START_FAILED`；进程退出/关闭 → `RuntimeConnection.onClosed(RUNTIME_EXITED)`（details 含 exit code/signal/stderr 尾部），主动 `close()` 除外。

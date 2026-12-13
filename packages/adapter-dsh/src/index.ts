@@ -24,6 +24,8 @@ export {
 } from './lifecycle/transactions.ts'
 export type { LifecycleDeps, LiveExternalAgent } from './lifecycle/transactions.ts'
 export { installCreationVeto } from './lifecycle/veto.ts'
+export { installPresetSelectGuard } from './lifecycle/preset-guard.ts'
+export type { PresetFreePredicate, PresetGuardHost } from './lifecycle/preset-guard.ts'
 export { SessionRecordWriter, DELTA_FLUSH_MS } from './persistence/plugin-records.ts'
 export type {
   ExternalAgentRecord,
@@ -37,5 +39,33 @@ export {
 export { ExternalAgent } from './agent/external-agent.ts'
 export type { ExternalAgentDeps } from './agent/external-agent.ts'
 export { createExternalModel, EXTERNAL_MODEL_PROVIDER } from './agent/model.ts'
+export type { ExternalModelHooks } from './agent/model.ts'
+export {
+  openRuntimeConfigStore,
+  externalAgentNativeDomain,
+  normalizeRuntimeInput,
+  definitionOf,
+  RUNTIME_ID_PATTERN,
+} from './native/runtime-config.ts'
+export type {
+  OpenedRuntimeConfigStore,
+  RuntimeConfigEntry,
+  RuntimeConfigInput,
+  RuntimeConfigStore,
+} from './native/runtime-config.ts'
+export { ExternalAgentNativeService } from './native/service.ts'
+export type {
+  ConfiguredRuntime,
+  DiscoverRuntimeModels,
+  ExternalAgentNativeConfig,
+  ModelDiscoveryResult,
+  RuntimeConfigView,
+} from './native/service.ts'
+export { VirtualModelAdapter } from './native/virtual-models.ts'
+export type { VirtualModelRoute, VirtualModelRoutes } from './native/virtual-models.ts'
+export { detectKnownHarnesses, resolveExecutable } from './native/harness-detection.ts'
+export type { DetectedHarness, KnownHarnessDefinition } from './native/harness-detection.ts'
+export { markPromotedSession } from './persistence/plugin-records.ts'
+export type { ExternalPromotionRecord } from './persistence/plugin-records.ts'
 export { userMessageToInput } from './agent/content.ts'
 export { turnEndReasonFor, cancelCauseFor } from './agent/outcomes.ts'

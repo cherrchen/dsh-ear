@@ -110,12 +110,21 @@ describe('ExternalAgentRuntimeRemoteService registration', () => {
       'closeSession',
       'configOptions',
       'createExternalSession',
+      'createRuntime',
+      'deleteRuntime',
+      'detectKnownHarnesses',
+      'discoverRuntimeModels',
       'getBinding',
       'listAgents',
       'listBindings',
+      'listRuntimes',
       'probeAgent',
+      'probeRuntime',
+      'promoteSession',
       'respondToPermission',
       'setConfigOption',
+      'setRuntimeEnabled',
+      'updateRuntime',
     ])
     expect(service.typertRemote.namespace).toBe('externalAgentRuntime')
     expect(service.typertRemote.serviceKey).toBe('externalAgentRuntimeRemote')
@@ -247,5 +256,180 @@ describe('ExternalAgentRuntimeRemoteService delegation', () => {
     )
     const weird = harness({ closeError: new RuntimeError('TIMEOUT', 'hung') })
     await expectRemoteError(weird.service.closeSession({ sessionId: 'x' }, SIGNAL), 'gateway/internal')
+  })
+})
+
+describe('ExternalAgentRuntimeRemoteService native runtime configuration', () => {
+  interface NativeCalls {
+    list: number
+    detections: number
+    create: unknown[]
+    update: unknown[]
+    deleted: unknown[]
+    enabled: unknown[]
+    probes: string[]
+    discoveries: string[]
+    promoted: string[]
+  }
+
+  function nativeHarness(options: { error?: Error } = {}) {
+    const calls: NativeCalls = {
+      list: 0,
+      detections: 0,
+      create: [],
+      update: [],
+      deleted: [],
+      enabled: [],
+      probes: [],
+      discoveries: [],
+      promoted: [],
+    }
+    const view = {
+      id: 'devin',
+      displayName: 'Devin',
+      command: 'devin',
+      args: ['acp'],
+      envKeys: ['TOKEN'],
+      enabled: true,
+      models: ['swe-2'],
+      source: 'registry' as const,
+      editable: true,
+      revision: 1,
+    }
+    const guard = (): void => {
+      if (options.error !== undefined) throw options.error
+    }
+    const native = {
+      async listRuntimes() {
+        calls.list += 1
+        guard()
+        return [view]
+      },
+      async detectKnownHarnesses() {
+        calls.detections += 1
+        guard()
+        return [
+          {
+            id: 'devin',
+            displayName: 'Devin',
+            command: 'devin',
+            args: ['acp'],
+            path: '/usr/bin/devin',
+            registered: false,
+          },
+        ]
+      },
+      async createRuntime(input: unknown) {
+        calls.create.push(input)
+        guard()
+        return view
+      },
+      async updateRuntime(input: unknown, revision: number) {
+        calls.update.push({ input, revision })
+        guard()
+        return view
+      },
+      async deleteRuntime(id: string, revision?: number) {
+        calls.deleted.push({ id, revision })
+        guard()
+      },
+      async setRuntimeEnabled(id: string, enabled: boolean) {
+        calls.enabled.push({ id, enabled })
+        guard()
+        return { ...view, enabled }
+      },
+      async probeRuntime(id: string) {
+        calls.probes.push(id)
+        guard()
+        return { definitionId: id, reachable: true, auth: 'unknown', problems: [] }
+      },
+      async discoverRuntimeModels(id: string) {
+        calls.discoveries.push(id)
+        guard()
+        return { models: ['swe-2'], notes: [] }
+      },
+      async promoteSession(id: string) {
+        calls.promoted.push(id)
+        guard()
+        return 'external-1'
+      },
+    }
+    const fake = createFakeCordisContext()
+    const dsh = {
+      runtime: {},
+      createSession: async () => ({}),
+      closeSession: async () => {},
+      getBinding: async () => undefined,
+      listBindings: async () => [],
+    }
+    ;(fake.ctx as unknown as Record<string, unknown>).externalAgentDsh = dsh
+    fake.ctx.provide('externalAgentNative', native)
+    const service = new ExternalAgentRuntimeRemoteService(fake.ctx as unknown as Context)
+    return { service, calls }
+  }
+
+  it('lists runtimes through the native service', async () => {
+    const { service, calls } = nativeHarness()
+    const views = await service.listRuntimes({}, SIGNAL)
+    expect(calls.list).toBe(1)
+    expect(views).toHaveLength(1)
+    expect(views[0]?.envKeys).toEqual(['TOKEN'])
+    expect(views[0]?.args).toEqual(['acp'])
+  })
+
+  it('delegates create/update/delete/enable/probe/discover/promote', async () => {
+    const { service, calls } = nativeHarness()
+    const detected = await service.detectKnownHarnesses({}, SIGNAL)
+    await service.createRuntime({ id: 'devin', displayName: 'Devin', command: 'devin' }, SIGNAL)
+    await service.updateRuntime({ id: 'devin', displayName: 'Devin 2', expectedRevision: 3 }, SIGNAL)
+    await service.deleteRuntime({ id: 'devin', expectedRevision: 3 }, SIGNAL)
+    await service.setRuntimeEnabled({ id: 'devin', enabled: false }, SIGNAL)
+    await service.probeRuntime({ id: 'devin' }, SIGNAL)
+    await service.discoverRuntimeModels({ id: 'devin' }, SIGNAL)
+    const promoted = await service.promoteSession({ sessionId: 'native-1' }, SIGNAL)
+
+    expect(calls.detections).toBe(1)
+    expect(detected).toEqual([
+      {
+        id: 'devin',
+        displayName: 'Devin',
+        command: 'devin',
+        args: ['acp'],
+        path: '/usr/bin/devin',
+        registered: false,
+      },
+    ])
+    expect(calls.create).toEqual([{ id: 'devin', displayName: 'Devin', command: 'devin' }])
+    expect(calls.update).toEqual([{ input: { id: 'devin', displayName: 'Devin 2' }, revision: 3 }])
+    expect(calls.deleted).toEqual([{ id: 'devin', revision: 3 }])
+    expect(calls.enabled).toEqual([{ id: 'devin', enabled: false }])
+    expect(calls.probes).toEqual(['devin'])
+    expect(calls.discoveries).toEqual(['devin'])
+    expect(calls.promoted).toEqual(['native-1'])
+    expect(promoted).toEqual({ sessionId: 'external-1' })
+  })
+
+  it('maps native-service failures onto RemoteError gateway/internal', async () => {
+    const failing = nativeHarness({ error: new RuntimeError('CONFLICT', 'busy') })
+    await expectRemoteError(failing.service.listRuntimes({}, SIGNAL), 'gateway/internal')
+    await expectRemoteError(
+      failing.service.createRuntime({ id: 'x', displayName: 'X', command: 'x' }, SIGNAL),
+      'gateway/internal',
+    )
+    await expectRemoteError(failing.service.promoteSession({ sessionId: 's-1' }, SIGNAL), 'gateway/internal')
+  })
+
+  it('refuses cleanly when the native service is not mounted', async () => {
+    const fake = createFakeCordisContext()
+    const dsh = {
+      runtime: {},
+      createSession: async () => ({}),
+      closeSession: async () => {},
+      getBinding: async () => undefined,
+      listBindings: async () => [],
+    }
+    ;(fake.ctx as unknown as Record<string, unknown>).externalAgentDsh = dsh
+    const service = new ExternalAgentRuntimeRemoteService(fake.ctx as unknown as Context)
+    await expectRemoteError(service.listRuntimes({}, SIGNAL), 'gateway/internal')
   })
 })

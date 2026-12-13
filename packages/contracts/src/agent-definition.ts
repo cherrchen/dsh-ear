@@ -10,17 +10,42 @@
 import type { AgentDefinitionId, RuntimeId } from './ids.ts'
 import type { JsonObject } from './json.ts'
 
+/**
+ * How the harness process obtains its environment (ADR-0010).
+ *
+ * - `minimal` (default): only a fixed set of system base variables
+ *   (PATH/HOME/USER/SHELL/LANG/TMPDIR/XDG_* on POSIX, the SystemRoot/ComSpec/
+ *   USERPROFILE family on Windows), plus {@link AgentLaunchSpec.passEnv}, plus
+ *   the definition's `env`. Host-only secrets such as `DEEPSEEK_API_KEY` or
+ *   `DSH_*` are NOT inherited.
+ * - `inherit`: the complete Host process environment, plus the definition's
+ *   `env`. This must be requested explicitly per runtime.
+ */
+export type HarnessEnvPolicy = 'inherit' | 'minimal'
+
 /** How to start the harness process. */
 export interface AgentLaunchSpec {
   /** Executable name or absolute path. */
   readonly command: string
   readonly args: readonly string[]
   /**
-   * Environment variables ADDED to the inherited environment. Values are user
+   * Environment variables ADDED to the policy environment. Values are user
    * configuration and may be sensitive: never log or persist them outside the
    * definition store.
    */
   readonly env?: Readonly<Record<string, string>>
+  /**
+   * Environment inheritance policy. Defaults to `minimal` (ADR-0010): old
+   * definitions without the field also run minimal. Set `inherit` explicitly
+   * when the harness needs the Host's own environment.
+   */
+  readonly envPolicy?: HarnessEnvPolicy
+  /**
+   * Extra Host variable NAMES passed through under the `minimal` policy (for
+   * example a proxy or an API key the harness expects from the Host). Values
+   * stay on the Host; names only are part of the definition.
+   */
+  readonly passEnv?: readonly string[]
 }
 
 /**

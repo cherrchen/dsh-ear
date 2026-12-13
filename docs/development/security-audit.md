@@ -40,7 +40,10 @@
 ### 3.1 Harness 进程边界
 
 - 启动方式：`spawnAcpProcess`（`packages/adapter-acp/src/transport/acp-process.ts:75-87`）以 `detached` 进程组 spawn，POSIX 下 `close()` 对整个进程组 SIGTERM→SIGKILL（Windows `taskkill /T` 已实现未验证）。
-- 环境：`buildLaunchEnv`（同文件 :53-55）= `{...process.env, ...definition.launch.env}`——Harness **继承 Host 全部环境变量**并叠加 Agent 定义的 `launch.env`。这是有意为之：Harness 需要自己的模型凭据（如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`）才能工作，与原生 DSH Agent 继承环境的模型一致。
+- 环境：`buildLaunchEnv`（同文件）按 `launch.envPolicy` 构造（[ADR-0010](../decisions/ADR-0010-harness-environment-inheritance.md)）：
+  - `minimal`（**默认**，含旧配置）：只传平台系统基础变量（`PATH`/`HOME`/`USER`/`SHELL`/`LANG`/`TMPDIR`/`XDG_*`/POSIX locale 等；Windows 为 `SystemRoot`/`ComSpec`/`USERPROFILE` 等）+ 定义显式声明的 `passEnv` 名称 + `launch.env`。Host 专属秘密（`DEEPSEEK_*`、`DSH_*`、桌面/Web 令牌、云凭据）**不进入** Harness 进程。
+  - `inherit`（必须显式）：完整继承 Host 环境再叠加 `launch.env`。
+  - 依赖 Host 环境凭据的 Harness 把变量名加入 `passEnv` 即可，值仍只从 Host 读取；Harness 自身的登录态文件（`HOME`）、钥匙串（系统 API）不受影响。
 - 会话 cwd 经 ACP `session/new` 传递；进程自身 cwd 默认用户 home（`resolveProcessCwd`，可用 `runtimeOptions.processCwd` 覆盖）。
 - **边界含义**：插件无法约束 Harness 进程的 OS 权限、文件系统、网络。这是显式非目标（§4）。插件能控制的只是：不启动（无定义）、启动后不额外授权工具、观察其协议事件、在关闭时终止其进程树。
 - Remote `listAgents` 仅投影选择器元数据，排除整个 `launch`、`runtimeOptions` 等宿主配置。字段白名单由 `packages/adapter-dsh/test/unit/remote.spec.ts` 和真实 Host 的 `dsh-host-api.spec.ts` 验证。
@@ -104,7 +107,7 @@
 
 以下不在本框架安全承诺内，属已知限制而非缺陷：
 
-1. **无 OS 沙箱**：Harness 进程以用户权限运行，可读写用户可及的全部文件、使用全部环境变量、发起任意网络连接。
+1. **无 OS 沙箱**：Harness 进程以用户权限运行，可读写用户可及的全部文件、发起任意网络连接；环境变量已按 [ADR-0010](../decisions/ADR-0010-harness-environment-inheritance.md) 收敛（默认 `minimal`，仅系统基础变量+显式 `passEnv`+定义 `env`；`inherit` 必须显式），但 Harness 仍可读用户文件、访问系统钥匙串等 OS 凭据。
 2. **不控制 Harness 原生工具**：Harness 自己的文件/终端/搜索/子代理权限由 Harness 与用户配置决定；框架只观察其 ACP 事件。
 3. **不代理 Harness 自有 MCP Server**：Harness 配置文件里直接声明的 MCP Server 不经过本框架的授权链（只有经 `mcpServers` 注入的会话端点受 §3.2/§3.3 约束）。
 4. **不防恶意 Agent 定义**：`agents[]` 配置是用户信任域；恶意定义可启动任意命令（与原生 DSH 插件配置同级）。

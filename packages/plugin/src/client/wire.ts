@@ -272,6 +272,12 @@ export interface ExternalAgentRuntimeProjection {
   readonly lastTurnOutcome?: TurnOutcome
   readonly title?: string
   readonly usage?: ReportedUsage
+  /**
+   * External session created after this NATIVE session selected a virtual
+   * external-runtime model. The dock navigates to it and archives the
+   * promoted blank native session.
+   */
+  readonly promotedSessionId?: string
 }
 
 /** Picker metadata returned by the Remote listAgents method. */
@@ -290,6 +296,77 @@ export interface AgentProbe {
   readonly agentInfo?: { readonly name: string; readonly version?: string; readonly title?: string }
   readonly protocolVersion?: string | number
   readonly problems: readonly string[]
+}
+
+/**
+ * Browser-safe view of one external runtime (mirror of adapter-dsh
+ * `RuntimeConfigView`): launch ARGUMENTS are visible, environment VALUES are
+ * not — only their key names.
+ */
+export interface RuntimeConfigView {
+  readonly id: string
+  readonly displayName: string
+  readonly command: string
+  readonly args: readonly string[]
+  readonly envKeys: readonly string[]
+  readonly envPolicy: 'inherit' | 'minimal'
+  readonly passEnv: readonly string[]
+  readonly flavor?: string
+  readonly enabled: boolean
+  readonly models: readonly string[]
+  readonly source: 'config' | 'registry'
+  readonly editable: boolean
+  readonly revision?: number
+}
+
+/**
+ * One known harness found on the Host PATH (mirror of adapter-dsh
+ * `DetectedHarness`). Presence only: nothing was executed to detect it.
+ */
+export interface DetectedHarness {
+  readonly id: string
+  readonly displayName: string
+  readonly command: string
+  readonly args: readonly string[]
+  readonly models?: readonly string[]
+  /** Absolute path the command resolved to on the Host. */
+  readonly path: string
+  /** Whether the registry (or the read-only cordis config) already declares the id. */
+  readonly registered: boolean
+}
+
+/** User-authored runtime fields sent to the Host (env values travel only on write). */
+export interface RuntimeConfigInput {
+  readonly id: string
+  readonly displayName: string
+  readonly command: string
+  readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  readonly envPolicy?: 'inherit' | 'minimal'
+  readonly passEnv?: readonly string[]
+  readonly flavor?: string
+  readonly enabled?: boolean
+  readonly models?: readonly string[]
+}
+
+/** Partial update of a registered runtime: omitted fields keep their Host-side value. */
+export interface RuntimeConfigPatch {
+  readonly id: string
+  readonly displayName?: string
+  readonly command?: string
+  readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  readonly envPolicy?: 'inherit' | 'minimal'
+  readonly passEnv?: readonly string[]
+  readonly flavor?: string
+  readonly enabled?: boolean
+  readonly models?: readonly string[]
+}
+
+/** Result of one model-discovery probe (mirror of adapter-dsh `ModelDiscoveryResult`). */
+export interface ModelDiscoveryResult {
+  readonly models: readonly string[]
+  readonly notes: readonly string[]
 }
 
 /** The durable identity of one runtime session (mirror of contracts `RuntimeBinding`). */

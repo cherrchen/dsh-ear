@@ -16,12 +16,21 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import { brandId, isRuntimeError } from '@dsh-ear/contracts'
 import type {
   AgentDefinitionId,
+  AgentProbe,
   ConfigOption,
   PermissionOutcome,
   PermissionRequestId,
   RuntimeBinding,
   RuntimeSessionId,
 } from '@dsh-ear/contracts'
+import type {
+  ExternalAgentNativeService,
+  ModelDiscoveryResult,
+  RuntimeConfigPatch,
+  RuntimeConfigView,
+} from './native/service.ts'
+import type { RuntimeConfigInput } from './native/runtime-config.ts'
+import type { DetectedHarness } from './native/harness-detection.ts'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
@@ -213,6 +222,145 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
     } catch (error: unknown) {
       throw toRemoteError(error)
     }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Native runtime configuration (Phase B)                              */
+  /* ------------------------------------------------------------------ */
+
+  /** Every configured runtime: cordis config entries (read-only) + GUI registry entries. */
+  @Remote('listRuntimes')
+  async listRuntimes(request: EmptyRequest, signal: AbortSignal): Promise<readonly RuntimeConfigView[]> {
+    signal.throwIfAborted()
+    try {
+      return await this.nativeService().listRuntimes()
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
+  /** Known harnesses found on this Host's PATH (presence only; nothing executed). */
+  @Remote('detectKnownHarnesses')
+  async detectKnownHarnesses(
+    request: EmptyRequest,
+    signal: AbortSignal,
+  ): Promise<readonly DetectedHarness[]> {
+    signal.throwIfAborted()
+    try {
+      return await this.nativeService().detectKnownHarnesses()
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
+  /** Register one new runtime; launch environment values stay on the Host. */
+  @Remote('createRuntime')
+  async createRuntime(request: RuntimeConfigInput, signal: AbortSignal): Promise<RuntimeConfigView> {
+    signal.throwIfAborted()
+    try {
+      return await this.nativeService().createRuntime(request)
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
+  /** Edit one registered runtime (optimistic revision); omitted env values are preserved. */
+  @Remote('updateRuntime')
+  async updateRuntime(
+    request: RuntimeConfigPatch & { readonly expectedRevision: number },
+    signal: AbortSignal,
+  ): Promise<RuntimeConfigView> {
+    signal.throwIfAborted()
+    const { expectedRevision, ...input } = request
+    try {
+      return await this.nativeService().updateRuntime(input, expectedRevision)
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
+  /** Delete one registered runtime; sessions bound to it must be closed first. */
+  @Remote('deleteRuntime')
+  async deleteRuntime(
+    request: { readonly id: string; readonly expectedRevision?: number },
+    signal: AbortSignal,
+  ): Promise<void> {
+    signal.throwIfAborted()
+    try {
+      await this.nativeService().deleteRuntime(request.id, request.expectedRevision)
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
+  /** Enable or disable one registered runtime (disabled = hidden from the model picker). */
+  @Remote('setRuntimeEnabled')
+  async setRuntimeEnabled(
+    request: { readonly id: string; readonly enabled: boolean },
+    signal: AbortSignal,
+  ): Promise<RuntimeConfigView> {
+    signal.throwIfAborted()
+    try {
+      return await this.nativeService().setRuntimeEnabled(request.id, request.enabled)
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
+  /** Connection check: probe the harness without creating a session. */
+  @Remote('probeRuntime')
+  async probeRuntime(request: { readonly id: string }, signal: AbortSignal): Promise<AgentProbe> {
+    signal.throwIfAborted()
+    try {
+      return await this.nativeService().probeRuntime(request.id, signal)
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
+  /** Model discovery through a short-lived harness probe session. */
+  @Remote('discoverRuntimeModels')
+  async discoverRuntimeModels(
+    request: { readonly id: string },
+    signal: AbortSignal,
+  ): Promise<ModelDiscoveryResult> {
+    signal.throwIfAborted()
+    try {
+      return await this.nativeService().discoverRuntimeModels(request.id, signal)
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
+  /**
+   * Promote one native blank Session explicitly. The host does this
+   * automatically when the native picker records a virtual model selection;
+   * this endpoint exists for API clients and deterministic tests.
+   */
+  @Remote('promoteSession')
+  async promoteSession(
+    request: SessionRefRequest,
+    signal: AbortSignal,
+  ): Promise<{ readonly sessionId: string }> {
+    signal.throwIfAborted()
+    try {
+      return { sessionId: await this.nativeService().promoteSession(request.sessionId, signal) }
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
+  /** The native integration service, or a wire-visible refusal when it is not mounted. */
+  private nativeService(): ExternalAgentNativeService {
+    const service = this.ctx.get('externalAgentNative')
+    if (service === undefined) {
+      throw new RemoteError(
+        'gateway/internal',
+        'native session integration is unavailable in this composition',
+        {},
+      )
+    }
+    return service
   }
 
   /**

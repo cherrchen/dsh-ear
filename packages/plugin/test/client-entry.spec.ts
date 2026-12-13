@@ -12,12 +12,20 @@ import { describe, expect, it } from 'vitest'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { CHANNEL, apply as clientApply, inject as clientInject } from '../src/client/index.ts'
 
+/** One slot registration captured by the stub context. */
+interface Registration {
+  readonly name: string
+  readonly [option: string]: unknown
+}
+
 /**
  * Minimal client-context stub: every service `apply()` touches, no behavior.
- * `slots.inject` invokes its factory so the register calls are exercised too.
+ * `slots.inject` invokes its factory so the register calls are exercised too,
+ * and registrations are captured so the settings contribution can be asserted.
  */
-function stubClientContext(): ClientContext {
+function stubClientContext(): { ctx: ClientContext; registrations: Registration[] } {
   const dispose = () => {}
+  const registrations: Registration[] = []
   const ctx = {
     get: (name: string) =>
       name === 'connection' ? { rpc: { call: async () => ({ ok: true, value: [] }) } } : undefined,
@@ -26,17 +34,23 @@ function stubClientContext(): ClientContext {
       const result = callback()
       return typeof result === 'function' ? result : dispose
     },
-    locale: { register: () => dispose },
+    locale: {
+      register: () => dispose,
+      bind: () => (key: string) => (key === 'runtimes.nav' ? 'Harnesses' : key),
+    },
     uiConversation: { events: { register: () => dispose } },
     slots: {
       inject: (_key: string, factory: () => unknown) => {
         factory()
         return dispose
       },
-      register: () => dispose,
+      register: (options: Registration) => {
+        registrations.push(options)
+        return dispose
+      },
     },
   }
-  return ctx as unknown as ClientContext
+  return { ctx: ctx as unknown as ClientContext, registrations }
 }
 
 describe('client entry face', () => {
@@ -46,6 +60,24 @@ describe('client entry face', () => {
   })
 
   it('applies cleanly against a stub context', () => {
-    expect(() => clientApply(stubClientContext())).not.toThrow()
+    expect(() => clientApply(stubClientContext().ctx)).not.toThrow()
+  })
+
+  it('registers the settings section with its nav label and glyph', () => {
+    const { ctx, registrations } = stubClientContext()
+    clientApply(ctx)
+    const section = registrations.find(
+      (entry) => entry.name === 'settings.section' && entry.id === 'external-runtimes',
+    )
+    expect(section).toBeDefined()
+    // The shell renders this as the nav row text; a missing label degrades the
+    // whole row to an icon (the defect this test guards).
+    const label = section?.label as (() => string) | undefined
+    expect(label?.()).toBe('Harnesses')
+    expect(
+      registrations.some(
+        (entry) => entry.name === 'settings.section.icon' && entry.id === 'external-runtimes',
+      ),
+    ).toBe(true)
   })
 })

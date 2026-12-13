@@ -100,6 +100,70 @@ export type ExternalAgentKey =
   /* Composer dock notice. */
   | 'dock.notice'
   | 'dock.settings'
+  /* External runtime management settings section. */
+  | 'runtimes.nav'
+  | 'runtimes.title'
+  | 'runtimes.description'
+  | 'runtimes.add'
+  | 'runtimes.empty'
+  | 'runtimes.detect'
+  | 'runtimes.detectFailed'
+  | 'runtimes.noDetected'
+  | 'runtimes.selectHarness'
+  | 'runtimes.selectHarnessHint'
+  | 'runtimes.harnessCustom'
+  | 'runtimes.enabled'
+  | 'runtimes.disabled'
+  | 'runtimes.toggleEnabled'
+  | 'runtimes.sourceConfig'
+  | 'runtimes.sourceRegistry'
+  | 'runtimes.command'
+  | 'runtimes.models'
+  | 'runtimes.noModels'
+  | 'runtimes.envKeys'
+  | 'runtimes.envMinimal'
+  | 'runtimes.envInherit'
+  | 'runtimes.fieldEnvPolicy'
+  | 'runtimes.envPolicyMinimal'
+  | 'runtimes.envPolicyInherit'
+  | 'runtimes.envPolicyHint'
+  | 'runtimes.fieldPassEnv'
+  | 'runtimes.passEnvHint'
+  | 'runtimes.probe'
+  | 'runtimes.probeReachable'
+  | 'runtimes.probeUnreachable'
+  | 'runtimes.discover'
+  | 'runtimes.discoverDone'
+  | 'runtimes.discoverEmpty'
+  | 'runtimes.edit'
+  | 'runtimes.delete'
+  | 'runtimes.editTitle'
+  | 'runtimes.createTitle'
+  | 'runtimes.fieldId'
+  | 'runtimes.fieldIdHint'
+  | 'runtimes.fieldDisplayName'
+  | 'runtimes.fieldCommand'
+  | 'runtimes.fieldArgs'
+  | 'runtimes.fieldArgsHint'
+  | 'runtimes.fieldFlavor'
+  | 'runtimes.fieldFlavorHint'
+  | 'runtimes.fieldModels'
+  | 'runtimes.fieldModelsHint'
+  | 'runtimes.fieldEnv'
+  | 'runtimes.envHint'
+  | 'runtimes.envConfigured'
+  | 'runtimes.envInvalid'
+  | 'runtimes.fieldEnabled'
+  | 'runtimes.fieldOverridden'
+  | 'runtimes.fieldReset'
+  | 'runtimes.fieldInvalid'
+  | 'runtimes.formUnavailable'
+  | 'runtimes.formReadOnly'
+  | 'runtimes.saveFailed'
+  | 'runtimes.save'
+  | 'runtimes.saving'
+  | 'runtimes.cancel'
+  | 'runtimes.loadError'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -114,7 +178,7 @@ export const zh: Record<ExternalAgentKey, string> = {
   'node.role.user': '你',
   'node.role.assistant': '助手',
   'node.reasoning': '推理',
-  'node.reasoning.hint': '由外部运行时报告',
+  'node.reasoning.hint': '由外部 Harness 报告',
   'node.streaming': '流式输出…',
   'node.tool.status.pending': '等待中',
   'node.tool.status.in-progress': '进行中',
@@ -126,7 +190,7 @@ export const zh: Record<ExternalAgentKey, string> = {
   'node.tool.output': '输出',
   'node.tool.rawInput': '原始输入',
   'node.tool.rawOutput': '原始输出',
-  'node.tool.terminal': '终端 {id}——其输出位于外部运行时的终端中',
+  'node.tool.terminal': '终端 {id}——其输出位于外部 Harness 的终端中',
   'node.tool.noContent': '未报告内容',
   'node.plan.title': '计划',
   'node.plan.priority.high': '高',
@@ -140,7 +204,7 @@ export const zh: Record<ExternalAgentKey, string> = {
   'node.notice.turn.maxTokens': '轮次达到 token 上限',
   'node.notice.turn.maxTurnRequests': '轮次达到请求上限',
   'node.notice.turn.failed': '轮次失败',
-  'node.notice.runtime.failed': '外部运行时失败',
+  'node.notice.runtime.failed': '外部 Harness 失败',
   'md.copy': '复制',
   'md.copied': '已复制',
   'md.footnotes': '脚注',
@@ -175,11 +239,11 @@ export const zh: Record<ExternalAgentKey, string> = {
   'create.noAgents': '未配置外部代理。',
   'create.unavailable': '需要工作区界面才能打开新会话。',
   'create.error': '无法创建会话:{message}',
-  'header.config': '运行时设置',
-  'header.openConfig': '打开外部运行时设置',
-  'config.title': '外部运行时设置',
+  'header.config': 'Harness 设置',
+  'header.openConfig': '打开外部 Harness 设置',
+  'config.title': '外部 Harness 设置',
   'config.close': '关闭',
-  'config.empty': '该运行时未报告配置项。',
+  'config.empty': '该 Harness 未报告配置项。',
   'config.applyError': '无法应用更改:{message}',
   'config.category.model': '模型',
   'config.category.mode': '模式',
@@ -192,8 +256,72 @@ export const zh: Record<ExternalAgentKey, string> = {
   'status.closing': '关闭中',
   'status.closed': '已关闭',
   'status.failed': '失败',
-  'dock.notice': '外部代理 {agent}——原生模型选择器不适用;运行时配置见「设置」。',
+  'dock.notice':
+    '外部代理 {agent}——模型与配置由外部 Harness 管理;在原生模型选择器中选择 <Harness>/<模型> 即可新建外部会话。',
   'dock.settings': '设置',
+  'runtimes.nav': '外部 Harness',
+  'runtimes.title': '外部 Harness',
+  'runtimes.description': '注册外部 Harness;启用后其模型出现在原生模型选择器中。',
+  'runtimes.add': '注册 Harness',
+  'runtimes.empty': '尚未注册外部 Harness。',
+  'runtimes.detect': '重新识别',
+  'runtimes.detectFailed': '自动识别失败,请手动填写。',
+  'runtimes.noDetected': '未检测到已知 Harness,请手动填写。',
+  'runtimes.selectHarness': '选择 Harness',
+  'runtimes.selectHarnessHint': '从已安装的已知 Harness 中选择,或选“自定义命令”。',
+  'runtimes.harnessCustom': '自定义命令',
+  'runtimes.enabled': '已启用',
+  'runtimes.disabled': '已停用',
+  'runtimes.toggleEnabled': '启用 {name}',
+  'runtimes.sourceConfig': '来自配置',
+  'runtimes.sourceRegistry': '界面注册',
+  'runtimes.command': '启动命令:{command}',
+  'runtimes.models': '虚拟模型:{models}',
+  'runtimes.noModels': '未声明虚拟模型。',
+  'runtimes.envKeys': '环境变量:{keys}(值仅保存在 Host)',
+  'runtimes.envMinimal': '环境策略:最小(推荐)',
+  'runtimes.envInherit': '环境策略:继承 Host 全部',
+  'runtimes.fieldEnvPolicy': '环境变量策略',
+  'runtimes.envPolicyMinimal': '最小(推荐)',
+  'runtimes.envPolicyInherit': '继承 Host 全部环境',
+  'runtimes.envPolicyHint': '最小:仅系统基础变量和你显式透传的变量。',
+  'runtimes.fieldPassEnv': '透传的变量名(逗号分隔)',
+  'runtimes.passEnvHint': '仅变量名;值只从 Host 读取。',
+  'runtimes.probe': '连接检测',
+  'runtimes.probeReachable': '可达,认证 {auth},{version}',
+  'runtimes.probeUnreachable': '不可达:{problems}',
+  'runtimes.discover': '发现模型',
+  'runtimes.discoverDone': '发现模型:{models}',
+  'runtimes.discoverEmpty': '未发现模型;请手动声明。',
+  'runtimes.edit': '编辑',
+  'runtimes.delete': '删除',
+  'runtimes.editTitle': '编辑 Harness {id}',
+  'runtimes.createTitle': '注册外部 Harness',
+  'runtimes.fieldId': 'ID(同时作为虚拟模型 provider)',
+  'runtimes.fieldIdHint': '小写字母、数字与连字符,如 devin。',
+  'runtimes.fieldDisplayName': '显示名称',
+  'runtimes.fieldCommand': '启动命令',
+  'runtimes.fieldArgs': '启动参数(逗号分隔)',
+  'runtimes.fieldArgsHint': '例如 acp。',
+  'runtimes.fieldFlavor': 'ACP 兼容风味(可选)',
+  'runtimes.fieldFlavorHint': '仅在 Harness 需要时填写。',
+  'runtimes.fieldModels': '声明的模型(逗号分隔)',
+  'runtimes.fieldModelsHint': '可先留空,注册后用“发现模型”。',
+  'runtimes.fieldEnv': '环境变量(KEY=VALUE,逗号分隔)',
+  'runtimes.envHint': '留空保留 Host 上的值。',
+  'runtimes.envConfigured': '已保存',
+  'runtimes.envInvalid': '环境变量格式错误:{line}',
+  'runtimes.fieldEnabled': '启用',
+  'runtimes.fieldOverridden': '已覆盖',
+  'runtimes.fieldReset': '重置',
+  'runtimes.fieldInvalid': '值无效',
+  'runtimes.formUnavailable': '此设置不可用。',
+  'runtimes.formReadOnly': '当前为只读。',
+  'runtimes.saveFailed': '保存失败。',
+  'runtimes.save': '保存',
+  'runtimes.saving': '保存中…',
+  'runtimes.cancel': '取消',
+  'runtimes.loadError': '无法读取 Harness 列表:{message}',
 }
 
 /** English dictionary. */
@@ -228,7 +356,7 @@ export const en: Record<ExternalAgentKey, string> = {
   'node.notice.turn.maxTokens': 'Turn stopped at the token limit',
   'node.notice.turn.maxTurnRequests': 'Turn stopped at the request limit',
   'node.notice.turn.failed': 'Turn failed',
-  'node.notice.runtime.failed': 'External runtime failed',
+  'node.notice.runtime.failed': 'External harness failed',
   'md.copy': 'Copy',
   'md.copied': 'Copied',
   'md.footnotes': 'Footnotes',
@@ -263,9 +391,9 @@ export const en: Record<ExternalAgentKey, string> = {
   'create.noAgents': 'No external agents are configured.',
   'create.unavailable': 'The workspace UI is required to open the new session.',
   'create.error': 'Could not create the session: {message}',
-  'header.config': 'Runtime settings',
-  'header.openConfig': 'Open external runtime settings',
-  'config.title': 'External runtime settings',
+  'header.config': 'Harness settings',
+  'header.openConfig': 'Open external harness settings',
+  'config.title': 'External harness settings',
   'config.close': 'Close',
   'config.empty': 'This harness reports no configuration options.',
   'config.applyError': 'Could not apply the change: {message}',
@@ -281,6 +409,69 @@ export const en: Record<ExternalAgentKey, string> = {
   'status.closed': 'Closed',
   'status.failed': 'Failed',
   'dock.notice':
-    'External agent {agent} — the native model picker does not apply; runtime configuration is under Settings.',
+    'External agent {agent} — models and configuration are owned by the external harness; pick <harness>/<model> in the native model picker to start a new external session.',
   'dock.settings': 'Settings',
+  'runtimes.nav': 'Harnesses',
+  'runtimes.title': 'External harnesses',
+  'runtimes.description': 'Register external harnesses; enabled ones appear in the native model picker.',
+  'runtimes.add': 'Register harness',
+  'runtimes.empty': 'No external harness registered yet.',
+  'runtimes.detect': 'Detect again',
+  'runtimes.detectFailed': 'Automatic detection failed; fill the fields manually.',
+  'runtimes.noDetected': 'No known harness detected; fill the fields manually.',
+  'runtimes.selectHarness': 'Harness',
+  'runtimes.selectHarnessHint': 'Pick an installed known harness, or use a custom command.',
+  'runtimes.harnessCustom': 'Custom command',
+  'runtimes.enabled': 'Enabled',
+  'runtimes.disabled': 'Disabled',
+  'runtimes.toggleEnabled': 'Enable {name}',
+  'runtimes.sourceConfig': 'From config',
+  'runtimes.sourceRegistry': 'Registered here',
+  'runtimes.command': 'Launch: {command}',
+  'runtimes.models': 'Virtual models: {models}',
+  'runtimes.noModels': 'No virtual models declared.',
+  'runtimes.envKeys': 'Environment: {keys} (values stay on the Host)',
+  'runtimes.envMinimal': 'Policy: minimal (recommended)',
+  'runtimes.envInherit': 'Policy: inherit all Host env',
+  'runtimes.fieldEnvPolicy': 'Environment policy',
+  'runtimes.envPolicyMinimal': 'Minimal (recommended)',
+  'runtimes.envPolicyInherit': 'Inherit the full Host environment',
+  'runtimes.envPolicyHint': 'Minimal: system base variables and the names you pass through only.',
+  'runtimes.fieldPassEnv': 'Passed-through names (comma separated)',
+  'runtimes.passEnvHint': 'Names only; values stay on the Host.',
+  'runtimes.probe': 'Test connection',
+  'runtimes.probeReachable': 'Reachable, auth {auth}, {version}',
+  'runtimes.probeUnreachable': 'Unreachable: {problems}',
+  'runtimes.discover': 'Discover models',
+  'runtimes.discoverDone': 'Discovered models: {models}',
+  'runtimes.discoverEmpty': 'No model discovered; declare model ids manually.',
+  'runtimes.edit': 'Edit',
+  'runtimes.delete': 'Delete',
+  'runtimes.editTitle': 'Edit harness {id}',
+  'runtimes.createTitle': 'Register an external harness',
+  'runtimes.fieldId': 'Id (also the virtual provider id)',
+  'runtimes.fieldIdHint': 'Lowercase letters, digits and hyphens, e.g. devin.',
+  'runtimes.fieldDisplayName': 'Display name',
+  'runtimes.fieldCommand': 'Command',
+  'runtimes.fieldArgs': 'Arguments (comma separated)',
+  'runtimes.fieldArgsHint': 'For example acp.',
+  'runtimes.fieldFlavor': 'ACP compatibility flavor (optional)',
+  'runtimes.fieldFlavorHint': 'Only when the harness needs one.',
+  'runtimes.fieldModels': 'Declared models (comma separated)',
+  'runtimes.fieldModelsHint': 'Leave empty and use Discover models after registering.',
+  'runtimes.fieldEnv': 'Environment (KEY=VALUE, comma separated)',
+  'runtimes.envHint': 'Leave empty to keep the Host-side values.',
+  'runtimes.envConfigured': 'Saved',
+  'runtimes.envInvalid': 'Malformed environment entry: {line}',
+  'runtimes.fieldEnabled': 'Enabled',
+  'runtimes.fieldOverridden': 'Overridden',
+  'runtimes.fieldReset': 'Reset',
+  'runtimes.fieldInvalid': 'Invalid value',
+  'runtimes.formUnavailable': 'This setting is unavailable.',
+  'runtimes.formReadOnly': 'Read-only.',
+  'runtimes.saveFailed': 'Save failed.',
+  'runtimes.save': 'Save',
+  'runtimes.saving': 'Saving…',
+  'runtimes.cancel': 'Cancel',
+  'runtimes.loadError': 'Could not read the harness list: {message}',
 }

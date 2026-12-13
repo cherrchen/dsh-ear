@@ -23,12 +23,23 @@ import { ExternalAgent } from '../../src/agent/external-agent.ts'
 import { SessionRecordWriter } from '../../src/persistence/plugin-records.ts'
 import { EXTERNAL_MODEL_PROVIDER } from '../../src/agent/model.ts'
 
-function harness(options: { lastTurn?: number; capabilities?: unknown } = {}) {
+function harness(
+  options: {
+    lastTurn?: number
+    capabilities?: unknown
+    configOptions?: unknown
+    modelSelection?: { provider: string; model: string }
+    declaredModels?: (provider: string) => readonly string[] | undefined
+  } = {},
+) {
   const host = createFakeCordisContext()
   const { session, inboxState, appended } = createFakeSession('agent-test')
   const runtime = createFakeRuntimeHandle()
   if (options.capabilities !== undefined) {
     runtime.capabilitiesValue = options.capabilities as never
+  }
+  if (options.configOptions !== undefined) {
+    runtime.configOptionsValue = options.configOptions as never
   }
   const agent = new ExternalAgent({
     hostCtx: host.ctx,
@@ -38,9 +49,24 @@ function harness(options: { lastTurn?: number; capabilities?: unknown } = {}) {
     lastTurn: options.lastTurn ?? 0,
     readInbox: () => inboxState,
     records: new SessionRecordWriter(session),
+    ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
+    ...(options.declaredModels === undefined ? {} : { declaredModels: options.declaredModels }),
   })
   return { host, session, inboxState, appended, runtime, agent }
 }
+
+const MODEL_CONFIG = [
+  {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    currentValue: 'fast',
+    values: [
+      { value: 'fast', name: 'Fast' },
+      { value: 'smart', name: 'Smart' },
+    ],
+  },
+]
 
 function eventTypes(appended: readonly SessionEventInput[]): string[] {
   return appended.map((input) => input[0] as string)
@@ -697,5 +723,86 @@ describe('ExternalAgent approvals', () => {
     await flush(8)
     // The ask aborted but its late answer is suppressed: no respond lands.
     expect(responded).toHaveLength(0)
+  })
+})
+
+describe('ExternalAgent model routing (Phase B)', () => {
+  function modelHarness(over: Parameters<typeof harness>[0] = {}) {
+    return harness({
+      configOptions: MODEL_CONFIG,
+      declaredModels: () => ['fast', 'smart'],
+      ...over,
+    })
+  }
+
+  it('applies a same-runtime switch to the harness config and the session log', async () => {
+    const { appended, runtime, agent } = modelHarness()
+    agent.model.select({ provider: 'def-1', model: 'smart' })
+    expect(appended).toContainEqual(['model/selection', { provider: 'def-1', model: 'smart' }])
+    await flush()
+    expect(runtime.configSet).toEqual([{ optionId: 'model', value: 'smart' }])
+    expect(agent.model.current()).toEqual({ provider: 'def-1', model: 'smart' })
+  })
+
+  it('ignores a repeated identical selection', () => {
+    const { appended, agent } = modelHarness({ modelSelection: { provider: 'def-1', model: 'fast' } })
+    const before = appended.length
+    agent.model.select({ provider: 'def-1', model: 'fast' })
+    expect(appended.length).toBe(before)
+  })
+
+  it('reverts the durable selection when the harness refuses the switch', async () => {
+    const { appended, runtime, agent } = modelHarness({
+      modelSelection: { provider: 'def-1', model: 'fast' },
+    })
+    runtime.configSetError = new Error('harness refused')
+    agent.model.select({ provider: 'def-1', model: 'smart' })
+    await flush()
+    const selections = appended.filter((input) => input[0] === 'model/selection')
+    expect(selections.at(-1)?.[1]).toEqual({ provider: 'def-1', model: 'fast' })
+    expect(agent.model.current()).toEqual({ provider: 'def-1', model: 'fast' })
+  })
+
+  it('refuses a selection after disposal', async () => {
+    const { agent } = modelHarness()
+    await agent.dispose()
+    expect(() => agent.model.select({ provider: 'def-1', model: 'smart' })).toThrow(/disposed/)
+  })
+})
+
+describe('ExternalAgent teardown during a turn', () => {
+  it('disposing mid-turn rejects the pending wait, closes the turn, and reaches idle', async () => {
+    const { appended, runtime, agent } = harness()
+    agent.followup(textMessage('slow turn'))
+    await flush()
+    expect(runtime.submits).toHaveLength(1)
+    const disposing = agent.dispose()
+    // The real runtime guarantees turn.ended before detach; the fake needs
+    // the test to deliver the cancelled outcome the runtime would report.
+    turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
+    await disposing
+    // The native turn closes honestly instead of staying open.
+    expect(turnEnds(appended).at(-1)?.reason.kind).toBe('aborted')
+    expect(agent.status).toBe('idle')
+  })
+
+  it('survives a structural append failure while closing a failed turn', async () => {
+    const { host, session, runtime, agent } = harness()
+    runtime.submitError = new Error('submit refused')
+    const originalAppend = session.append.bind(session)
+    session.append = ((inputs: Parameters<typeof originalAppend>[0]) => {
+      const result = originalAppend(inputs)
+      if (inputs.some((input) => (input as unknown as [string])[0] === 'turn/end')) {
+        throw new Error('log is gone')
+      }
+      return result
+    }) as typeof session.append
+    agent.followup(textMessage('fail the turn'))
+    await flush()
+    expect(
+      host.logger.calls.some((call) => call.message.includes('driver failed')),
+      'the driver failure is logged',
+    ).toBe(true)
+    await agent.dispose()
   })
 })

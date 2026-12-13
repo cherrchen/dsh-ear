@@ -65,30 +65,40 @@ async function chatNodeSnapshot(page: Page): Promise<{ kind: string | null; key:
 }
 
 /**
- * Create an external session through the sidebar entry + dialog.
+ * Create an external session through the NATIVE entry (Phase B):
+ * New session → native model picker → virtual `<runtime>/<model>`.
  *
- * Waits on the composer-dock notice, not the header badge: a fresh Session
- * is "blank" until its first `turn/start`, and the native header hides all
- * chrome (including `conversation.session.header.actions`) while blank —
- * the dock renders for external sessions regardless.
+ * The Host promotes the blank native Session to an ExternalAgent session and
+ * the client navigates on the session projection; the composer-dock notice is
+ * the creation-complete signal (the header badge only mounts once the Session
+ * is non-blank).
  */
-async function createExternalViaUi(page: Page, agentId: string): Promise<void> {
+async function createExternalViaNativeUi(page: Page, runtimeId: string, modelId: string): Promise<void> {
   await dismissBlockingDialogs(page, 12)
-  // The sidebar "New external session" footer entry works from anywhere.
-  const entry = page.getByRole('button', { name: 'New external session' }).last()
-  await entry.click({ timeout: 15_000 })
-  const dialog = page.getByRole('dialog').last()
-  await dialog.waitFor({ state: 'visible', timeout: 10_000 })
-  await dialog.locator('select').first().selectOption(agentId)
-  await dialog.locator('input[placeholder="/path/to/workspace"]').fill(workdir)
-  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+  await page
+    .getByRole('button', { name: /new session/i })
+    .first()
+    .click({ timeout: 15_000 })
+  await page.waitForTimeout(1_000)
+
+  const trigger = page.locator('button[aria-label^="Select model"]').first()
+  await trigger.waitFor({ state: 'visible', timeout: 15_000 })
+  await trigger.click()
+  const row = page
+    .locator(
+      `button[role="menuitemradio"]:has([data-provider-id="${runtimeId}"][data-model-id="${modelId}"])`,
+    )
+    .first()
+  await row.waitFor({ state: 'visible', timeout: 15_000 })
+  await row.click()
+
   try {
     await page
       .locator('[data-external-runtime-notice]')
       .first()
-      .waitFor({ state: 'visible', timeout: 20_000 })
+      .waitFor({ state: 'visible', timeout: 30_000 })
   } catch (error) {
-    console.log('=== create failed; page state ===')
+    console.log('=== native-flow creation failed; page state ===')
     console.log((await page.locator('body').innerText()).slice(0, 3000))
     console.log('open dialogs:', await page.getByRole('dialog').count())
     for (const d of await page.getByRole('dialog').all()) {
@@ -163,9 +173,19 @@ test.beforeAll(async () => {
     home,
     'ear-e2e.overlay.yml',
     buildOverlay([
-      agentYaml(home, fixtureAgent, 'e2e-main', 'rich,resume,config-categories,modes', 'e2e-main'),
-      agentYaml(home, fixtureAgent, 'e2e-perm', 'permission-full,resume', 'e2e-perm'),
-      agentYaml(home, fixtureAgent, 'e2e-slow', 'slow,cancel-honor,resume', 'e2e-slow'),
+      agentYaml(
+        home,
+        fixtureAgent,
+        'e2e-main',
+        'rich,resume,config-categories,modes',
+        'e2e-main',
+        ['fast', 'smart'],
+        // Deliberately different from the id: the header badge must render the
+        // registry display name, not the agent definition id.
+        'E2E Harness',
+      ),
+      agentYaml(home, fixtureAgent, 'e2e-perm', 'permission-full,resume', 'e2e-perm', ['fast']),
+      agentYaml(home, fixtureAgent, 'e2e-slow', 'slow,cancel-honor,resume', 'e2e-slow', ['fast']),
     ]) + E2E_OVERLAY_TAIL,
   )
   const installCode = await lib.installPluginProfile('web', home)
@@ -190,7 +210,7 @@ test('rich turn renders every external node kind', async ({ page }) => {
   await dismissFirstRun(page)
   await createWorkspace(page, workdir)
 
-  await createExternalViaUi(page, 'e2e-main')
+  await createExternalViaNativeUi(page, 'e2e-main', 'fast')
   await shot(page, 'e2e-01-created')
 
   // Composer-dock notice renders immediately; the header badge only mounts
@@ -203,6 +223,11 @@ test('rich turn renders every external node kind', async ({ page }) => {
     page.locator('[data-chat-flow-kind="external-message"]').filter({ hasText: 'stays green' }).first(),
   ).toBeVisible({ timeout: 30_000 })
   await expect(page.locator('[data-external-session-badge]').first()).toBeVisible({ timeout: 15_000 })
+  // The native mode label renders the plugin's bare sentinel (not a
+  // subpackage-like id); the harness display name resolves into our badge.
+  await expect(page.getByText('dsh-ear', { exact: true }).first()).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('[data-external-agent-name="E2E Harness"]').first()).toBeVisible()
+  expect(await page.locator('body').innerText()).not.toContain('dsh-ear/external')
   await shot(page, 'e2e-02-rich-turn')
 
   // Assistant message node carries the streamed reply.
@@ -269,12 +294,12 @@ test('config modal round-trips a runtime option to the harness', async ({ page }
   await expect(page.locator('[data-external-runtime-notice]').first()).toBeVisible({ timeout: 20_000 })
   const gear = page
     .locator('[data-external-runtime-notice]')
-    .getByRole('button', { name: 'Open external runtime settings' })
+    .getByRole('button', { name: 'Open external harness settings' })
     .first()
   await expect(gear).toBeVisible({ timeout: 15_000 })
   await gear.click()
 
-  const modal = page.getByRole('dialog').filter({ hasText: 'External runtime settings' }).last()
+  const modal = page.getByRole('dialog').filter({ hasText: 'External harness settings' }).last()
   await expect(modal).toBeVisible()
   await shot(page, 'e2e-05-config-modal')
 
@@ -304,18 +329,16 @@ test('config modal round-trips a runtime option to the harness', async ({ page }
   await shot(page, 'e2e-06-config-applied')
   await page.keyboard.press('Escape')
 
-  // Native model picker on an external session: visible but empty — there is
-  // no native model to select, and runtime config stays authoritative. The
-  // picker renders several menu/group surfaces (some hidden); match the one
-  // actually carrying the empty-state copy.
+  // Native model picker on an external session: it now carries the virtual
+  // `<runtime>/<model>` route the session was promoted with (Phase B), so the
+  // user's native selection and the runtime's authority are visible together.
   await page
     .getByRole('button', { name: /select model/i })
     .first()
     .click()
-  await expect(
-    page.locator('[role="group"], [role="menu"]').filter({ hasText: 'No models available' }).first(),
-  ).toBeVisible({ timeout: 10_000 })
-  await shot(page, 'e2e-07-native-picker-empty')
+  const currentRoute = page.locator('[data-provider-id="e2e-main"][data-model-id="fast"]')
+  await expect(currentRoute.first()).toBeVisible({ timeout: 10_000 })
+  await shot(page, 'e2e-07-native-picker-virtual-model')
   await page.keyboard.press('Escape')
 })
 
@@ -365,7 +388,7 @@ test('permission request answers through the native ApprovalPanel', async ({ pag
   test.setTimeout(240_000)
   await openApp(page, host!)
   await dismissFirstRun(page)
-  await createExternalViaUi(page, 'e2e-perm')
+  await createExternalViaNativeUi(page, 'e2e-perm', 'fast')
 
   // Approve once → the harness must receive the offered allow_once option.
   await sendPrompt(page, 'do the privileged thing')
@@ -399,7 +422,7 @@ test('stop cancels a slow turn and renders the cancelled notice', async ({ page 
   test.setTimeout(180_000)
   await openApp(page, host!)
   await dismissFirstRun(page)
-  await createExternalViaUi(page, 'e2e-slow')
+  await createExternalViaNativeUi(page, 'e2e-slow', 'fast')
 
   await sendPrompt(page, 'stream slowly')
   // The fixture ticks every 100 ms; the stop control appears while running.
@@ -430,6 +453,29 @@ test('a native session coexists in the same workspace', async ({ page }) => {
   await expect(page.locator('[role="textbox"]').first()).toBeVisible()
   await expect(page.locator('[data-external-session-badge]')).toHaveCount(0)
   await shot(page, 'e2e-13-native-session')
+})
+
+test('a blank external session is declined by the native New Session probe', async ({ page }) => {
+  test.setTimeout(180_000)
+  await openApp(page, host!)
+  await dismissFirstRun(page)
+
+  // Create an external session but never send a prompt: it is still blank, so
+  // the native New Session path probes it as a reusable blank. That probe must
+  // decline through `agent-preset/locked` and mint a fresh native session —
+  // never surface the raw dsh-scope "already bound to a parent" error.
+  await createExternalViaNativeUi(page, 'e2e-main', 'fast')
+  await expect(page.locator('[data-external-runtime-notice]').first()).toBeVisible()
+
+  await page
+    .getByRole('button', { name: /new session/i })
+    .first()
+    .click({ timeout: 15_000 })
+  await page.waitForTimeout(2_000)
+  await expect(page.locator('[role="textbox"]').first()).toBeVisible()
+  await expect(page.locator('[data-external-session-badge]')).toHaveCount(0)
+  expect(await page.locator('body').innerText()).not.toContain('failed to create session')
+  await shot(page, 'e2e-16-blank-external-new-session')
 })
 
 test('host restart: the external session reopens and continues', async ({ page }) => {

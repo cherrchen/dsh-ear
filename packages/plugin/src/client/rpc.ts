@@ -24,8 +24,13 @@ import type {
   AgentProbe,
   ConfigOption,
   CreateExternalSessionValue,
+  DetectedHarness,
+  ModelDiscoveryResult,
   PermissionOutcome,
   RuntimeBinding,
+  RuntimeConfigInput,
+  RuntimeConfigPatch,
+  RuntimeConfigView,
 } from './wire.ts'
 
 /** The `/api` endpoint namespace this client addresses. */
@@ -78,6 +83,27 @@ export interface ExternalAgentRuntimeClient {
   ): Promise<void>
   /** Close one external session's runtime binding. */
   closeSession(sessionId: string, signal?: AbortSignal): Promise<void>
+  /** Every visible runtime: cordis config entries (read-only) plus GUI registry entries. */
+  listRuntimes(signal?: AbortSignal): Promise<readonly RuntimeConfigView[]>
+  /** Known harnesses present on the Host PATH (presence only; nothing executed). */
+  detectKnownHarnesses(signal?: AbortSignal): Promise<readonly DetectedHarness[]>
+  /** Register one new external runtime. */
+  createRuntime(input: RuntimeConfigInput, signal?: AbortSignal): Promise<RuntimeConfigView>
+  /** Edit one registered runtime (optimistic revision); omitted env values are preserved. */
+  updateRuntime(
+    input: RuntimeConfigPatch & { readonly expectedRevision: number },
+    signal?: AbortSignal,
+  ): Promise<RuntimeConfigView>
+  /** Delete one registered runtime (sessions bound to it must be closed first). */
+  deleteRuntime(id: string, expectedRevision?: number, signal?: AbortSignal): Promise<void>
+  /** Enable or disable one registered runtime. */
+  setRuntimeEnabled(id: string, enabled: boolean, signal?: AbortSignal): Promise<RuntimeConfigView>
+  /** Connection check without creating a session. */
+  probeRuntime(id: string, signal?: AbortSignal): Promise<AgentProbe>
+  /** Discover the harness's own model ids through a short-lived probe session. */
+  discoverRuntimeModels(id: string, signal?: AbortSignal): Promise<ModelDiscoveryResult>
+  /** Explicitly promote a native session that recorded a virtual model selection. */
+  promoteSession(sessionId: string, signal?: AbortSignal): Promise<string>
 }
 
 /**
@@ -128,6 +154,22 @@ export function createExternalAgentClient(rpc: ClientConnectionRpc): ExternalAge
     },
     closeSession: async (sessionId, signal) => {
       await call<void>('closeSession', { sessionId }, signal)
+    },
+    listRuntimes: (signal) => call<readonly RuntimeConfigView[]>('listRuntimes', {}, signal),
+    detectKnownHarnesses: (signal) => call<readonly DetectedHarness[]>('detectKnownHarnesses', {}, signal),
+    createRuntime: (input, signal) => call<RuntimeConfigView>('createRuntime', { ...input }, signal),
+    updateRuntime: (input, signal) => call<RuntimeConfigView>('updateRuntime', { ...input }, signal),
+    deleteRuntime: async (id, expectedRevision, signal) => {
+      await call<void>('deleteRuntime', { id, expectedRevision }, signal)
+    },
+    setRuntimeEnabled: (id, enabled, signal) =>
+      call<RuntimeConfigView>('setRuntimeEnabled', { id, enabled }, signal),
+    probeRuntime: (id, signal) => call<AgentProbe>('probeRuntime', { id }, signal),
+    discoverRuntimeModels: (id, signal) =>
+      call<ModelDiscoveryResult>('discoverRuntimeModels', { id }, signal),
+    promoteSession: async (sessionId, signal) => {
+      const value = await call<{ sessionId: string }>('promoteSession', { sessionId }, signal)
+      return value.sessionId
     },
   }
 }

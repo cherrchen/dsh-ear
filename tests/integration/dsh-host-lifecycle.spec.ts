@@ -426,12 +426,19 @@ describe('plugin lifecycle hardening (G6.1)', () => {
 
     const presets = service<any>(ctx, 'agentPresets')
     expect(presets, 'agent preset registry mounted (web profile)').toBeDefined()
-    await expect(presets.select(agent, 'minimal')).rejects.toThrow(/already bound/)
+    // The public select path reports the preset-free refusal as the contract
+    // code the session controller uses to decline blank reuse; the lower-level
+    // recompose path still hits the pre-bound scope parent.
+    await expect(presets.select(agent, 'minimal')).rejects.toMatchObject({
+      name: 'RemoteError',
+      code: 'agent-preset/locked',
+    })
+    await expect(presets.recompose(agent.ctx, 'minimal')).rejects.toThrow(/already bound/)
 
     // The recorded preset is still the sentinel and no selection event
     // landed in the log.
     // (literal mirrors EXTERNAL_SESSION_AGENT_PRESET in adapter-dsh)
-    expect(presets.presetForSession(agent.session)).toBe('dsh-ear/external')
+    expect(presets.presetForSession(agent.session)).toBe('dsh-ear')
     const sc = sessionController(ctx)
     const events = await readAllEvents(ctx, sc, sessionId)
     expect(events.some((event) => event.type === 'agent-preset/selected')).toBe(false)

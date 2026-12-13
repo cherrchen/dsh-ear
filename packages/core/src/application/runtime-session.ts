@@ -513,6 +513,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       await this.deps.bindings.put(this.binding, undefined)
       this.bindingPersisted = true
       await this.finishEndpointPublish(publish)
+      await this.assertAttachConnection(connection, native)
       this.setState('idle')
       this.kick()
     } catch (error) {
@@ -554,6 +555,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       this.advertisedConfigOptions = [...native.configOptions]
       this.emitAdvertisedConfigOptions()
       await this.finishEndpointPublish(publish)
+      await this.assertAttachConnection(connection, native)
       this.failure = undefined
       this.setState('idle')
       this.kick()
@@ -562,6 +564,27 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       await this.handleAttachFailure(error)
       throw error
     }
+  }
+
+  /**
+   * Fail the attach when the connection died while it was in flight.
+   * `handleConnectionClosed` runs outside the lifecycle queue and has already
+   * released the connection fields, so without this check the attach would
+   * adopt an orphaned native session and report `idle` on a dead transport.
+   */
+  private async assertAttachConnection(
+    connection: RuntimeConnection,
+    native: AgentSessionPort,
+  ): Promise<void> {
+    if (this.connection === connection) return
+    try {
+      await native.close()
+    } catch (error) {
+      this.warn('native session close after connection loss failed', error)
+    }
+    throw new RuntimeError('RUNTIME_EXITED', 'runtime connection closed during attach', {
+      details: { sessionId: this.id },
+    })
   }
 
   /** Close an endpoint opened for an attach that failed before it was published. */

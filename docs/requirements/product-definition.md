@@ -76,6 +76,20 @@
 | REQ-UI-03 | 外部配置（模型/模式/推理强度）由外部 Runtime 权威，不被 DSH 原生模型选择覆盖 |
 | REQ-UI-04 | 停止、历史回放、客户端重连                                                   |
 
+### 原生会话接入（M7 / Phase B）
+
+| ID         | 需求                                                                                                                                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| REQ-NAT-01 | 用户在原生「新建聊天」中选择虚拟模型 `<runtime>/<model>` 即可创建由该外部 Runtime 接管的会话，不依赖独立创建设置入口                                                                                                                  |
+| REQ-NAT-02 | 虚拟模型仅作路由标识：虚拟 provider 永不代理 ACP/推理；具体 Harness 继续运行其完整原生流程                                                                                                                                            |
+| REQ-NAT-03 | 复用原生 Session 创建、Composer、模型选择器、会话列表、Prompt、Stop、历史与恢复；外部会话与普通 DSH 会话同等地位                                                                                                                      |
+| REQ-NAT-04 | GUI 外部 Harness 配置管理（注册/编辑/删除/启停/启动配置/连接检测/模型发现或手动声明），表单复用 DSH 原生设置组件并自动识别本机已安装的已知 Harness 供下拉选择；持久化且敏感值只留在 Host                                              |
+| REQ-NAT-05 | 同一 Runtime 内模型切换映射到 Harness 配置；跨 Runtime / 原生↔外部切换 fail closed，未验证语义不擅自定义                                                                                                                              |
+| REQ-NAT-06 | 既有 EAR 会话身份、历史、外部绑定与续聊不受影响；原生 Agent 无回归；资源清理与异常 fail closed                                                                                                                                        |
+| REQ-NAT-07 | Harness 进程环境默认 `minimal`：只传系统基础变量 + 显式 `passEnv` 名称 + 定义 `env`，Host 专属秘密不外泄；`inherit` 必须显式声明，旧配置同样按 `minimal` 处理（[ADR-0010](../decisions/ADR-0010-harness-environment-inheritance.md)） |
+
+> REQ-UI-01 的「独立创建入口」部分由 REQ-NAT-01 取代（Phase B 入口收敛，见 [ADR-0009](../decisions/ADR-0009-native-session-integration.md)）；模型选择权威的 REQ-UI-03 语义不变。
+
 ### 交付（M6）
 
 | ID         | 需求                                                                            |

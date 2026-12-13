@@ -13,7 +13,8 @@ git push origin main
 # 等待该提交的 CI 全部通过，再推送标签
 git push origin vX.Y.Z
         ↓ 触发 .github/workflows/release.yml
-verify（等待标签提交在 main 上的 CI 通过） → publish（npm publish + GitHub Release）
+verify（push：标签=main 顶端且该提交 CI 通过；recovery：标签∈main 祖先且该提交 CI 成功）
+  → publish（scripts/release-plan.mjs 按 npm/GitHub 现状补全缺失制品）
 ```
 
 ## 发版前的准备
@@ -63,17 +64,33 @@ node scripts/release-notes.mjs v0.1.0   # 本地预览，输出 markdown
 
 ## `release.yml` 流程
 
-1. **verify** 仅由版本标签推送触发。标签提交、工作流提交和 `main` 顶端必须一致。只接受同仓库、同一 SHA、`main` 分支、`push` 事件的最新 `ci.yml` 运行。若 CI 仍在执行则等待，不重复运行矩阵。约 3 分钟仍无匹配记录、等待超时、分支前进或结论不是 `success` 都会阻止发布。CI 的 `gate` 要求全部验证与宿主测试成功。若 CI 重跑成功且提交仍为 main 顶端，可重跑该标签的失败任务。同一标签的发布串行执行。
-2. **publish**（`needs: verify`，ubuntu-latest）：
-   - 检出 verify 已确认的 SHA，再次检查标签指向，校验 tag 与 **`packages/plugin/package.json`** 的 `version` 一致（发布版本的唯一载体；根 `package.json` 是私有 workspace 根，不参与发版）；
-   - `pnpm install --frozen-lockfile && pnpm build`（`lib/` 不进 git，tarball 必须现构建；client 制品须在 pack 前就绪）；
-   - `pnpm --filter dsh-ear pack --pack-destination "$GITHUB_WORKSPACE/dist"` 生成唯一 tarball。插件的 prepack 从根目录同步双语 CHANGELOG，自动转换仓库文档链接。生成副本不提交；
-   - `node packages/plugin/scripts/check-pack.mjs "$tarball"` 校验该文件的包名、版本、必备文件、exports、patch 行和共享 chunk。本地 `pnpm pack:check` 默认自建临时包；
-   - `npm publish "$TARBALL" --access public --provenance` 使用 npm trusted publishing 发布同一文件，随后 `gh release create` 附上该文件及生成的说明。
+`release.yml` 有两种触发方式：推送 `v*` 标签（正常发版，`push` 模式）与 `workflow_dispatch` 指定一个已存在的标签（恢复发版，`recovery` 模式）。两种模式共用同一条 verify → publish 流水线，差异只在准入条件与 publish 的补全策略；同一标签的发布串行执行。
 
-## 首次发布
+1. **verify** 输出 `sha`（标签指向的提交，annotated tag 会被剥壳）与 `mode`：
+   - `push`：标签提交、工作流提交和 `main` 顶端必须一致；只接受同仓库、同一 SHA、`main` 分支、`push` 事件的 `ci.yml` 运行，仍在执行则等待（上限约 3 小时）。分支前进、无匹配运行或结论不是 `success` 都会阻止发布。CI 的 `gate` 要求全部验证与宿主测试成功。
+   - `recovery`：标签必须存在且形如 `vX.Y.Z`；其提交必须是当前 `main` 的祖先或相同提交（`compare` 状态为 `ahead`/`identical`）；该提交在 `main` 上的 `ci.yml` push 运行必须已完成且成功（通常早已结束，短轮询确认，上限约 30 分钟）。
+2. **publish**（`needs: verify`，ubuntu-latest）先检出**标签提交**——恢复模式不会检出 dispatch 的 ref——再校验 tag 与 **`packages/plugin/package.json`** 的 `version` 一致（发布版本的唯一载体；根 `package.json` 是私有 workspace 根，不参与发版）。随后 `scripts/release-plan.mjs` 读取 npm 与 GitHub 的现状，输出动作计划，workflow 按计划执行：
+   - `npm=publish`（仅 push 且 npm 尚无该版本）：`pnpm install --frozen-lockfile && pnpm build`（`lib/` 不进 git，tarball 必须现构建；client 制品须在 pack 前就绪），`pnpm --filter dsh-ear pack --pack-destination "$GITHUB_WORKSPACE/dist"` 生成唯一 tarball（插件的 prepack 从根目录同步双语 CHANGELOG，自动转换仓库文档链接，生成副本不提交），`node packages/plugin/scripts/check-pack.mjs "$tarball"` 校验包名、版本、必备文件、exports、patch 行和共享 chunk，然后 `npm publish "$TARBALL" --access public --provenance` 用 npm trusted publishing 发布同一文件；
+   - `npm=reuse`（npm 已有该版本，push 重跑与 recovery 都走这里）：不再构建、不再发布，从 `registry.npmjs.org` 下载 `dsh-ear-<version>.tgz`，用 `npm view` 读到的注册表 `dist.integrity` 做 SHA-512 校验，再跑同一个 `check-pack.mjs`；
+   - `release=create|upload-asset|none`：GitHub Release 缺失则 `gh release create`（附 tarball 与 `scripts/release-notes.mjs` 生成的说明，该脚本读 `git log <上一tag>..<当前tag>` 按 conventional commits 分类），存在但缺 tarball 资产则 `gh release upload`，已完整则跳过。
+   - 计划不可行时直接失败：recovery 模式下 npm 尚无该版本（即从未成功发布过）会报错并提示改走正常 tag 推送。
 
-首发 `0.0.1` 已由 npm 接收，原工作流取消后不再重复发布。恢复步骤使用 npm 已发布归档，比对其 SHA-512 和包内容，再补齐 GitHub Release。npm 来源证明指向首次运行的工作流提交 `cfd2006`。[可信发布者](https://docs.npmjs.com/trusted-publishers/)由包维护者在 npm 侧登记，工作流只使用 OIDC，无静态令牌回退。
+## 恢复发布
+
+一次发版在 npm 或 GitHub Release 任一环节中途失败（runner 被取消、Release 创建失败、资产上传中断等）时，用 `workflow_dispatch` 对同一标签重跑，补全剩余制品：
+
+```sh
+gh workflow run release.yml -f tag=vX.Y.Z
+```
+
+保证：
+
+- **不移动标签**：verify 只读校验，标签提交必须仍是 `main` 祖先（或相同提交）且其 main CI 已成功；publish 检出的是标签提交本身，与 dispatch 时的分支无关；
+- **不重复发布**：npm 已有该版本时一律复用注册表归档——`dist.integrity` 校验加 `check-pack.mjs` 复检——`npm publish` 只在 push 模式且 npm 缺版本时执行；
+- **只补缺失部分**：GitHub Release 缺失才创建、缺 tarball 资产才上传、两边都齐了整个运行就是 no-op；
+- **失败即停**：npm 尚无该版本的 recovery 直接失败，不会把恢复变成首次发布。
+
+首发 `0.0.1` 即按此路径恢复：npm 归档已存在（其来源证明指向首次运行的工作流提交）而 GitHub Release 缺失，`gh workflow run release.yml -f tag=v0.0.1` 会下载注册表 tarball、校验完整性、创建 Release 并附上资产。[可信发布者](https://docs.npmjs.com/trusted-publishers/)由包维护者在 npm 侧登记，工作流只使用 OIDC，无静态令牌回退。
 
 ## 验证
 

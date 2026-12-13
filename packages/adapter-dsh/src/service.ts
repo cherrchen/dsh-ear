@@ -9,7 +9,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { Service } from '@deepseek-ai/cordis'
-import type { InboxState } from '@deepseek-ai/dsh-agent'
+import type { InboxState, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
@@ -26,9 +26,11 @@ import type { OpenedBindingStore } from './persistence/binding-store.ts'
 import { inboxProjectionDefinition } from './agent/inbox.ts'
 import { externalAgentRuntimeProjectionDefinition } from './projection/external-runtime.ts'
 import type {} from './projection/map.ts'
+import { ExternalAgent } from './agent/external-agent.ts'
 import { createExternalSession, resumeExternalSession } from './lifecycle/transactions.ts'
 import type { LifecycleDeps, LiveExternalAgent } from './lifecycle/transactions.ts'
 import { installCreationVeto } from './lifecycle/veto.ts'
+import { installPresetSelectGuard } from './lifecycle/preset-guard.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -40,6 +42,12 @@ declare module '@deepseek-ai/cordis' {
 /** Construction config: the already-composed runtime service. */
 export interface DshIntegrationConfig {
   readonly runtime: ExternalAgentRuntimeApi
+  /**
+   * Declared virtual model ids per provider id (Phase B). The composition
+   * root wires this to the native-integration registry; absent when that
+   * service is not mounted.
+   */
+  readonly declaredModels?: (providerId: string) => readonly string[] | undefined
   /**
    * Pre-opened binding store shared with the runtime service. The domain
    * facility enforces single-open per name, so the composition root opens it
@@ -75,6 +83,7 @@ export class DshIntegrationService extends Service {
   private externalRuntimeHandle: ProjectionHandle<ExternalAgentRuntimeProjection> | undefined
   private readonly live = new Map<SessionId, LiveExternalAgent>()
   private readonly resuming = new Map<SessionId, Promise<LiveExternalAgent>>()
+  private readonly creating = new Set<Promise<LiveExternalAgent>>()
   private readonly workspaceAttachAttempted = new Set<SessionId>()
   private readonly disposers: (() => void | Promise<void>)[] = []
   private started = false
@@ -108,6 +117,9 @@ export class DshIntegrationService extends Service {
       externalAgentRuntimeProjectionDefinition,
     )
     this.disposers.push(installCreationVeto(ctx, this.bindings.store))
+    // Blank external sessions must be declined by the native New Session
+    // probe as `agent-preset/locked`; a raw dsh-scope error would fail it.
+    this.disposers.push(installPresetSelectGuard(ctx, (agent) => agent instanceof ExternalAgent))
     this.started = true
     // Eager lazy re-registration: every active dsh-hosted binding gets its
     // agent published now (runtime attach stays lazy until first input).
@@ -132,7 +144,10 @@ export class DshIntegrationService extends Service {
     )
     return async () => {
       this.started = false
-      if (this.resuming.size > 0) await Promise.allSettled(this.resuming.values())
+      // In-flight creates and resumes settle before `live` is touched: their
+      // continuations either land in `live` (and are disposed below) or fail
+      // through `rejectIfStopped`.
+      await Promise.allSettled([...this.resuming.values(), ...this.creating])
       for (const live of this.live.values()) {
         await live.dispose().catch((error: unknown) => {
           ctx.logger.warn(`external agent "${live.session.id}": dispose failed: ${String(error)}`)
@@ -156,6 +171,7 @@ export class DshIntegrationService extends Service {
       bindings: this.bindings as OpenedBindingStore,
       inboxHandle: this.inboxHandle as ProjectionHandle<InboxState>,
       runtime: this.config.runtime,
+      ...(this.config.declaredModels === undefined ? {} : { declaredModels: this.config.declaredModels }),
     }
   }
 
@@ -167,12 +183,30 @@ export class DshIntegrationService extends Service {
     agentId: AgentDefinitionId
     cwd: string
     sessionId?: SessionId
+    /** Virtual model selection to record on the new session (Phase B). */
+    modelSelection?: ModelSelection
   }): Promise<LiveExternalAgent> {
     this.assertStarted()
+    const pending = this.createAndPublish(request).then((live) => this.rejectIfStopped(live))
+    this.creating.add(pending)
+    try {
+      return await pending
+    } finally {
+      this.creating.delete(pending)
+    }
+  }
+
+  private async createAndPublish(request: {
+    agentId: AgentDefinitionId
+    cwd: string
+    sessionId?: SessionId
+    modelSelection?: ModelSelection
+  }): Promise<LiveExternalAgent> {
     const live = await createExternalSession(this.lifecycleDeps(), {
       agentId: request.agentId,
       cwd: request.cwd,
       ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+      ...(request.modelSelection === undefined ? {} : { modelSelection: request.modelSelection }),
     })
     await this.attachToWorkspaceOnce(live.session)
     this.live.set(live.session.id, live)
@@ -186,13 +220,29 @@ export class DshIntegrationService extends Service {
     if (existing !== undefined) return existing
     const pending = this.resuming.get(sessionId)
     if (pending !== undefined) return pending
-    const transaction = this.resumeAndPublish(sessionId)
+    const transaction = this.resumeAndPublish(sessionId).then((live) => this.rejectIfStopped(live))
     this.resuming.set(sessionId, transaction)
     try {
       return await transaction
     } finally {
       this.resuming.delete(sessionId)
     }
+  }
+
+  /**
+   * A lifecycle call that resolves after teardown began must not hand back a
+   * live agent: the disposer drains in-flight work before touching `live`,
+   * so the agent is disposed here (idempotently — the disposer may already
+   * have run its own pass) and the call fails like `assertStarted`.
+   */
+  private async rejectIfStopped(live: LiveExternalAgent): Promise<LiveExternalAgent> {
+    if (this.started) return live
+    await live.dispose().catch((error: unknown) => {
+      this.ctx.logger.warn(
+        `external agent "${live.session.id}": dispose after shutdown failed: ${String(error)}`,
+      )
+    })
+    throw new Error('externalAgentDsh integration is not started')
   }
 
   private async resumeAndPublish(sessionId: SessionId): Promise<LiveExternalAgent> {
@@ -263,6 +313,10 @@ export class DshIntegrationService extends Service {
     const runtimeId = sessionId as unknown as RuntimeSessionId
     const pending = this.resuming.get(sessionId)
     if (pending !== undefined) await pending.catch(() => {})
+    // A create mints its session id inside the transaction, so it cannot be
+    // awaited by id: drain every in-flight create before deciding the live
+    // map is complete for this id.
+    await Promise.allSettled(this.creating)
     const live = this.live.get(sessionId)
     if (live !== undefined) {
       await live.runtime.close()

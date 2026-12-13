@@ -136,3 +136,62 @@ describe('externalAgentRuntime client wire shape', () => {
     expect((failure as ExternalAgentRpcError).details).toEqual({ sessionId: 's-9' })
   })
 })
+
+describe('externalAgentRuntime runtime-configuration methods', () => {
+  it('addresses and shapes every runtime-management call', async () => {
+    const { rpc, calls } = fakeRpc((endpoint) => {
+      if (endpoint.endsWith('/listRuntimes')) return { ok: true, value: [] }
+      if (endpoint.endsWith('/promoteSession')) {
+        return { ok: true, value: { sessionId: 'external-1' } }
+      }
+      return {
+        ok: true,
+        value: {
+          id: 'devin',
+          displayName: 'Devin',
+          command: 'devin',
+          args: [],
+          envKeys: [],
+          enabled: true,
+          models: [],
+          source: 'registry',
+          editable: true,
+        },
+      }
+    })
+    const client = createExternalAgentClient(rpc)
+
+    await client.listRuntimes()
+    await client.createRuntime({ id: 'devin', displayName: 'Devin', command: 'devin', models: ['swe-2'] })
+    await client.updateRuntime({ id: 'devin', displayName: 'Devin 2', expectedRevision: 2 })
+    await client.deleteRuntime('devin', 2)
+    await client.setRuntimeEnabled('devin', false)
+    await client.probeRuntime('devin')
+    await client.discoverRuntimeModels('devin')
+    const promoted = await client.promoteSession('native-1')
+
+    expect(calls.map((call) => call.endpoint)).toEqual([
+      'externalAgentRuntime/listRuntimes',
+      'externalAgentRuntime/createRuntime',
+      'externalAgentRuntime/updateRuntime',
+      'externalAgentRuntime/deleteRuntime',
+      'externalAgentRuntime/setRuntimeEnabled',
+      'externalAgentRuntime/probeRuntime',
+      'externalAgentRuntime/discoverRuntimeModels',
+      'externalAgentRuntime/promoteSession',
+    ])
+    expect(payloadOf(calls[1]!)).toEqual({
+      id: 'devin',
+      displayName: 'Devin',
+      command: 'devin',
+      models: ['swe-2'],
+    })
+    expect(payloadOf(calls[2]!)).toEqual({ id: 'devin', displayName: 'Devin 2', expectedRevision: 2 })
+    expect(payloadOf(calls[3]!)).toEqual({ id: 'devin', expectedRevision: 2 })
+    expect(payloadOf(calls[4]!)).toEqual({ id: 'devin', enabled: false })
+    expect(payloadOf(calls[5]!)).toEqual({ id: 'devin' })
+    expect(payloadOf(calls[6]!)).toEqual({ id: 'devin' })
+    expect(payloadOf(calls[7]!)).toEqual({ sessionId: 'native-1' })
+    expect(promoted).toBe('external-1')
+  })
+})

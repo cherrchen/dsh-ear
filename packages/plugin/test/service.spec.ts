@@ -9,8 +9,12 @@ import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandId } from '@dsh-ear/contracts'
 import type { AgentDefinition, AgentDefinitionId } from '@dsh-ear/contracts'
-import { Config, apply, inject } from '../src/service.ts'
-import { DshIntegrationService, ExternalAgentRuntimeRemoteService } from '@dsh-ear/adapter-dsh'
+import { Config, apply, createAcpModelDiscovery, inject } from '../src/service.ts'
+import {
+  DshIntegrationService,
+  ExternalAgentNativeService,
+  ExternalAgentRuntimeRemoteService,
+} from '@dsh-ear/adapter-dsh'
 
 // ---------------------------------------------------------------------------
 // Minimal cordis context: enough for apply() — effect tracking, provide,
@@ -148,14 +152,22 @@ describe('service Config schema', () => {
           command: 'devin',
           args: ['acp'],
           env: { FOO: 'bar' },
+          envPolicy: 'inherit',
+          passEnv: ['HTTP_PROXY'],
           flavor: 'codex',
           hostCapabilities: { fileSystem: true },
           runtimeOptions: { nested: { a: 1 } },
+          models: ['swe-2', 'swe-1.6'],
+          enabled: false,
         },
       ],
     })
     expect(parsed.agents).toHaveLength(1)
     expect(parsed.agents?.[0]?.id).toBe('devin')
+    expect(parsed.agents?.[0]?.models).toEqual(['swe-2', 'swe-1.6'])
+    expect(parsed.agents?.[0]?.envPolicy).toBe('inherit')
+    expect(parsed.agents?.[0]?.passEnv).toEqual(['HTTP_PROXY'])
+    expect(parsed.agents?.[0]?.enabled).toBe(false)
   })
 
   it('rejects unknown keys and missing required fields', () => {
@@ -182,6 +194,8 @@ describe('apply()', () => {
           command: 'devin',
           args: ['acp'],
           env: { TOKEN: 'x' },
+          envPolicy: 'inherit',
+          passEnv: ['HTTP_PROXY'],
           flavor: 'codex',
           runtimeOptions: { nested: { a: 1 } },
         },
@@ -209,20 +223,47 @@ describe('apply()', () => {
     expect(definitions[0]?.launch).toEqual({
       command: 'devin',
       args: ['acp'],
+      envPolicy: 'inherit',
+      passEnv: ['HTTP_PROXY'],
       env: { TOKEN: 'x' },
     })
+    // Absent policy fields resolve to the minimal default (ADR-0010).
+    expect(definitions[2]?.launch).toEqual({ command: 'kimi', args: [], envPolicy: 'minimal' })
     expect(definitions[0]?.runtimeId).toBe('acp')
     expect(definitions[0]?.flavor).toBe('codex')
     expect(definitions[0]?.runtimeOptions).toEqual({ nested: { a: 1 } })
     expect(definitions[1]?.hostCapabilities).toEqual({ fileSystem: true })
     expect(definitions[2]?.hostCapabilities).toEqual({ terminal: true })
 
-    expect(fake.plugins).toHaveLength(2)
+    expect(fake.plugins).toHaveLength(3)
     expect(fake.plugins[0]?.plugin).toBe(DshIntegrationService)
     expect(fake.plugins[1]?.plugin).toBe(ExternalAgentRuntimeRemoteService)
+    expect(fake.plugins[2]?.plugin).toBe(ExternalAgentNativeService)
     const integrationConfig = fake.plugins[0]?.config as { runtime: unknown; bindings: { store: unknown } }
     expect(integrationConfig.runtime).toBe(runtime)
     expect(integrationConfig.bindings.store).toBeDefined()
+    const nativeConfig = fake.plugins[2]?.config as {
+      store: unknown
+      configured: readonly { definition: AgentDefinition; models: readonly string[] }[]
+      discoverModels: unknown
+      knownHarnesses: readonly { id: string; command: string; args: readonly string[] }[]
+    }
+    expect(nativeConfig.store).toBeDefined()
+    expect(nativeConfig.configured.map((entry) => String(entry.definition.id))).toEqual([
+      'devin',
+      'agy',
+      'kimi',
+    ])
+    expect(nativeConfig.discoverModels).toBeTypeOf('function')
+    // The product catalog is what the Settings dropdown offers after detection.
+    expect(nativeConfig.knownHarnesses.map((entry) => entry.id)).toEqual([
+      'devin',
+      'opencode',
+      'agy',
+      'gemini',
+      'claude-code',
+      'codex',
+    ])
   })
 
   it('rejects probeAgent for an agent id absent from the config', async () => {
@@ -260,8 +301,9 @@ describe('apply()', () => {
     for (const { fiber } of fake.plugins) {
       expect(fiber.disposed.count).toBe(1)
     }
-    expect(fake.domainClosed.count).toBe(1)
-    expect(fake.order).toEqual(['plugin:1', 'plugin:2', 'domain'])
+    // Two storage domains: the binding domain and the runtime-config domain.
+    expect(fake.domainClosed.count).toBe(2)
+    expect(fake.order).toEqual(['plugin:3', 'plugin:1', 'plugin:2', 'domain', 'domain'])
   })
 
   it('disposes every mounted row and rethrows when a plugin fails to mount', async () => {
@@ -278,7 +320,131 @@ describe('apply()', () => {
     for (const { fiber } of fake.plugins) {
       expect(fiber.disposed.count).toBe(1)
     }
-    expect(fake.domainClosed.count).toBe(1)
-    expect(fake.order).toEqual(['plugin:1', 'plugin:2', 'domain'])
+    expect(fake.domainClosed.count).toBe(2)
+    expect(fake.order).toEqual(['plugin:3', 'plugin:1', 'plugin:2', 'domain', 'domain'])
+  })
+})
+
+describe('createAcpModelDiscovery', () => {
+  const host = {
+    clock: { now: () => 0 },
+    ids: { mint: (prefix: string) => `${prefix}-1` },
+    logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+  }
+
+  function runtimePort(options: {
+    configOptions?: { id: string; category?: string; values: { value: string }[] }[]
+    failConnect?: boolean
+    failCreate?: boolean
+  }) {
+    const calls = { connect: 0, create: 0, sessionClose: 0, connectionClose: 0 }
+    const port = {
+      id: 'acp',
+      async connect() {
+        calls.connect += 1
+        if (options.failConnect === true) throw new Error('handshake refused')
+        return {
+          capabilities: {},
+          resumeStrategy: 'resume',
+          async createSession() {
+            calls.create += 1
+            if (options.failCreate === true) throw new Error('session/new refused')
+            return {
+              externalSessionId: 'ext-1',
+              capabilities: {},
+              configOptions: options.configOptions ?? [],
+              prompt: async () => ({ kind: 'completed' }),
+              setConfigOption: async () => [],
+              async close() {
+                calls.sessionClose += 1
+              },
+            }
+          },
+          async resumeSession() {
+            throw new Error('not used')
+          },
+          onClosed: () => () => {},
+          async close() {
+            calls.connectionClose += 1
+          },
+        }
+      },
+    }
+    return { port: port as never, calls }
+  }
+
+  it('reads the harness model config option values through a probe session', async () => {
+    const { port, calls } = runtimePort({
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          values: [{ value: 'fast' }, { value: 'smart' }],
+        },
+        { id: 'verbose', values: [{ value: 'true' }] },
+      ],
+    })
+    const discover = createAcpModelDiscovery(host, () => port)
+    const result = await discover(
+      {
+        id: 'devin' as never,
+        displayName: 'Devin',
+        runtimeId: 'acp' as never,
+        launch: { command: 'devin', args: [] },
+      },
+      new AbortController().signal,
+    )
+    expect(result.models).toEqual(['fast', 'smart'])
+    expect(result.notes).toEqual([])
+    expect(calls).toEqual({ connect: 1, create: 1, sessionClose: 1, connectionClose: 1 })
+  })
+
+  it('reports manual declaration when the harness advertises no model option', async () => {
+    const { port } = runtimePort({ configOptions: [{ id: 'verbose', values: [{ value: 'true' }] }] })
+    const discover = createAcpModelDiscovery(host, () => port)
+    const result = await discover(
+      {
+        id: 'devin' as never,
+        displayName: 'Devin',
+        runtimeId: 'acp' as never,
+        launch: { command: 'devin', args: [] },
+      },
+      new AbortController().signal,
+    )
+    expect(result.models).toEqual([])
+    expect(result.notes.join(' ')).toContain('declare model ids manually')
+  })
+
+  it('closes the connection when the probe session cannot be created', async () => {
+    const { port, calls } = runtimePort({ failCreate: true })
+    const discover = createAcpModelDiscovery(host, () => port)
+    await expect(
+      discover(
+        {
+          id: 'devin' as never,
+          displayName: 'Devin',
+          runtimeId: 'acp' as never,
+          launch: { command: 'devin', args: [] },
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('session/new refused')
+    expect(calls.connectionClose).toBe(1)
+  })
+
+  it('propagates a failed handshake', async () => {
+    const { port } = runtimePort({ failConnect: true })
+    const discover = createAcpModelDiscovery(host, () => port)
+    await expect(
+      discover(
+        {
+          id: 'devin' as never,
+          displayName: 'Devin',
+          runtimeId: 'acp' as never,
+          launch: { command: 'devin', args: [] },
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('handshake refused')
   })
 })

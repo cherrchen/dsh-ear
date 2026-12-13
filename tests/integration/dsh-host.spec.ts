@@ -375,7 +375,7 @@ describe('real DSH host integration', () => {
     expect(agent).toBeDefined()
     expect(agent.model.current()).toBeUndefined()
     expect(() => agent.model.select({ provider: 'x', model: 'y' })).toThrow(
-      /external agent sessions do not use DSH model selection/,
+      /cross-runtime model switching is not supported/,
     )
 
     const sc = sessionController(ctx)

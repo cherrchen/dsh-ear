@@ -191,9 +191,27 @@ Session controller 对 `Agent` 的实际调用点（`dsh-api-session-controller@
 
 **意外发现 / 需注意**：
 
-1. `header.agentPreset` 是持久字段且 `reuseLive`/`restoreBlank` 会按它恢复 preset（agent.ts:390-400；navigation.ts:279-291）——**M6 复审后结论反转**：external session 现在**故意写入未注册哨兵** `agentPreset: 'dsh-ear/external'`（`EXTERNAL_SESSION_AGENT_PRESET`）。原预判「不设 agentPreset 可避开 preset 恢复」只覆盖 `reuseLive`/`restoreBlank`，漏掉了 `resumeObserved`→`composeAgent`→`presets.resolve` 这条更早的冷恢复路径——哨兵正是利用它让插件缺席时原生接管 fail closed。配套：scope 预绑定封锁 `agent-preset/selected` 覆写哨兵。注意 `session/create` 的 `claim`/`reuseSetup` blank-reuse 用**请求方** preset、不读 header 哨兵（残余，见 `docs/architecture/dsh-integration.md` §5）。
+1. `header.agentPreset` 是持久字段且 `reuseLive`/`restoreBlank` 会按它恢复 preset（agent.ts:390-400；navigation.ts:279-291）——**M6 复审后结论反转**：external session 现在**故意写入未注册哨兵** `agentPreset: 'dsh-ear'`（`EXTERNAL_SESSION_AGENT_PRESET`）。原预判「不设 agentPreset 可避开 preset 恢复」只覆盖 `reuseLive`/`restoreBlank`，漏掉了 `resumeObserved`→`composeAgent`→`presets.resolve` 这条更早的冷恢复路径——哨兵正是利用它让插件缺席时原生接管 fail closed。配套：scope 预绑定封锁 `agent-preset/selected` 覆写哨兵。注意 `session/create` 的 `claim`/`reuseSetup` blank-reuse 用**请求方** preset、不读 header 哨兵（残余，见 `docs/architecture/dsh-integration.md` §5）。
 2. `cancel` 远程方法**不恢复冷会话**（commands.ts:527-534）——外部 session 冷态下 Stop 返回 `session/not-found`，插件如需冷态取消语义要在自有 API 处理。
 3. `fork` 远程方法对外部 session 产出原生子 agent（commands.ts:264-292），其新 session id 无 binding，`agent/created` veto 不会命中——是否需要额外防护是 M3 设计点。
 4. `appendPluginRecord` 的 `plugin:` 记录强制 `ignorable:true` 且不进模型面（`dsh-session@0.2.2-rc.5:src/index.ts:929-946`；`dsh-session@0.2.2-rc.5:src/types.ts:537-545`），但上游文档限定 experimental 调用方（:482-484）——ADR-0007 已裁定为受限依赖，运行时公开可用。
 5. `session-query-sqlite` 在基线 profile `openAt:'never'`/`:memory:`（`dsh-base@0.2.2-rc.5:cordis.patch.yml:157-161`）——`listSessions`/`observeSession`/`readSession` 可用，内容搜索不可用；插件不应依赖 search。
 6. 插件 `peerDependencies` 目前不含 `dsh-session-persistence`、`dsh-session-query`、`dsh-session-projection`、`dsh-storage*`（`dsh-storage*` 仅在 devDependencies）——M3 消费这些服务前需按不变量 5 同步 peers/allowlist/compat 契约。
+
+## 9. Phase B 原生模型/会话接缝事实（真实 Host 验证）
+
+证据：`tests/integration/dsh-host-native-seams.probe.spec.ts`（P1–P5）与 `artifacts/native-seams/2026-12-13/probe-run.log`；实现与决策见 [ADR-0009](../decisions/ADR-0009-native-session-integration.md)。
+
+| 事实                                                 | 结论                                                                                                                                                                         | 依据                                             |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| 插件 `LlmAdapter` 进入原生 catalog                   | `ctx.llm.registerAdapter([provider], adapter)` 后 `modelCatalog().groups` 出现该 provider 组；`selectModel` 校验 catalog + `resolveCallConfig` 后调用 `agent.model.select`   | P1：`probe-ext` 组 + `m1/m2`；`selectModel` 成功 |
+| 虚拟 stream 失败关闭                                 | 原生回合在 step 内调用虚拟 `stream()`；抛出后 `turn/end reason=error`，无 assistant 消息                                                                                     | P1 日志 `turnEnds` 为 error                      |
+| `agent/pre-step` 可拦截                              | 根上下文监听器返回 `{kind:"reject"}` 时回合以 `blocked` 结束、不调用 stream；`next()` 放行                                                                                   | P4                                               |
+| 默认模型被后台写入                                   | `selectModel` 先 `agent.model.select`（append），再 `void agentDefaultModel.saveSelection(selected)`；事件监听器内读取 `currentSelection()` 仍是旧值，事件后短延迟内变为新值 | P1 `immediate` vs `settled`                      |
+| 默认模型可恢复                                       | 在后台保存后 `saveSelection(prev)` 生效，且重启后仍为真实默认                                                                                                                | P5                                               |
+| live external session 不可被原生 adopt               | `session.create({workspaceId, sessionId: E})` 在 `agentPresets.select` 阶段被 scope 预绑定拒绝（`gateway/internal`），不产生接管                                             | P2                                               |
+| external 的 `model/selection` 投影可见               | ExternalAgent 会话追加 `model/selection` 后 `projections().values.modelSelection.next` 可见；原生 `selectModel` 返回 `session/model-unavailable`                             | P3                                               |
+| `session.append` 不可在 `session/event` 监听器内重入 | 重入 append 抛 `session append cannot reenter while another append is being published`；旁路写入必须 defer 到微任务/事件循环下一拍                                           | Phase B 实现中实测（fail-closed 回退修复）       |
+| 提升时机                                             | 选择虚拟模型时 blank 原生会话仍持有原生 Agent，不能原地替换；可在同一 cwd 创建 ExternalAgent 会话并经投影导航                                                                | P1/P2 + `host-native-model` 验收                 |
+
+实现位置：`packages/adapter-dsh/src/native/`（`runtime-config.ts`、`virtual-models.ts`、`service.ts`）；组合根 `packages/plugin/src/service.ts`；客户端 `packages/plugin/src/client/runtime-settings.tsx`、`surfaces.tsx`。

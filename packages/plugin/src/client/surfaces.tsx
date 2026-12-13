@@ -5,48 +5,48 @@
  * fabricated native state:
  *
  * - `ExternalSessionBadge` (`conversation.session.header.actions`): the
- *   `External` provenance tag, the agent definition id, the runtime state,
- *   and the gear that opens the runtime config modal. Renders nothing for
- *   native sessions.
+ *   `External` provenance tag, the harness display name (resolved from the
+ *   runtime registry once the session has started; the id is the fallback),
+ *   the runtime state, and the gear that opens the runtime config modal.
+ *   Renders nothing for native sessions.
  * - `ExternalConfigModal`: the runtime-owned config options (model/mode/
  *   effort as the harness reports them) grouped by category. Values come
  *   from the `externalAgentRuntime` session projection; writes go through
- *   the `externalAgentRuntime` Remote namespace. The native model picker is
- *   deliberately untouched — it cannot and must not override runtime config.
- * - `ExternalRuntimeDock` (`conversation.input.dock`): the inline notice
- *   that the native model picker does not apply to external sessions, plus
- *   a Settings button opening the same config modal — the header badge is
- *   hidden while a Session is blank (native chrome rule), so the dock is
- *   the always-available config entry.
- * - `HeroExternalSessionEntry` / `SidebarExternalSessionEntry`: the
- *   "New external session" affordances (`conversation.hero.options`,
- *   `sidebar.footer.action`) opening the create dialog.
+ *   the `externalAgentRuntime` Remote namespace.
+ * - `ExternalRuntimeDock` (`conversation.input.dock`): for external sessions
+ *   the inline notice that the native model picker maps onto the runtime's
+ *   own configuration, plus the Settings button for the config modal. For a
+ *   NATIVE session that just selected a virtual external-runtime model, the
+ *   dock performs the promotion navigation: the host created the external
+ *   session and recorded its id in the projection, so the client opens it and
+ *   archives the promoted blank native session. Native sessions with no
+ *   promotion render nothing.
+ *
+ * The independent "New external session" entries were removed in Phase B:
+ * users create external sessions through the native "New chat" flow plus the
+ * native model picker (see `runtime-settings.tsx` for runtime management).
  *
  * @module dsh-ear/client/surfaces
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 // Type-only: the SlotMap merges for the slot keys this file registers against.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   Button,
   IconApiOutlineRegular,
-  IconFolderOpenOutlineRegular,
-  IconPlusOutlineRegular,
   IconSettingsOutlineRegular,
-  Input,
   Modal,
   Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ExternalAgentRuntimeClient } from './rpc.ts'
-import type { AgentDefinition, ConfigOption } from './wire.ts'
+import type { ConfigOption, ExternalAgentRuntimeProjection } from './wire.ts'
 import { externalProjectionOf, runtimeStateKey } from './projection.ts'
-import { defaultCwdOf, describeError, groupConfigOptions, stateTone } from './surface-utils.ts'
+import { describeError, groupConfigOptions, stateTone } from './surface-utils.ts'
 import css from './surfaces.module.css'
 
 /** Translate function of this plugin's locale namespace. */
@@ -64,10 +64,6 @@ export interface ExternalAgentInjected {
   readonly workspace: UiWorkspace | undefined
   readonly sessions: ISessions
 }
-
-/* ------------------------------------------------------------------------ */
-/* Shared helpers.                                                            */
-/* ------------------------------------------------------------------------ */
 
 /* ------------------------------------------------------------------------ */
 /* ExternalConfigModal — runtime-owned config options.                        */
@@ -155,23 +151,52 @@ export type ExternalSessionBadgeProps = PropsRuntime<'conversation.session.heade
   PropsLocale<'external-agent'>
 
 /**
- * External-session badge for the session header: provenance tag, agent id,
- * runtime state, and the config gear. Returns null for native sessions —
- * the projection's `isExternal` marker is the only authority.
+ * External-session badge for the session header: provenance tag, harness
+ * display name, runtime state, and the config gear. The display name comes
+ * from the runtime registry (a plain REST read, no side effects) and falls
+ * back to the id while loading, after a failure, or in hosts without the
+ * registry. Returns null for native sessions — the projection's `isExternal`
+ * marker is the only authority.
  */
 export function ExternalSessionBadge({ sessionId, useProjection, client, t }: ExternalSessionBadgeProps) {
   const projection = useProjection('externalAgentRuntime')
   const external = externalProjectionOf(projection)
+  const agentId = external?.agentDefinitionId
+  const [harnessName, setHarnessName] = useState<string | undefined>(undefined)
   const [configOpen, setConfigOpen] = useState(false)
+  useEffect(() => {
+    if (agentId === undefined || agentId === '') {
+      setHarnessName(undefined)
+      return
+    }
+    if (typeof client.listRuntimes !== 'function') return
+    let cancelled = false
+    void client
+      .listRuntimes()
+      .then((views) => {
+        if (cancelled) return
+        setHarnessName(views.find((view) => view.id === agentId)?.displayName)
+      })
+      .catch(() => {
+        // Display-only enrichment: the id remains the honest fallback.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [agentId, client])
   if (external === undefined) return null
   const state = external.runtimeState
+  const displayName =
+    harnessName !== undefined && harnessName !== '' ? harnessName : external.agentDefinitionId
   return (
     <span className={css.badge} data-external-session-badge>
       <Tag tone="info" className={css.tag}>
         {t('node.external')}
       </Tag>
-      {external.agentDefinitionId !== undefined && external.agentDefinitionId !== '' && (
-        <span className={css.agentId}>{external.agentDefinitionId}</span>
+      {displayName !== undefined && displayName !== '' && (
+        <span className={css.agentId} data-external-agent-name={displayName}>
+          {displayName}
+        </span>
       )}
       {state !== undefined && (
         <Tag tone={stateTone(state)} className={css.tag}>
@@ -203,7 +228,37 @@ export function ExternalSessionBadge({ sessionId, useProjection, client, t }: Ex
 }
 
 /* ------------------------------------------------------------------------ */
-/* ExternalRuntimeDock — composer dock notice.                                */
+/* Promotion navigation — a promoted native session opens its replacement.    */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * A promoted native Session's projection carries the external session id the
+ * host created for it. This effect opens that session and archives the blank
+ * native one — the user's selection continues in the external session, and the
+ * native new-chat flow never has to know the runtime existed.
+ */
+function usePromotionRedirect(
+  projection: ExternalAgentRuntimeProjection | undefined,
+  sessionId: SessionId,
+  workspace: UiWorkspace | undefined,
+): void {
+  const redirected = useRef<string | undefined>(undefined)
+  const promoted =
+    projection !== undefined && projection.isExternal !== true ? projection.promotedSessionId : undefined
+  useEffect(() => {
+    if (promoted === undefined || promoted === '' || workspace === undefined) return
+    if (redirected.current === promoted) return
+    redirected.current = promoted
+    workspace.openSession(promoted as SessionId)
+    // The promoted native Session is a blank leftover; archive it so the
+    // sidebar shows one conversation, not an empty shell. Best effort: a
+    // refusal (e.g. no Workspace) leaves the navigation intact.
+    void workspace.archiveSession(sessionId).catch(() => {})
+  }, [promoted, sessionId, workspace])
+}
+
+/* ------------------------------------------------------------------------ */
+/* ExternalRuntimeDock — composer dock notice / promotion redirect.           */
 /* ------------------------------------------------------------------------ */
 
 export type ExternalRuntimeDockProps = PropsRuntime<'conversation.input.dock'> &
@@ -211,17 +266,23 @@ export type ExternalRuntimeDockProps = PropsRuntime<'conversation.input.dock'> &
   PropsLocale<'external-agent'>
 
 /**
- * Full-width notice above the composer for external sessions: the native
- * model picker does not apply, and the Settings button opens the runtime
- * config modal. The header badge hides with the rest of the header chrome
- * while a Session is blank, so this dock entry is the config surface that
- * stays reachable before the first turn. Renders nothing for native
- * sessions.
+ * Dock entry that stays reachable in every Session state. For external
+ * Sessions it is the runtime config entry (the header badge hides while a
+ * Session is blank, so this is the always-available control). For native
+ * Sessions it performs the promotion navigation when the projection reports
+ * a promoted external session; otherwise it renders nothing.
  */
-export function ExternalRuntimeDock({ sessionId, useProjection, client, t }: ExternalRuntimeDockProps) {
+export function ExternalRuntimeDock({
+  sessionId,
+  useProjection,
+  client,
+  workspace,
+  t,
+}: ExternalRuntimeDockProps) {
   const projection = useProjection('externalAgentRuntime')
   const external = externalProjectionOf(projection)
   const [configOpen, setConfigOpen] = useState(false)
+  usePromotionRedirect(projection, sessionId, workspace)
   if (external === undefined) return null
   const agent = external.agentDefinitionId ?? ''
   return (
@@ -252,282 +313,5 @@ export function ExternalRuntimeDock({ sessionId, useProjection, client, t }: Ext
         t={t}
       />
     </div>
-  )
-}
-
-/* ------------------------------------------------------------------------ */
-/* Create dialog — shared by the hero and sidebar entries.                    */
-/* ------------------------------------------------------------------------ */
-
-type CreatePhase = 'loading' | 'ready' | 'error'
-
-interface ExternalSessionCreateDialogProps {
-  readonly open: boolean
-  readonly onClose: () => void
-  readonly client: ExternalAgentRuntimeClient
-  readonly workspace: UiWorkspace | undefined
-  readonly sessions: ISessions
-  readonly currentSessionId: SessionId | undefined
-  readonly t: T
-}
-
-/**
- * "New external session" dialog: pick a configured agent and a working
- * directory, then create the DSH session bound to that agent and open it.
- * The host owns the binding transaction; this dialog only calls the Remote
- * namespace and navigates through `uiWorkspace`.
- */
-function ExternalSessionCreateDialog({
-  open,
-  onClose,
-  client,
-  workspace,
-  sessions,
-  currentSessionId,
-  t,
-}: ExternalSessionCreateDialogProps) {
-  const [phase, setPhase] = useState<CreatePhase>('loading')
-  const [agents, setAgents] = useState<readonly AgentDefinition[]>([])
-  const [agentId, setAgentId] = useState('')
-  const [cwd, setCwd] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-
-  // Load the roster and seed the cwd each time the dialog opens. The cleanup
-  // flag keeps a late RPC resolution from writing into a closed dialog.
-  useEffect(() => {
-    if (!open) return
-    let cancelled = false
-    setPhase('loading')
-    setError(undefined)
-    setBusy(false)
-    setAgents([])
-    setAgentId('')
-    setCwd(defaultCwdOf(sessions, currentSessionId))
-    client.listAgents().then(
-      (list) => {
-        if (cancelled) return
-        setAgents(list)
-        setAgentId(list[0]?.id ?? '')
-        setPhase('ready')
-      },
-      (cause) => {
-        if (cancelled) return
-        setError(describeError(cause))
-        setPhase('error')
-      },
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [open, client, sessions, currentSessionId])
-
-  const browse = async (): Promise<void> => {
-    if (workspace === undefined) return
-    try {
-      const picked = await workspace.pickDirectory()
-      if (picked !== null) setCwd(picked)
-    } catch (cause) {
-      setError(describeError(cause))
-    }
-  }
-
-  const submit = async (): Promise<void> => {
-    const trimmed = cwd.trim()
-    if (agentId === '' || trimmed === '' || busy || workspace === undefined) return
-    setBusy(true)
-    setError(undefined)
-    try {
-      const sessionId = await client.createExternalSession(agentId, trimmed)
-      workspace.openSession(sessionId as SessionId)
-      onClose()
-    } catch (cause) {
-      setError(describeError(cause))
-      setBusy(false)
-    }
-  }
-
-  const canSubmit =
-    phase === 'ready' && agentId !== '' && cwd.trim() !== '' && !busy && workspace !== undefined
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={t('create.title')}
-      closeLabel={t('create.cancel')}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            {t('create.cancel')}
-          </Button>
-          <Button
-            variant="primary"
-            onClick={() => {
-              void submit()
-            }}
-            disabled={!canSubmit}
-          >
-            {busy ? t('create.loading') : t('create.submit')}
-          </Button>
-        </>
-      }
-    >
-      {phase === 'loading' && <p className={css.muted}>{t('create.loading')}</p>}
-      {phase === 'ready' && agents.length === 0 && <p className={css.muted}>{t('create.noAgents')}</p>}
-      {phase === 'ready' && agents.length > 0 && (
-        <div className={css.dialogBody}>
-          <label className={css.dialogRow}>
-            <span className={css.dialogLabel}>{t('create.agent')}</span>
-            <select
-              className={css.dialogSelect}
-              value={agentId}
-              onChange={(event) => {
-                setAgentId(event.target.value)
-              }}
-            >
-              {agents.map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.displayName === agent.id ? agent.id : `${agent.displayName} (${agent.id})`}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className={css.dialogRow}>
-            <span className={css.dialogLabel}>{t('create.cwd')}</span>
-            <span className={css.cwdField}>
-              <Input
-                value={cwd}
-                placeholder="/path/to/workspace"
-                onChange={(event) => {
-                  setCwd(event.target.value)
-                }}
-              />
-              {workspace !== undefined && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  icon={<IconFolderOpenOutlineRegular size={14} />}
-                  aria-label={t('create.browse')}
-                  title={t('create.browse')}
-                  onClick={() => {
-                    void browse()
-                  }}
-                  disabled={busy}
-                />
-              )}
-            </span>
-          </label>
-          {workspace === undefined && <p className={css.muted}>{t('create.unavailable')}</p>}
-        </div>
-      )}
-      {phase === 'error' && (
-        <p className={css.error} role="alert">
-          {t('create.error', { message: error ?? '' })}
-        </p>
-      )}
-      {phase === 'ready' && error !== undefined && (
-        <p className={css.error} role="alert">
-          {t('create.error', { message: error })}
-        </p>
-      )}
-    </Modal>
-  )
-}
-
-/** Entry button + dialog state shared by the hero and sidebar surfaces. */
-function ExternalSessionCreateEntry({
-  client,
-  workspace,
-  sessions,
-  currentSessionId,
-  wide,
-  t,
-}: ExternalAgentInjected & {
-  readonly currentSessionId: SessionId | undefined
-  readonly wide: boolean
-  readonly t: T
-}) {
-  const [open, setOpen] = useState(false)
-  const button = wide ? (
-    <Button
-      variant="ghost"
-      size="sm"
-      icon={<IconPlusOutlineRegular size={14} />}
-      onClick={() => {
-        setOpen(true)
-      }}
-    >
-      {t('action.newExternal')}
-    </Button>
-  ) : (
-    <Button
-      variant="ghost"
-      size="sm"
-      icon={<IconPlusOutlineRegular size={14} />}
-      aria-label={t('action.newExternal')}
-      title={t('action.newExternal')}
-      onClick={() => {
-        setOpen(true)
-      }}
-    />
-  )
-  return (
-    <>
-      {button}
-      <ExternalSessionCreateDialog
-        open={open}
-        onClose={() => {
-          setOpen(false)
-        }}
-        client={client}
-        workspace={workspace}
-        sessions={sessions}
-        currentSessionId={currentSessionId}
-        t={t}
-      />
-    </>
-  )
-}
-
-/* ------------------------------------------------------------------------ */
-/* Slot entries.                                                              */
-/* ------------------------------------------------------------------------ */
-
-export type HeroExternalSessionEntryProps = PropsRuntime<'conversation.hero.options'> &
-  InjectFace<ExternalAgentInjected> &
-  PropsLocale<'external-agent'>
-
-/** "New external session" compact option in the blank-session hero row. */
-export function HeroExternalSessionEntry(props: HeroExternalSessionEntryProps) {
-  const { client, workspace, sessions, sessionId, t } = props
-  return (
-    <ExternalSessionCreateEntry
-      client={client}
-      workspace={workspace}
-      sessions={sessions}
-      currentSessionId={sessionId}
-      wide
-      t={t}
-    />
-  )
-}
-
-export type SidebarExternalSessionEntryProps = PropsRuntime<'sidebar.footer.action'> &
-  InjectFace<ExternalAgentInjected> &
-  PropsLocale<'external-agent'>
-
-/** "New external session" action at the sidebar foot (wide row or rail icon). */
-export function SidebarExternalSessionEntry(props: SidebarExternalSessionEntryProps) {
-  const { client, workspace, sessions, wide, t } = props
-  return (
-    <ExternalSessionCreateEntry
-      client={client}
-      workspace={workspace}
-      sessions={sessions}
-      currentSessionId={undefined}
-      wide={wide}
-      t={t}
-    />
   )
 }

@@ -12,7 +12,7 @@
  * test deliver envelopes on demand.
  */
 
-import { brandId } from '@dsh-ear/contracts'
+import { brandId, RuntimeError } from '@dsh-ear/contracts'
 import type {
   AgentDefinitionId,
   ConfigOption,
@@ -258,6 +258,12 @@ export interface FakeRuntimeHandle extends RuntimeSessionHandle {
   closed: number
   cancelCalls: number
   withdrawCalls: number
+  /** Every accepted `setConfigOption` call. */
+  readonly configSet: { optionId: string; value: string }[]
+  /** When set, the next `setConfigOption` rejects with this error. */
+  configSetError: Error | undefined
+  /** Runs after every `close()`, mirroring core's binding → closed persist. */
+  onClose: (() => void | Promise<void>) | undefined
   emit(event: RuntimeEventEnvelope['event'], meta?: { replay?: true }): void
 }
 
@@ -275,6 +281,9 @@ export function createFakeRuntimeHandle(sessionId: string = 'rt-session-1'): Fak
     closed: 0,
     cancelCalls: 0,
     withdrawCalls: 0,
+    configSet: [],
+    configSetError: undefined,
+    onClose: undefined,
     snapshot() {
       return {
         binding: {
@@ -322,8 +331,10 @@ export function createFakeRuntimeHandle(sessionId: string = 'rt-session-1'): Fak
     configOptions() {
       return handle.configOptionsValue
     },
-    async setConfigOption() {
-      return []
+    async setConfigOption(optionId: string, value: string) {
+      if (handle.configSetError !== undefined) throw handle.configSetError
+      handle.configSet.push({ optionId, value })
+      return handle.configOptionsValue
     },
     respondToPermission() {},
     subscribe(listener) {
@@ -338,6 +349,7 @@ export function createFakeRuntimeHandle(sessionId: string = 'rt-session-1'): Fak
     async close() {
       handle.closed += 1
       handle.state = 'closed'
+      await handle.onClose?.()
     },
     emit(event: RuntimeEventEnvelope['event'], meta?: { replay?: true }) {
       const envelope: RuntimeEventEnvelope = {
@@ -564,6 +576,19 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
     },
   }
   const bindingRecords = new Map<string, RuntimeBinding>()
+  // Mirror core `RuntimeSession.close()`: closing persists the binding as
+  // closed through the same optimistic store the service reads.
+  const persistBindingClosed = (id: unknown): void => {
+    const record = bindingRecords.get(String(id))
+    if (record !== undefined && record.status !== 'closed') {
+      bindingRecords.set(String(id), {
+        ...record,
+        status: 'closed',
+        updatedAt: Date.now(),
+        revision: record.revision + 1,
+      })
+    }
+  }
   const bindings = {
     store: {
       async get(id: unknown) {
@@ -630,25 +655,28 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
         updatedAt: now,
         revision: 0,
       } as RuntimeBinding)
+      // The shared create handle stands in for every created session; close
+      // persists the most recently created binding, matching core semantics
+      // for the single-create tests that use it.
+      runtimeHandle.onClose = () => persistBindingClosed(sessionId)
       return runtimeHandle
     },
     resumeSession: async (id: unknown, options: unknown) => {
+      // Mirror core `resumeSession`: closed bindings fail INVALID_STATE and
+      // unrecoverable ones RESUME_UNAVAILABLE before any handle exists.
+      const record = bindingRecords.get(String(id))
+      if (record?.status === 'closed') {
+        throw new RuntimeError('INVALID_STATE', `binding for ${String(id)} is closed`)
+      }
+      if (record?.status === 'unrecoverable') {
+        throw new RuntimeError('RESUME_UNAVAILABLE', `binding for ${String(id)} is unrecoverable`)
+      }
       runtimeCalls.resumed.push({ id, options })
       const handle = createFakeRuntimeHandle(String(id))
-      // Mirror core `RuntimeSession.close()`: closing persists the binding
-      // as closed through the same optimistic store the service reads.
       handle.close = async () => {
         handle.closed += 1
         handle.state = 'closed'
-        const record = bindingRecords.get(String(id))
-        if (record !== undefined && record.status !== 'closed') {
-          bindingRecords.set(String(id), {
-            ...record,
-            status: 'closed',
-            updatedAt: Date.now(),
-            revision: record.revision + 1,
-          })
-        }
+        persistBindingClosed(id)
       }
       runtimeCalls.resumedHandles.push(handle)
       return handle

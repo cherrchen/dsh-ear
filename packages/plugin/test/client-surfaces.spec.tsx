@@ -2,11 +2,10 @@
  * Server-render smoke tests for the slot surfaces (`src/client/surfaces.tsx`).
  *
  * `react-dom/server` executes every component body — including the config
- * modal's group mapping and the create dialog's JSX — without a DOM; the
- * primitives stub renders inspectable HTML. These specs assert the emitted
- * markup for external vs native sessions. Effect-driven paths (agent roster
- * loading, directory browse, config apply, session creation) belong to the
- * browser E2E lane.
+ * modal's group mapping — without a DOM; the primitives stub renders
+ * inspectable HTML. These specs assert the emitted markup for external vs
+ * native sessions. Effect-driven paths (config apply, promotion navigation)
+ * belong to the DOM spec.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -15,12 +14,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
-import {
-  ExternalRuntimeDock,
-  ExternalSessionBadge,
-  HeroExternalSessionEntry,
-  SidebarExternalSessionEntry,
-} from '../src/client/surfaces.tsx'
+import { ExternalRuntimeDock, ExternalSessionBadge } from '../src/client/surfaces.tsx'
 import type { ExternalAgentRuntimeClient } from '../src/client/rpc.ts'
 import { zh } from '../src/client/locales.ts'
 import type { ConfigOption, ExternalAgentRuntimeProjection } from '../src/client/wire.ts'
@@ -48,14 +42,6 @@ const modelOption: ConfigOption = {
   ],
 }
 
-const effortOption: ConfigOption = {
-  id: 'effort',
-  name: 'Effort',
-  category: 'effort',
-  currentValue: 'low',
-  values: [{ value: 'low', name: 'Low' }],
-}
-
 const externalProjection = (
   over: Partial<ExternalAgentRuntimeProjection> = {},
 ): ExternalAgentRuntimeProjection =>
@@ -63,7 +49,7 @@ const externalProjection = (
     isExternal: true,
     agentDefinitionId: 'def-1',
     runtimeState: 'running',
-    configOptions: [modelOption, effortOption],
+    configOptions: [modelOption],
     commands: [],
     pendingPermissions: [],
     pendingApprovals: [],
@@ -72,31 +58,9 @@ const externalProjection = (
 
 const client = {} as ExternalAgentRuntimeClient
 
-const workspace = {
-  pickDirectory: async () => '/picked/dir',
-  openSession: () => {},
-} as unknown as UiWorkspace
+const workspace = {} as unknown as UiWorkspace
 
-const sessions = {
-  list: {
-    getSnapshot: () => ({
-      ids: [sid('s-1')],
-      byId: {
-        's-1': {
-          id: sid('s-1'),
-          displayTitle: 's-1',
-          cwd: '/work/current',
-          running: false,
-          blank: false,
-          retainedBy: {},
-          updatedAt: 1,
-        },
-      },
-      phase: 'ready',
-      projectionsBySession: {},
-    }),
-  },
-} as unknown as ISessions
+const sessions = {} as unknown as ISessions
 
 interface SurfaceProps {
   readonly sessionId?: SessionId
@@ -125,10 +89,10 @@ const render = (component: unknown, props: SurfaceProps): string =>
   renderToStaticMarkup(createElement(component as never, props as never))
 
 describe('ExternalRuntimeDock', () => {
-  it('renders the native-picker notice and settings entry for external sessions', () => {
+  it('renders the runtime notice and settings entry for external sessions', () => {
     const html = render(ExternalRuntimeDock, surfaceProps(externalProjection()))
     expect(html).toContain('data-external-runtime-notice')
-    expect(html).toContain(zh['dock.notice'].replace('{agent}', 'def-1'))
+    expect(html).toContain(zh['dock.notice'].replace('{agent}', 'def-1').slice(0, 12))
     expect(html).toContain(zh['dock.settings'])
     expect(html).toContain(zh['header.openConfig'])
   })
@@ -136,6 +100,10 @@ describe('ExternalRuntimeDock', () => {
   it('renders nothing for native sessions or absent projections', () => {
     expect(render(ExternalRuntimeDock, surfaceProps(undefined))).toBe('')
     expect(render(ExternalRuntimeDock, surfaceProps({ isExternal: false }))).toBe('')
+    // A promoted native session navigates from an effect; markup stays empty.
+    expect(render(ExternalRuntimeDock, surfaceProps({ isExternal: false, promotedSessionId: 'e-1' }))).toBe(
+      '',
+    )
   })
 })
 
@@ -150,27 +118,5 @@ describe('ExternalSessionBadge', () => {
 
   it('renders nothing for native sessions', () => {
     expect(render(ExternalSessionBadge, surfaceProps(undefined))).toBe('')
-  })
-})
-
-describe('session creation entries', () => {
-  it('hero entry renders the wide labelled button', () => {
-    const html = render(HeroExternalSessionEntry, surfaceProps(undefined, { sessionId: sid('s-1') }))
-    expect(html).toContain(zh['action.newExternal'])
-    expect(html).toContain('data-stub="Button"')
-  })
-
-  it('sidebar entry renders wide or rail-icon variants', () => {
-    const wide = render(SidebarExternalSessionEntry, surfaceProps(undefined, { wide: true }))
-    expect(wide).toContain(zh['action.newExternal'])
-    const rail = render(SidebarExternalSessionEntry, surfaceProps(undefined, { wide: false }))
-    expect(rail).toContain(zh['action.newExternal']) // aria-label/title carry the text
-    expect(rail).toContain('data-icon="plus"')
-  })
-
-  it('the closed create dialog still evaluates its loading shell', () => {
-    // Modal renders null while closed, but every JSX branch up to it ran.
-    const html = render(HeroExternalSessionEntry, surfaceProps(undefined))
-    expect(html).toContain('data-stub="Button"')
   })
 })

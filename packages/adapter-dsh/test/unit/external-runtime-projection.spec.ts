@@ -344,3 +344,41 @@ describe('wire contract', () => {
     expect(() => externalAgentRuntimeProjectionSchema.parse(bogus)).toThrow()
   })
 })
+
+describe('promotion marker (native → external session)', () => {
+  it('exposes the promoted external session id on the native session', () => {
+    const state = apply(
+      def.init(),
+      record('promotion', { sessionId: 'external-1', agentDefinitionId: 'devin', model: 'swe-2' }),
+    )
+    expect(state.isExternal).toBe(false)
+    expect(state.promotedSessionId).toBe('external-1')
+    expect(externalAgentRuntimeProjectionSchema.parse(state)).toBeDefined()
+  })
+
+  it('is referentially stable and ignores malformed markers', () => {
+    const promoted = apply(def.init(), record('promotion', { sessionId: 'external-1' }))
+    expect(apply(promoted, record('promotion', { sessionId: 'external-1' }, 2))).toBe(promoted)
+    expect(apply(promoted, record('promotion', {}, 3))).toBe(promoted)
+    expect(apply(promoted, record('promotion', { sessionId: '' }, 4))).toBe(promoted)
+  })
+})
+
+describe('defensive folds', () => {
+  it('ignores incomplete records instead of inventing state', () => {
+    const state = def.init()
+    expect(apply(state, record('session', {}))).toBe(state)
+    expect(apply(state, record('binding', {}))).toBe(state)
+    expect(apply(state, record('capabilities', {}))).toBe(state)
+    expect(apply(state, record('turn', { event: { type: 'session.state', state: 'running' } }))).toBe(state)
+    expect(
+      apply(
+        state,
+        record('permission', {
+          event: { type: 'permission.resolved', requestId: 'missing' },
+        }),
+      ),
+    ).toBe(state)
+    expect(apply(state, native('approval/decided', { id: 'unknown' }))).toBe(state)
+  })
+})

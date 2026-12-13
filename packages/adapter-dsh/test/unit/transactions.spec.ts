@@ -308,3 +308,34 @@ describe('LiveExternalAgent.dispose', () => {
     await flush()
   })
 })
+
+describe('virtual model selection through the lifecycle', () => {
+  it('records the selection chosen in the native picker and exposes it on the model face', async () => {
+    const env = createFakeLifecycleEnv()
+    const sessionId = SessionId('external-selection-create')
+    const live = await createExternalSession(deps(env), {
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+      sessionId,
+      modelSelection: { provider: 'devin', model: 'swe-2' },
+    })
+    expect(live.agent.model.current()).toEqual({ provider: 'devin', model: 'swe-2' })
+    // The transaction writes the native model/selection event after publication.
+    expect(env.agents.announced).toHaveLength(1)
+  })
+
+  it('restores the persisted selection on resume instead of writing a duplicate', async () => {
+    const env = createFakeLifecycleEnv()
+    const sessionId = SessionId('external-selection-resume')
+    env.bindings.records.set(sessionId, binding(sessionId))
+    env.persistence.nextHandle = createFakePersistenceHandle({
+      id: sessionId,
+      header: { cwd: '/work', agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
+      events: [{ type: 'model/selection', data: { provider: 'devin', model: 'swe-1.6' }, seq: 0, time: 1 }],
+    })
+    const live = await resumeExternalSession(deps(env), sessionId)
+    expect(live.agent.model.current()).toEqual({ provider: 'devin', model: 'swe-1.6' })
+    // Resume must not append a second selection event (the replay already has it).
+    expect(env.persistence.handles[0]?.appendedEvents).toEqual([])
+  })
+})

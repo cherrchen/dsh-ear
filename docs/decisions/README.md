@@ -30,6 +30,8 @@ Architecture Decision Records（ADR），用于记录重要架构与工程决策
 - [ADR-0006-zero-injection-session-scoped-tool-authority.md](./ADR-0006-zero-injection-session-scoped-tool-authority.md) — 零注入、会话级工具授权。
 - [ADR-0007-event-projection-and-durable-records.md](./ADR-0007-event-projection-and-durable-records.md) — 事件投影与持久化记录。
 - [ADR-0008-third-party-dependencies.md](./ADR-0008-third-party-dependencies.md) — 第三方依赖与复用评估。
+- [ADR-0009-native-session-integration.md](./ADR-0009-native-session-integration.md) — 原生会话接入：虚拟模型路由标签、blank 原生会话提升为 ExternalAgent 会话、同 Runtime 模型映射、GUI Runtime 注册表；含 B0 真实 Host 探针证据与对 ADR-0004 决策 3/5 的修订（Accepted）。
+- [ADR-0010-harness-environment-inheritance.md](./ADR-0010-harness-environment-inheritance.md) — Harness 进程环境变量继承策略（Accepted，方案 C：默认 `minimal`，旧配置同样 `minimal`，`inherit` 必须显式声明）。
 
 不要提前创建空的 ADR 文件；仅在做出真实决策时新增。
 

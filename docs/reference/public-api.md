@@ -86,7 +86,7 @@ DSH 宿主侧门面（`packages/adapter-dsh/src/service.ts`），在 `externalAg
 
 ## 3. 关键契约类型（contracts，stable）
 
-- **`AgentDefinition`**：`{id, displayName, runtimeId, launch:{command,args,env?}, flavor?, hostCapabilities?{fileSystem?,terminal?}, runtimeOptions?}`——只描述启动事实；`env` 可能含敏感值。
+- **`AgentDefinition`**：`{id, displayName, runtimeId, launch:{command,args,env?,envPolicy?,passEnv?}, flavor?, hostCapabilities?{fileSystem?,terminal?}, runtimeOptions?}`——只描述启动事实；`env` 可能含敏感值；`envPolicy` 默认 `minimal`（[ADR-0010](../decisions/ADR-0010-harness-environment-inheritance.md)），`passEnv` 只含变量名。
 - **`AgentProbe`**：`{definitionId, reachable, auth:'authenticated'|'required'|'unknown', agentInfo?, protocolVersion?, problems[]}`。
 - **`RuntimeBinding`**：`{sessionId, runtimeId, agentDefinitionId, externalSessionId?, cwd, resumeStrategy:'resume'|'load'|'none', host?{kind,ref}, status:'active'|'closed'|'unrecoverable', createdAt, updatedAt, revision}`。
 - **`SessionState`**：`'starting'|'idle'|'running'|'detached'|'closing'|'closed'|'failed'`。
@@ -125,4 +125,4 @@ wire 通道 `/api` → namespace `externalAgentRuntime`（`packages/adapter-dsh/
 - 服务在 compat 门禁通过后才存在；门禁拒绝 = 插件整体"未安装"。
 - 卸载顺序由 cordis 保证；贡献工具必须 `contributor.dispose()`（`ctx.effect` 清理）。
 - Remote namespace 的 service 由 `externalAgentDsh` 提供；`externalAgentDsh` 的冷重注册在启动时 eager 执行（每个 active dsh binding 一次 persistence handle + log 读，runtime attach 仍 lazy）——规模化注意事项见 [dsh-integration §8](../architecture/dsh-integration.md)。
-- **External Session header 契约**：每个 external session 的持久 header 携带 `agentPreset: 'dsh-ear/external'`（`EXTERNAL_SESSION_AGENT_PRESET`，adapter-dsh 导出）——一个**刻意未注册**的 preset id，使插件缺席时原生冷恢复经 `agentPresets.resolve` 以 `agent-preset/not-found` 失败关闭（第二道防线，第一道是 `agent/created` veto）。消费方/排障时把该字符串视为"此会话属 external runtime"的持久标记；它不是可选 preset，不要尝试注册或选择它。哨兵之前创建的旧会话没有该字段，仅有 veto 一层保护。
+- **External Session header 契约**：每个 external session 的持久 header 携带 `agentPreset: 'dsh-ear'`（`EXTERNAL_SESSION_AGENT_PRESET`，adapter-dsh 导出）——一个**刻意未注册**的 preset id，使插件缺席时原生冷恢复经 `agentPresets.resolve` 以 `agent-preset/not-found` 失败关闭（第二道防线，第一道是 `agent/created` veto）。消费方/排障时把该字符串视为"此会话属 external runtime"的持久标记；它不是可选 preset，不要尝试注册或选择它。哨兵之前创建的旧会话没有该字段，仅有 veto 一层保护。

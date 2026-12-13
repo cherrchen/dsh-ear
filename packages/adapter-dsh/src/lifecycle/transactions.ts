@@ -13,7 +13,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { AgentRegistry, SessionStartSource } from '@deepseek-ai/dsh-agent'
+import type { AgentRegistry, ModelSelection, SessionStartSource } from '@deepseek-ai/dsh-agent'
 import { SessionId, interruptedTurnClosers, SessionPreparation } from '@deepseek-ai/dsh-session'
 import type { Session, SessionStore } from '@deepseek-ai/dsh-session'
 import type {
@@ -45,6 +45,12 @@ export interface LifecycleDeps {
   readonly bindings: OpenedBindingStore
   readonly inboxHandle: ProjectionHandle<InboxState>
   readonly runtime: ExternalAgentRuntimeApi
+  /**
+   * Declared virtual model ids per provider id (Phase B). Absent when the
+   * native-integration service is not mounted; the ExternalAgent then relies
+   * on the harness config option alone for same-runtime switches.
+   */
+  readonly declaredModels?: (providerId: string) => readonly string[] | undefined
 }
 
 /** A fully published external agent plus its ordered teardown. */
@@ -65,8 +71,14 @@ export interface LiveExternalAgent {
  * `agent-preset/not-found` instead of restoring the session as a native
  * agent (second fail-closed layer behind the `agent/created` veto, ADR-0004).
  * The plugin never registers this id; nothing may select it for real.
+ *
+ * The value is also the session header's human-readable mode label: the
+ * native agent-preset label renders an unknown id literally, so the sentinel
+ * is the plugin's bare name rather than a subpath-like `dsh-ear/external`.
+ * The external harness's own display name is rendered by this plugin's
+ * header badge once the session has started.
  */
-export const EXTERNAL_SESSION_AGENT_PRESET = 'dsh-ear/external'
+export const EXTERNAL_SESSION_AGENT_PRESET = 'dsh-ear'
 
 /** Mint the shared DSH/runtime session identity for a new external session. */
 export function mintExternalSessionId(): SessionId {
@@ -80,7 +92,13 @@ export function mintExternalSessionId(): SessionId {
  */
 export async function createExternalSession(
   deps: LifecycleDeps,
-  request: { agentId: AgentDefinitionId; cwd: string; sessionId?: SessionId },
+  request: {
+    agentId: AgentDefinitionId
+    cwd: string
+    sessionId?: SessionId
+    /** Virtual model selection the user picked in the native picker. */
+    modelSelection?: ModelSelection
+  },
 ): Promise<LiveExternalAgent> {
   const sessionId = request.sessionId ?? mintExternalSessionId()
   const runtime = await deps.runtime.createSession({
@@ -95,6 +113,7 @@ export async function createExternalSession(
       cwd: request.cwd,
       runtime,
       agentId: request.agentId,
+      ...(request.modelSelection === undefined ? {} : { modelSelection: request.modelSelection }),
     })
   } catch (error: unknown) {
     await runtime.close().catch(() => {})
@@ -104,7 +123,13 @@ export async function createExternalSession(
 
 async function publishCreated(
   deps: LifecycleDeps,
-  request: { sessionId: SessionId; cwd: string; runtime: RuntimeSessionHandle; agentId: AgentDefinitionId },
+  request: {
+    sessionId: SessionId
+    cwd: string
+    runtime: RuntimeSessionHandle
+    agentId: AgentDefinitionId
+    modelSelection?: ModelSelection
+  },
 ): Promise<LiveExternalAgent> {
   const session = deps.sessions.prepare(request.sessionId, {
     meta: { cwd: request.cwd, agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
@@ -119,6 +144,9 @@ async function publishCreated(
       source: 'startup',
       agentDefinitionId: request.agentId,
       binding: await requireBinding(deps, request.sessionId),
+      ...(request.modelSelection === undefined
+        ? {}
+        : { modelSelection: request.modelSelection, writeModelSelection: true }),
     })
   } catch (error: unknown) {
     await handle?.close().catch(() => {})
@@ -186,6 +214,9 @@ export async function resumeExternalSession(
       source: 'resume',
       agentDefinitionId: binding.agentDefinitionId,
       binding,
+      ...(lastModelSelection(persisted) === undefined
+        ? {}
+        : { modelSelection: lastModelSelection(persisted) as ModelSelection }),
     })
   } catch (error: unknown) {
     await handle?.close().catch(() => {})
@@ -201,6 +232,19 @@ interface InitializeOptions {
   readonly source: SessionStartSource
   readonly agentDefinitionId: AgentDefinitionId
   readonly binding: RuntimeBinding
+  /** Virtual model selection recorded (resume) or to record (create). */
+  readonly modelSelection?: ModelSelection
+  /** Whether this transaction appends the selection (create) or it already exists (resume). */
+  readonly writeModelSelection?: boolean
+}
+
+/** The most recent durable `model/selection` payload, if any. */
+function lastModelSelection(events: readonly { type: string; data: unknown }[]): ModelSelection | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type === 'model/selection') return event.data as ModelSelection
+  }
+  return undefined
 }
 
 /**
@@ -219,6 +263,8 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     lastTurn,
     readInbox: deps.inboxHandle.readerFor(session),
     records,
+    ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
+    ...(deps.declaredModels === undefined ? {} : { declaredModels: deps.declaredModels }),
   })
   let detachSession: (() => void) | undefined
   let detachAgent: (() => void) | undefined
@@ -232,6 +278,13 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     // The ownership marker lands only after a fully published agent, so a
     // vetoed or failed announce leaves no marker in a rolled-back log.
     records.markBound(options.binding)
+    // The virtual model selection is a native event (not a plugin record):
+    // the native picker projects it, so an external session shows the model
+    // the user actually picked. Only the create transaction writes it; on
+    // resume it is already in the replayed prefix.
+    if (options.modelSelection !== undefined && options.writeModelSelection === true) {
+      session.append([['model/selection', options.modelSelection]])
+    }
     // Same window for the attach-advertised config snapshot: eager attach
     // emitted `config.updated` before this writer existed; lazy attach will
     // emit the event itself on first input. Only non-empty sets record.

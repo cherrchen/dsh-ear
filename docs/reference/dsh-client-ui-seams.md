@@ -195,9 +195,9 @@
 
 ### 4.3 外部会话识别与状态展示位
 
-- 原生 `SessionHeader`/`SessionSummary` 的固定 meta 字段不含「外部」标记；`agentPreset` 我们写入**未注册哨兵** `dsh-ear/external`（M6 决策反转，原 M3 决策为不设置——哨兵用于插件缺席时 fail-closed 拒绝原生接管，详见 `docs/architecture/dsh-integration.md` §5）。识别外部会话的可靠途径：**自己的 session projection**（§2.3）——`externalAgentRuntime` view 里带 `{agentId, kind:'external', status, configOptions, pendingPermission}`，客户端 `useProjection`/`faceOf` 读取。
+- 原生 `SessionHeader`/`SessionSummary` 的固定 meta 字段不含「外部」标记；`agentPreset` 我们写入**未注册哨兵** `dsh-ear`（M6 决策反转，原 M3 决策为不设置——哨兵用于插件缺席时 fail-closed 拒绝原生接管，详见 `docs/architecture/dsh-integration.md` §5）。识别外部会话的可靠途径：**自己的 session projection**（§2.3）——`externalAgentRuntime` view 里带 `{agentId, kind:'external', status, configOptions, pendingPermission}`，客户端 `useProjection`/`faceOf` 读取。
 - 展示位（全部 plugin-owned slot UI）：
-  - 会话头：`conversation.session.header.utilities`/`actions`/`lineage`（list）加「外部 · <agent>」徽标与状态点；
+  - 会话头：`conversation.session.header.utilities`/`actions`/`lineage`（list）加「外部 · <harness 显示名>」徽标与状态点；显示名经 `listRuntimes()` 解析（失败/未加载时回退 agent id，纯展示、无副作用）。原生 agent-preset label 对未注册 id 原样渲染，因此哨兵取裸名 `dsh-ear`（不是 `dsh-ear/external`）；真正的 harness 显示名由我们的徽标在会话非 blank 后呈现。
   - composer 区：`conversation.input.left`/`right`/`dock` 加状态 chip、配置入口；
   - hero（无会话时）：`conversation.hero.options` 加「新建外部会话」按钮；
   - 全局通知：`shell.quota-notice`（chain,root）可挂框架级警告（如 runtime 断开）。

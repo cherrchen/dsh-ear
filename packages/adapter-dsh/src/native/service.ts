@@ -1,0 +1,819 @@
+/**
+ * Native session integration: the plugin's host-side seam between DSH's
+ * native Session/Model surface and the External Agent Runtime (Phase B).
+ *
+ * Three responsibilities, all through public upstream surfaces:
+ *
+ * 1. **Runtime registry** — GUI-managed external runtimes persisted in the
+ *    plugin's own storage domain (`dsh_ear_native`), merged with the
+ *    read-only `agents[]` cordis config. Launch arguments and environment
+ *    values stay on the Host; the Remote face only exposes env KEY names.
+ * 2. **Virtual model routes** — every enabled runtime with declared models is
+ *    registered through `ctx.llm.registerAdapter`, so the NATIVE model picker
+ *    lists `<runtime-id>/<model>`. The adapter never streams (fail closed):
+ *    the virtual provider is a routing label, not an inference endpoint.
+ * 3. **Session promotion** — when a native blank Session records a virtual
+ *    `model/selection`, this service creates an ExternalAgent session in the
+ *    same cwd/workspace, marks the native Session with a durable promotion
+ *    record (the browser navigates on it), and restores the deployment
+ *    default model so the virtual label never becomes the global default.
+ *
+ * Cross-boundary switching (native model ↔ external model, or between two
+ * external runtimes) is deliberately unsupported: no verified bridge exists
+ * between harnesses, so the selection is reverted and the default restored.
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { Service } from '@deepseek-ai/cordis'
+import type { ModelSelection } from '@deepseek-ai/dsh-agent'
+import { SessionId, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import type { LlmProviderInfo } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm'
+import { RuntimeError, brandId } from '@dsh-ear/contracts'
+import type { AgentDefinition, AgentDefinitionId, AgentProbe } from '@dsh-ear/contracts'
+import { ExternalAgent } from '../agent/external-agent.ts'
+import { markPromotedSession } from '../persistence/plugin-records.ts'
+import type { RuntimeConfigEntry, RuntimeConfigInput, RuntimeConfigStore } from './runtime-config.ts'
+import { definitionOf } from './runtime-config.ts'
+import { detectKnownHarnesses } from './harness-detection.ts'
+import type { DetectedHarness, KnownHarnessDefinition } from './harness-detection.ts'
+import { VirtualModelAdapter } from './virtual-models.ts'
+import type { VirtualModelRoute, VirtualModelRoutes } from './virtual-models.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** The native session integration service (this package). */
+    externalAgentNative: ExternalAgentNativeService
+  }
+}
+
+/** One `agents[]` config entry plus its declared virtual models. */
+export interface ConfiguredRuntime {
+  readonly definition: AgentDefinition
+  readonly models: readonly string[]
+  readonly enabled: boolean
+}
+
+/** Browser-safe view of one runtime: launch args and env VALUES stay on the Host. */
+export interface RuntimeConfigView {
+  readonly id: string
+  readonly displayName: string
+  readonly command: string
+  readonly args: readonly string[]
+  /** Environment variable NAMES only; values are Host-only secrets. */
+  readonly envKeys: readonly string[]
+  /** Environment inheritance policy (ADR-0010). */
+  readonly envPolicy: 'inherit' | 'minimal'
+  /** Host variable names passed through under `minimal`. */
+  readonly passEnv: readonly string[]
+  readonly flavor?: string
+  readonly enabled: boolean
+  readonly models: readonly string[]
+  /** Where this runtime came from: immutable cordis config or the GUI registry. */
+  readonly source: 'config' | 'registry'
+  /** Whether the GUI may edit/delete it (registry entries only). */
+  readonly editable: boolean
+  readonly revision?: number
+}
+
+/** Model discovery result for one runtime. */
+export interface ModelDiscoveryResult {
+  readonly models: readonly string[]
+  readonly notes: readonly string[]
+}
+
+/** Partial update of one registered runtime: omitted fields keep their persisted value. */
+export type RuntimeConfigPatch = {
+  readonly id: string
+} & Partial<Omit<RuntimeConfigInput, 'id'>>
+
+/** Adapter-specific discovery hook supplied by the composition root. */
+export type DiscoverRuntimeModels = (
+  definition: AgentDefinition,
+  signal: AbortSignal,
+) => Promise<ModelDiscoveryResult>
+
+/** Construction config handed by the composition root. */
+export interface ExternalAgentNativeConfig {
+  /** Pre-opened runtime-config store (the composition root owns domain open/close). */
+  readonly store: RuntimeConfigStore
+  /** Read-only runtimes declared in the cordis config (`agents[]`). */
+  readonly configured: readonly ConfiguredRuntime[]
+  /** Optional model discovery implementation (ACP probe in the composition root). */
+  readonly discoverModels?: DiscoverRuntimeModels
+  /**
+   * Known harnesses auto-detection may offer. The composition root owns this
+   * product catalog; absence disables detection without affecting registration.
+   */
+  readonly knownHarnesses?: readonly KnownHarnessDefinition[]
+  /**
+   * Notified with the full definition snapshot (cordis config entries plus
+   * every registry entry, disabled included) after the registry changes, so
+   * the composition root's dynamic `AgentDefinitionSource` stays in sync.
+   */
+  readonly onDefinitionsChanged?: (definitions: readonly AgentDefinition[]) => void
+}
+
+const DEFAULT_RESTORE_DELAYS_MS = [0, 150, 600] as const
+
+/**
+ * Structural face of the host's `agentDefaultModel` service. Typed locally
+ * rather than imported so adapter-dsh does not take a run-time dependency on
+ * a package it only reads through `ctx.get`.
+ */
+interface AgentDefaultModelFace {
+  currentSelection(): ModelSelection
+  saveSelection(selection: ModelSelection): Promise<void>
+}
+
+/**
+ * Host-side native integration service, provided as `externalAgentNative`.
+ * A missing required service (llm, agentDefaultModel, agents, sessions) keeps
+ * the row from starting; the legacy external-runtime composition then keeps
+ * working without native routing.
+ */
+export class ExternalAgentNativeService extends Service {
+  static inject = [
+    'externalAgentRuntimeCompat',
+    'llm',
+    'agentDefaultModel',
+    'sessions',
+    'agents',
+    'externalAgentDsh',
+  ]
+
+  private readonly adapter = new VirtualModelAdapter()
+  private registration: { (): void; replace(providers: string[]): void } | undefined
+  private routes: VirtualModelRoutes = []
+  private storedDefinitionsCache: AgentDefinition[] = []
+  private readonly promoted = new Set<string>()
+  private readonly promoting = new Set<string>()
+  private readonly restoreTimers = new Set<ReturnType<typeof setTimeout>>()
+  /** Last non-virtual deployment default observed (never a virtual route). */
+  private lastGoodDefault: ModelSelection | undefined
+  private started = false
+
+  constructor(
+    ctx: Context,
+    private readonly config: ExternalAgentNativeConfig,
+  ) {
+    super(ctx, 'externalAgentNative')
+    ctx.effect(() => this.start(), 'externalAgentNative.start()')
+  }
+
+  private async start(): Promise<() => Promise<void>> {
+    const ctx = this.ctx
+    const disposeListener = ctx.on('session/event', (session, event) => {
+      this.onSessionEvent(session, event)
+    })
+    const disposeDisposed = ctx.on('session/disposed', (session: Session) => {
+      this.promoted.delete(session.id)
+      this.promoting.delete(session.id)
+    })
+    await this.refresh()
+    this.captureDefault()
+    this.started = true
+    return async () => {
+      this.started = false
+      for (const timer of this.restoreTimers) clearTimeout(timer)
+      this.restoreTimers.clear()
+      disposeListener()
+      disposeDisposed()
+      this.registration?.()
+      this.registration = undefined
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Runtime registry
+  // ------------------------------------------------------------------
+
+  /** Every runtime the user can see, config entries first then registry entries. */
+  async listRuntimes(): Promise<readonly RuntimeConfigView[]> {
+    this.assertStarted()
+    const stored = await this.config.store.list()
+    const views: RuntimeConfigView[] = [
+      ...this.config.configured.map((entry) => viewOfDefinition(entry)),
+      ...stored.map((entry) => viewOfEntry(entry)),
+    ]
+    return views.sort((left, right) => left.id.localeCompare(right.id))
+  }
+
+  /** Create one GUI-managed runtime and refresh the virtual routes. */
+  async createRuntime(input: RuntimeConfigInput): Promise<RuntimeConfigView> {
+    this.assertNotConfigured(input.id)
+    await this.assertProviderAvailable(input.id)
+    const entry = await this.config.store.upsert(input)
+    await this.refresh()
+    return viewOfEntry(entry)
+  }
+
+  /**
+   * Replace one GUI-managed runtime (optimistic revision) and refresh routes.
+   * Omitted fields keep their persisted value: environment VALUES never leave
+   * the Host, so a browser edit cannot echo them back and must not erase them.
+   */
+  async updateRuntime(input: RuntimeConfigPatch, expectedRevision: number): Promise<RuntimeConfigView> {
+    this.assertRegistryEditable(input.id)
+    const current = await this.config.store.get(input.id)
+    if (current === undefined) {
+      throw new RuntimeError('NOT_FOUND', `no runtime "${input.id}"`, { details: { runtimeId: input.id } })
+    }
+    if (expectedRevision !== current.revision) {
+      throw new RuntimeError(
+        'CONFLICT',
+        `runtime "${input.id}" changed concurrently (expected revision ${expectedRevision}, found ${current.revision})`,
+        { details: { runtimeId: input.id } },
+      )
+    }
+    await this.assertProviderAvailable(input.id)
+    const merged: RuntimeConfigInput = {
+      id: current.id,
+      displayName: input.displayName ?? current.displayName,
+      command: input.command ?? current.command,
+      args: input.args ?? current.args,
+      env: input.env ?? current.env,
+      envPolicy: input.envPolicy ?? current.envPolicy,
+      passEnv: input.passEnv ?? current.passEnv,
+      ...((input.flavor ?? current.flavor) === undefined ? {} : { flavor: input.flavor ?? current.flavor }),
+      enabled: input.enabled ?? current.enabled,
+      models: input.models ?? current.models,
+      ...((input.runtimeOptions ?? current.runtimeOptions) === undefined
+        ? {}
+        : { runtimeOptions: input.runtimeOptions ?? current.runtimeOptions }),
+    }
+    const entry = await this.config.store.upsert(merged, current.revision)
+    await this.refresh()
+    return viewOfEntry(entry)
+  }
+
+  /** Delete one GUI-managed runtime. Sessions bound to it must be closed first. */
+  async deleteRuntime(id: string, expectedRevision?: number): Promise<void> {
+    this.assertRegistryEditable(id)
+    await this.assertNoActiveBindings(id)
+    await this.config.store.delete(id, expectedRevision)
+    await this.refresh()
+  }
+
+  /** Enable or disable one GUI-managed runtime without touching its launch spec. */
+  async setRuntimeEnabled(id: string, enabled: boolean): Promise<RuntimeConfigView> {
+    this.assertRegistryEditable(id)
+    const entry = await this.config.store.setEnabled(id, enabled)
+    await this.refresh()
+    return viewOfEntry(entry)
+  }
+
+  /**
+   * Detect known harnesses present on the Host PATH.
+   *
+   * Presence only: the Host never executes a candidate while detecting, so a
+   * found binary still needs the user's confirmation (and its own login state).
+   * @returns every catalog harness found, with whether its id is already declared.
+   */
+  async detectKnownHarnesses(): Promise<readonly DetectedHarness[]> {
+    this.assertStarted()
+    const declared = new Set((await this.listRuntimes()).map((view) => view.id))
+    return detectKnownHarnesses(this.config.knownHarnesses ?? [], (id) => declared.has(id))
+  }
+
+  /** Probe one runtime's harness (config or registry entry) without creating a session. */
+  async probeRuntime(id: string, signal?: AbortSignal): Promise<AgentProbe> {
+    const definition = await this.definitionFor(id)
+    return this.ctx.externalAgentDsh.runtime.probeAgent(brandId<AgentDefinitionId>(definition.id), signal)
+  }
+
+  /**
+   * Discover the harness's own model values (ACP `configOptions` category
+   * `model`) through a short-lived probe session. For registry entries the
+   * discovered ids replace the declared list; config-managed runtimes only
+   * report the result (their declaration lives in the cordis config).
+   */
+  async discoverRuntimeModels(id: string, signal?: AbortSignal): Promise<ModelDiscoveryResult> {
+    const definition = await this.definitionFor(id)
+    const discover = this.config.discoverModels
+    if (discover === undefined) {
+      throw new RuntimeError('UNSUPPORTED', 'model discovery is not available in this composition', {
+        details: { runtimeId: id },
+      })
+    }
+    const controller = new AbortController()
+    const onAbort = (): void => {
+      controller.abort()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    controller.signal.addEventListener('abort', onAbort, { once: true })
+    const timeout = setTimeout(() => {
+      controller.abort()
+    }, 60_000)
+    try {
+      const result = await discover(definition, controller.signal)
+      const configured = this.config.configured.find((entry) => String(entry.definition.id) === id)
+      if (configured !== undefined) {
+        return {
+          models: result.models,
+          notes: [
+            ...result.notes,
+            'this runtime is declared in the cordis config; add the discovered models there to persist them',
+          ],
+        }
+      }
+      const entry = await this.config.store.get(id)
+      if (entry !== undefined && result.models.length > 0) {
+        await this.config.store.upsert(
+          {
+            id: entry.id,
+            displayName: entry.displayName,
+            command: entry.command,
+            args: entry.args,
+            env: entry.env,
+            ...(entry.flavor === undefined ? {} : { flavor: entry.flavor }),
+            enabled: entry.enabled,
+            models: result.models,
+            ...(entry.runtimeOptions === undefined ? {} : { runtimeOptions: entry.runtimeOptions }),
+          },
+          entry.revision,
+        )
+        await this.refresh()
+      }
+      return result
+    } finally {
+      clearTimeout(timeout)
+      signal?.removeEventListener('abort', onAbort)
+      controller.signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Virtual routes (called by the composition root synchronously)
+  // ------------------------------------------------------------------
+
+  /** Declared model ids for one virtual provider, or `undefined` when not routable. */
+  declaredModels(providerId: string): readonly string[] | undefined {
+    return this.routes.find((route) => route.providerId === providerId)?.models
+  }
+
+  /** The current provider info list contributed to the native catalog. */
+  providers(): readonly LlmProviderInfo[] {
+    return this.routes.map((route) => ({ id: route.providerId, name: route.displayName }))
+  }
+
+  private async refresh(): Promise<void> {
+    await this.refreshRoutes()
+    this.notifyDefinitions()
+  }
+
+  private notifyDefinitions(): void {
+    const notify = this.config.onDefinitionsChanged
+    if (notify === undefined) return
+    try {
+      notify(this.definitionsSnapshot())
+    } catch (error: unknown) {
+      this.ctx.logger.warn(
+        `native session integration: definition snapshot callback failed: ${String(error)}`,
+      )
+    }
+  }
+
+  private definitionsSnapshot(): readonly AgentDefinition[] {
+    return [...this.config.configured.map((entry) => entry.definition), ...this.storedDefinitionsCache]
+  }
+
+  private async refreshRoutes(): Promise<void> {
+    const stored = await this.config.store.list()
+    this.storedDefinitionsCache = stored.map(definitionOf)
+    const routes: VirtualModelRoute[] = []
+    for (const entry of this.config.configured) {
+      if (!entry.enabled || entry.models.length === 0) continue
+      routes.push({
+        providerId: String(entry.definition.id),
+        displayName: entry.definition.displayName,
+        models: [...entry.models],
+      })
+    }
+    for (const entry of stored) {
+      if (!entry.enabled || entry.models.length === 0) continue
+      routes.push({ providerId: entry.id, displayName: entry.displayName, models: [...entry.models] })
+    }
+    routes.sort((left, right) => left.providerId.localeCompare(right.providerId))
+    this.routes = routes
+    this.adapter.setRoutes(routes)
+    const providers = routes.map((route) => route.providerId)
+    if (providers.length === 0) {
+      this.registration?.()
+      this.registration = undefined
+      return
+    }
+    if (this.registration === undefined) {
+      this.registration = this.ctx.llm.registerAdapter(providers, this.adapter)
+      return
+    }
+    this.registration.replace(providers)
+  }
+
+  // ------------------------------------------------------------------
+  // Promotion
+  // ------------------------------------------------------------------
+
+  private onSessionEvent(session: Session, event: SessionEvent): void {
+    if (!this.started || event.type !== 'model/selection') return
+    const selection = event.data as ModelSelection
+    const route = this.routes.find((candidate) => candidate.providerId === selection.provider)
+    if (route === undefined || !route.models.includes(selection.model)) return
+    const agent = this.ctx.agents.get(session.id)
+    if (agent === undefined) return
+    if (agent instanceof ExternalAgent) {
+      // A same-runtime switch on an ExternalAgent session still triggers the
+      // controller's background "save as deployment default"; the virtual
+      // label must never become the default for new native chats.
+      const previousDefault = this.captureDefault()
+      this.restoreDefault(previousDefault)
+      return
+    }
+    const id = String(session.id)
+    if (this.promoted.has(id) || this.promoting.has(id)) return
+    if (this.wasPromoted(session)) {
+      this.promoted.add(id)
+      return
+    }
+    const blank = this.ctx.agents.turnBoundaryOf(session).lastTurn === 0
+    const previousDefault = this.captureDefault()
+    const previousSelection = this.previousSelectionOf(session) ?? previousDefault
+    if (!blank) {
+      // Session.append refuses reentry while another append is being
+      // published, and this listener runs inside that publication. Defer the
+      // revert to the next microtask so the fail-closed write can land.
+      queueMicrotask(() => {
+        this.revertSelection(session, previousSelection, 'cross-boundary model switching', previousDefault)
+      })
+      return
+    }
+    this.promoting.add(id)
+    void this.promote(session, selection, route, previousSelection, previousDefault)
+      .catch(() => {
+        // `promote` already reverted the selection and logged the cause.
+      })
+      .finally(() => {
+        this.promoting.delete(id)
+      })
+  }
+
+  /**
+   * Promote one native blank Session explicitly. The automatic `session/event`
+   * listener normally does this at selection time; this entry point exists for
+   * the Remote surface and deterministic tests. Idempotent: an already
+   * promoted Session returns its external session id.
+   * @param sessionId - native session that recorded a virtual selection.
+   * @param signal - caller cancellation.
+   * @returns the external session id.
+   */
+  async promoteSession(sessionId: string, signal?: AbortSignal): Promise<string> {
+    this.assertStarted()
+    signal?.throwIfAborted()
+    const session = this.ctx.sessions.get(SessionId(sessionId))
+    if (session === undefined) {
+      throw new RuntimeError('NOT_FOUND', `no live session "${sessionId}"`, { details: { sessionId } })
+    }
+    const agent = this.ctx.agents.get(session.id)
+    if (agent === undefined) {
+      throw new RuntimeError('NOT_FOUND', `no live agent for session "${sessionId}"`, {
+        details: { sessionId },
+      })
+    }
+    if (agent instanceof ExternalAgent) {
+      throw new RuntimeError('NOT_FOUND', `session "${sessionId}" is already an external session`, {
+        details: { sessionId },
+      })
+    }
+    const id = String(session.id)
+    if (this.promoted.has(id) || this.wasPromoted(session)) {
+      const existing = this.promotedSessionOf(session)
+      if (existing !== undefined) return existing
+    }
+    const selection = this.lastVirtualSelectionOf(session)
+    if (selection === undefined) {
+      throw new RuntimeError('INVALID_INPUT', `session "${sessionId}" has no virtual model selection`, {
+        details: { sessionId },
+      })
+    }
+    const route = this.routes.find((candidate) => candidate.providerId === selection.provider)
+    if (route === undefined) {
+      throw new RuntimeError('NOT_FOUND', `unknown virtual provider "${selection.provider}"`, {
+        details: { sessionId },
+      })
+    }
+    if (this.ctx.agents.turnBoundaryOf(session).lastTurn !== 0) {
+      throw new RuntimeError(
+        'INVALID_STATE',
+        `session "${sessionId}" is not blank; promotion only applies before the first turn`,
+        {
+          details: { sessionId },
+        },
+      )
+    }
+    this.promoting.add(id)
+    try {
+      const live = await this.promote(
+        session,
+        selection,
+        route,
+        this.previousSelectionOf(session),
+        this.captureDefault(),
+      )
+      return live
+    } finally {
+      this.promoting.delete(id)
+    }
+  }
+
+  private async promote(
+    session: Session,
+    selection: ModelSelection,
+    route: VirtualModelRoute,
+    previousSelection: ModelSelection | undefined,
+    previousDefault: ModelSelection | undefined,
+  ): Promise<string> {
+    const cwd = session.header.cwd
+    try {
+      if (cwd === undefined || cwd === '') {
+        throw new RuntimeError(
+          'INVALID_INPUT',
+          'cannot promote to an external session: the native session has no working directory',
+          { details: { sessionId: String(session.id) } },
+        )
+      }
+      const live = await this.ctx.externalAgentDsh.createSession({
+        agentId: brandId<AgentDefinitionId>(route.providerId),
+        cwd,
+        modelSelection: selection,
+      })
+      this.promoted.add(String(session.id))
+      const marked = markPromotedSession(session, {
+        sessionId: String(live.session.id),
+        agentDefinitionId: route.providerId,
+        model: selection.model,
+      })
+      if (!marked) {
+        // The marker is the browser's navigation signal; a failure leaves the
+        // external session usable but the client may not switch to it.
+        this.ctx.logger.warn(
+          `native session "${String(session.id)}": promotion marker append failed; ` +
+            `external session "${String(live.session.id)}" was created but the client may not navigate`,
+        )
+      }
+      this.revertSelection(session, previousSelection, undefined, previousDefault)
+      this.restoreDefault(previousDefault)
+      return String(live.session.id)
+    } catch (error: unknown) {
+      this.ctx.logger.warn(
+        `native session "${String(session.id)}": promotion to external runtime ` +
+          `"${route.providerId}" failed; the virtual selection was reverted: ${String(error)}`,
+      )
+      this.revertSelection(session, previousSelection, 'promotion failed', previousDefault)
+      throw error
+    }
+  }
+
+  /** Put a native Session's durable model selection back to a real provider route. */
+  private revertSelection(
+    session: Session,
+    previous: ModelSelection | undefined,
+    reason: string | undefined,
+    previousDefault: ModelSelection | undefined,
+  ): void {
+    const fallback = previous ?? previousDefault
+    if (fallback !== undefined) {
+      try {
+        session.append([['model/selection', fallback]])
+      } catch (error: unknown) {
+        this.ctx.logger.warn(
+          `native session "${String(session.id)}": reverting the virtual model selection failed: ${String(error)}`,
+        )
+      }
+    }
+    if (reason !== undefined) {
+      this.ctx.logger.warn(
+        `native session "${String(session.id)}": ${reason} is not supported; the model selection was reverted`,
+      )
+    }
+    this.restoreDefault(previousDefault)
+  }
+
+  /**
+   * The controller saves the picked model as the deployment default right
+   * after `agent.model.select` returns; restore the previous default once
+   * that background write settles. Multiple delayed attempts cover the
+   * write-chain ordering without reading private state.
+   */
+  private restoreDefault(previousDefault: ModelSelection | undefined): void {
+    if (previousDefault === undefined) return
+    if (this.isVirtualSelection(previousDefault)) return
+    for (const delay of DEFAULT_RESTORE_DELAYS_MS) {
+      const timer = setTimeout(() => {
+        this.restoreTimers.delete(timer)
+        if (!this.started) return
+        const current = this.defaults().currentSelection()
+        if (selectionEquals(current, previousDefault)) {
+          this.lastGoodDefault = previousDefault
+          return
+        }
+        void this.defaults()
+          .saveSelection(previousDefault)
+          .catch((error: unknown) => {
+            this.ctx.logger.warn(`native model default restore failed: ${String(error)}`)
+          })
+      }, delay)
+      this.restoreTimers.add(timer)
+    }
+  }
+
+  /** Whether one selection points at a currently routable virtual provider. */
+  private isVirtualSelection(selection: ModelSelection): boolean {
+    return this.routes.some((route) => route.providerId === selection.provider)
+  }
+
+  /**
+   * The deployment default to restore after a virtual selection: the current
+   * default when it is a real provider route, else the last real default this
+   * service observed. Never returns a virtual selection.
+   */
+  private captureDefault(): ModelSelection | undefined {
+    const current = this.defaults().currentSelection()
+    if (!this.isVirtualSelection(current)) this.lastGoodDefault = current
+    return this.lastGoodDefault
+  }
+
+  /** Whether a promotion marker already exists in this session's durable log. */
+  private wasPromoted(session: Session): boolean {
+    return this.promotionRecordOf(session) !== undefined
+  }
+
+  /** The promotion record carried by one session log, if any. */
+  private promotionRecordOf(session: Session): { readonly sessionId?: unknown } | undefined {
+    try {
+      for (const event of session.ownEvents()) {
+        const record = pluginRecordOf(event)
+        if (record?.type === 'plugin:dsh-ear/promotion') {
+          return (record.data ?? {}) as { readonly sessionId?: unknown }
+        }
+      }
+    } catch {
+      // A session whose log cannot be read has nothing to protect against.
+    }
+    return undefined
+  }
+
+  /** The host's default-model service; the inject list guarantees its presence. */
+  private defaults(): AgentDefaultModelFace {
+    const face = this.ctx.get('agentDefaultModel') as AgentDefaultModelFace | undefined
+    if (face === undefined) {
+      throw new Error('the agentDefaultModel service is not mounted on this host')
+    }
+    return face
+  }
+
+  /** The external session id recorded by an existing promotion marker. */
+  private promotedSessionOf(session: Session): string | undefined {
+    const data = this.promotionRecordOf(session)
+    return typeof data?.sessionId === 'string' && data.sessionId !== '' ? data.sessionId : undefined
+  }
+
+  /** The last `model/selection` whose provider is a current virtual route. */
+  private lastVirtualSelectionOf(session: Session): ModelSelection | undefined {
+    try {
+      let found: ModelSelection | undefined
+      for (const event of session.ownEvents()) {
+        if (event.type !== 'model/selection') continue
+        const selection = event.data as ModelSelection
+        if (this.routes.some((route) => route.providerId === selection.provider)) found = selection
+      }
+      return found
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * The last REAL model selection recorded on the session before the virtual
+   * one, if any. Virtual selections are skipped: when the deployment default
+   * was briefly virtual, the native prompt itself recorded that label and it
+   * must never be used as the revert target.
+   */
+  private previousSelectionOf(session: Session): ModelSelection | undefined {
+    try {
+      let found: ModelSelection | undefined
+      for (const event of session.ownEvents()) {
+        if (event.type !== 'model/selection') continue
+        const selection = event.data as ModelSelection
+        if (!this.isVirtualSelection(selection)) found = selection
+      }
+      return found
+    } catch {
+      return undefined
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Validation helpers
+  // ------------------------------------------------------------------
+
+  private async definitionFor(id: string): Promise<AgentDefinition> {
+    const configured = this.config.configured.find((entry) => String(entry.definition.id) === id)
+    if (configured !== undefined) return configured.definition
+    const entry = await this.config.store.get(id)
+    if (entry === undefined) {
+      throw new RuntimeError('NOT_FOUND', `no runtime "${id}"`, { details: { runtimeId: id } })
+    }
+    return definitionOf(entry)
+  }
+
+  private assertNotConfigured(id: string): void {
+    if (this.config.configured.some((entry) => String(entry.definition.id) === id)) {
+      throw new RuntimeError(
+        'CONFLICT',
+        `runtime "${id}" is declared in the cordis config and is read-only`,
+        {
+          details: { runtimeId: id },
+        },
+      )
+    }
+  }
+
+  private assertRegistryEditable(id: string): void {
+    this.assertNotConfigured(id)
+  }
+
+  private async assertProviderAvailable(id: string): Promise<void> {
+    if (this.routes.some((route) => route.providerId === id)) return
+    const collides = this.ctx.llm.listProviders().some((provider) => provider.id === id)
+    if (collides) {
+      throw new RuntimeError(
+        'CONFLICT',
+        `provider id "${id}" is already registered by another LLM adapter; choose a different runtime id`,
+        { details: { runtimeId: id } },
+      )
+    }
+  }
+
+  private async assertNoActiveBindings(id: string): Promise<void> {
+    const bindings = await this.ctx.externalAgentDsh.listBindings()
+    const active = bindings.filter(
+      (binding) => binding.status === 'active' && String(binding.agentDefinitionId) === id,
+    )
+    if (active.length > 0) {
+      throw new RuntimeError(
+        'CONFLICT',
+        `runtime "${id}" is used by ${active.length} active external session(s); disable it instead of deleting it`,
+        { details: { runtimeId: id, sessions: active.length } },
+      )
+    }
+  }
+
+  /** Fail closed once the owning fiber is disposed. */
+  private assertStarted(): void {
+    if (!this.started) throw new Error('externalAgentNative integration is not started')
+  }
+}
+
+function selectionEquals(left: ModelSelection | undefined, right: ModelSelection | undefined): boolean {
+  return (
+    left?.provider === right?.provider &&
+    left?.model === right?.model &&
+    left?.reasoningEffort === right?.reasoningEffort
+  )
+}
+
+function viewOfDefinition(entry: ConfiguredRuntime): RuntimeConfigView {
+  return {
+    id: String(entry.definition.id),
+    displayName: entry.definition.displayName,
+    command: entry.definition.launch.command,
+    args: [...entry.definition.launch.args],
+    envKeys: Object.keys(entry.definition.launch.env ?? {}),
+    envPolicy: entry.definition.launch.envPolicy ?? 'minimal',
+    passEnv: [...(entry.definition.launch.passEnv ?? [])],
+    ...(entry.definition.flavor === undefined ? {} : { flavor: entry.definition.flavor }),
+    enabled: entry.enabled,
+    models: [...entry.models],
+    source: 'config',
+    editable: false,
+  }
+}
+
+function viewOfEntry(entry: RuntimeConfigEntry): RuntimeConfigView {
+  return {
+    id: entry.id,
+    displayName: entry.displayName,
+    command: entry.command,
+    args: [...entry.args],
+    envKeys: Object.keys(entry.env),
+    envPolicy: entry.envPolicy,
+    passEnv: [...entry.passEnv],
+    ...(entry.flavor === undefined ? {} : { flavor: entry.flavor }),
+    enabled: entry.enabled,
+    models: [...entry.models],
+    source: 'registry',
+    editable: true,
+    revision: entry.revision,
+  }
+}

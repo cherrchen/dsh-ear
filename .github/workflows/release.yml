@@ -4,15 +4,22 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to recover (e.g. v0.0.1)'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 env:
-  RELEASE_TAG: ${{ github.ref_name }}
+  # Tag pushes release github.ref_name; a recovery dispatch names its tag.
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -24,20 +31,58 @@ jobs:
       actions: read
     outputs:
       sha: ${{ steps.check.outputs.sha }}
+      mode: ${{ steps.check.outputs.mode }}
     steps:
-      - name: Validate release ref
+      - name: Resolve the release mode and tag commit
+        id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-      - name: Require successful main CI for the tagged commit
+          # commits/<tag> peels annotated tags to the tagged commit.
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            mode=recovery
+          else
+            mode=push
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+      - name: Require a releasable tag and green main CI
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          MODE: ${{ steps.ref.outputs.mode }}
+          TAG_SHA: ${{ steps.ref.outputs.sha }}
         run: |
-          sha="$GITHUB_SHA"
-          test "$GITHUB_WORKFLOW_SHA" = "$sha"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$sha"
+          sha="$TAG_SHA"
+          if [ "$MODE" = "push" ]; then
+            # Tag push: the tag must sit on the current main tip and on this
+            # workflow run's commit.
+            test "$GITHUB_WORKFLOW_SHA" = "$sha"
+            test "$GITHUB_SHA" = "$sha"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$sha"
+          else
+            # Recovery dispatch: the tag must point into main's history — an
+            # ancestor of (or the same commit as) the current main tip.
+            status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" --jq .status)"
+            case "$status" in
+              ahead|identical) ;;
+              *)
+                echo "::error::tag commit $sha is '$status' relative to main; recovery requires an ancestor of main"
+                exit 1
+                ;;
+            esac
+          fi
+          # Both modes require a completed successful ci.yml push run on main
+          # for the exact tagged commit. A push can arrive before CI finishes,
+          # so it waits; a recovery target is usually already green.
+          limit=90
+          if [ "$MODE" = "push" ]; then limit=350; fi
           endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha&per_page=1"
-          for attempt in {1..350}; do
+          for attempt in $(seq 1 "$limit"); do
             run=$(gh api "$endpoint" --jq '.workflow_runs[0]')
             if [[ -z "$run" || "$run" == null ]]; then
               if (( attempt >= 10 )); then
@@ -50,8 +95,12 @@ jobs:
               jq -r '[.html_url, .status, .conclusion] | @tsv' <<< "$run"
               if [[ $(jq -r .status <<< "$run") == completed ]]; then
                 test "$(jq -r .conclusion <<< "$run")" = success
-                test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$sha"
+                if [ "$MODE" = "push" ]; then
+                  # main must not have moved while CI ran.
+                  test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$sha"
+                fi
                 echo "sha=$sha" >> "$GITHUB_OUTPUT"
+                echo "mode=$MODE" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
             fi
@@ -67,7 +116,9 @@ jobs:
       contents: write
       id-token: write
     steps:
-      # Full history so release-notes.mjs can find the previous tag.
+      # Full history so release-notes.mjs can find the previous tag. The ref
+      # is the TAG's commit in both modes — a recovery dispatch checks out the
+      # tag, never the dispatch ref.
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.sha }}
@@ -91,35 +142,69 @@ jobs:
             exit 1
           fi
 
+      # release-plan.mjs is dependency-free: it runs before install so a
+      # doomed recovery (e.g. npm lacks the version) fails fast.
+      - name: Plan the release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MODE: ${{ needs.verify.outputs.mode }}
+        run: |
+          node scripts/release-plan.mjs --mode "$RELEASE_MODE" --tag "$RELEASE_TAG" > release-plan.json
+          {
+            echo "npm=$(jq -r '.npm' release-plan.json)"
+            echo "release=$(jq -r '.release' release-plan.json)"
+            echo "tarball=$(jq -r '.tarball' release-plan.json)"
+            echo "integrity=$(jq -r '.integrity // ""' release-plan.json)"
+          } >> "$GITHUB_OUTPUT"
+          cat release-plan.json
+
       - name: Install
         run: pnpm install --frozen-lockfile
       - name: Build the package
+        if: steps.plan.outputs.tarball == 'pack'
         run: pnpm build
 
       - name: Pack and verify the tarball contents
+        if: steps.plan.outputs.tarball == 'pack'
         run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
           pnpm --filter dsh-ear pack --pack-destination "$GITHUB_WORKSPACE/dist"
           tarball="$GITHUB_WORKSPACE/dist/dsh-ear-${RELEASE_TAG#v}.tgz"
           node packages/plugin/scripts/check-pack.mjs "$tarball"
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
 
-      # npm accepted the first release before the original runner was cancelled.
-      # Recover the immutable registry artifact, never publish this version twice.
-      - name: Recover published v0.0.1 archive
-        if: env.RELEASE_TAG == 'v0.0.1'
+      # The version is already on npm: ship the immutable registry artifact,
+      # verified against the registry's own dist.integrity — never republish.
+      - name: Reuse the published registry tarball
+        if: steps.plan.outputs.tarball == 'registry'
+        env:
+          INTEGRITY: ${{ steps.plan.outputs.integrity }}
         run: |
-          curl --fail --silent --show-error --retry 3 https://registry.npmjs.org/dsh-ear/-/dsh-ear-0.0.1.tgz -o "$TARBALL"
-          echo "c6cd3b0e60d775aa4dd4f8061e657700923fc5d975bbc2205a9768c9edb99babca30a104837ebcb61804d29afbd8303491113046bb6329464b1f604cbb41c1e6  $TARBALL" | sha512sum --check
-          node packages/plugin/scripts/check-pack.mjs "$TARBALL"
+          version="${RELEASE_TAG#v}"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          tarball="$GITHUB_WORKSPACE/dist/dsh-ear-${version}.tgz"
+          curl --fail --silent --show-error --retry 3 "https://registry.npmjs.org/dsh-ear/-/dsh-ear-${version}.tgz" -o "$tarball"
+          node scripts/release-plan.mjs verify-tarball "$tarball" "$INTEGRITY"
+          node packages/plugin/scripts/check-pack.mjs "$tarball"
+          echo "TARBALL=$tarball" >> "$GITHUB_ENV"
 
       - name: Publish to npm via OIDC
-        if: env.RELEASE_TAG != 'v0.0.1'
+        if: steps.plan.outputs.npm == 'publish'
         run: npm publish "$TARBALL" --access public --provenance
 
       - name: Generate the release notes
+        if: steps.plan.outputs.release != 'none'
         run: node scripts/release-notes.mjs "$RELEASE_TAG" > release-notes.md
 
       - name: Create the GitHub release
+        if: steps.plan.outputs.release == 'create'
         run: gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file release-notes.md "$TARBALL"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload the missing release asset
+        if: steps.plan.outputs.release == 'upload-asset'
+        run: gh release upload "$RELEASE_TAG" "$TARBALL"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

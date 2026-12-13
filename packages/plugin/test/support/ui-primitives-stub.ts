@@ -94,6 +94,121 @@ export function DiffBlock(props: StubProps) {
   )
 }
 
+/** SettingsValueField → labelled input forwarding value/placeholder/onChange. */
+export function SettingsValueField(props: StubProps) {
+  const { id, label, text, placeholder, disabled, invalid, hint, invalidLabel, onEdit } = props
+  const message = invalid === true ? invalidLabel : hint
+  return createElement(
+    'div',
+    { 'data-stub': 'SettingsValueField' },
+    createElement('label', { htmlFor: id as string }, label as ReactNode),
+    createElement('input', {
+      id: id as string,
+      value: typeof text === 'string' ? text : '',
+      placeholder: typeof placeholder === 'string' ? placeholder : undefined,
+      disabled: disabled === true,
+      'aria-invalid': invalid === true ? true : undefined,
+      onChange: (event: { target: { value: string } }) => {
+        ;(onEdit as (value: string) => void)(event.target.value)
+      },
+    }),
+    typeof message === 'string' && message.length > 0 ? createElement('p', null, message) : null,
+  )
+}
+
+/** SettingsSecretField → password input forwarding text/onChange. */
+export function SettingsSecretField(props: StubProps) {
+  const { id, label, text, disabled, hint, onEdit } = props
+  return createElement(
+    'div',
+    { 'data-stub': 'SettingsSecretField' },
+    createElement('label', { htmlFor: id as string }, label as ReactNode),
+    createElement('input', {
+      id: id as string,
+      type: 'password',
+      value: typeof text === 'string' ? text : '',
+      disabled: disabled === true,
+      onChange: (event: { target: { value: string } }) => {
+        ;(onEdit as (value: string) => void)(event.target.value)
+      },
+    }),
+    typeof hint === 'string' ? createElement('p', null, hint) : null,
+  )
+}
+
+/** SegmentedControl → tablist of buttons forwarding onChange. */
+export function SegmentedControl(props: StubProps) {
+  const { id, value, options, onChange, label, disabled } = props
+  const list = Array.isArray(options) ? options : []
+  return createElement(
+    'div',
+    { role: 'tablist', 'aria-label': label as string, 'data-stub': 'SegmentedControl' },
+    list.map((option: { value: string; label: string }) =>
+      createElement(
+        'button',
+        {
+          key: option.value,
+          id: `${String(id)}-${option.value}`,
+          type: 'button',
+          role: 'tab',
+          'aria-selected': option.value === value,
+          disabled: disabled === true,
+          onClick: () => {
+            ;(onChange as (next: string) => void)(option.value)
+          },
+        },
+        option.label,
+      ),
+    ),
+  )
+}
+
+/** Switch → role=switch button forwarding the toggled state. */
+export function Switch(props: StubProps) {
+  const { checked, onChange, label, disabled } = props
+  return createElement('button', {
+    type: 'button',
+    role: 'switch',
+    'aria-checked': checked === true,
+    'aria-label': label as string,
+    disabled: disabled === true,
+    onClick: () => {
+      ;(onChange as (next: boolean) => void)(checked !== true)
+    },
+  })
+}
+
+/** SettingsForm → the native frame's save control and status lines. */
+export function SettingsForm(props: StubProps) {
+  const { labels, state, onSave, children } = props
+  const copy = labels as { save: string; saving: string; unavailable: string; saveFailed: string }
+  const shell = state as {
+    available: boolean
+    dirty: boolean
+    invalid: boolean
+    saving: boolean
+    failed: boolean
+  }
+  if (!shell.available) return createElement('p', { role: 'status' }, copy.unavailable)
+  return createElement(
+    'div',
+    { 'data-stub': 'SettingsForm' },
+    children as ReactNode,
+    shell.failed ? createElement('p', { role: 'status' }, copy.saveFailed) : null,
+    createElement(
+      'button',
+      {
+        type: 'button',
+        disabled: !shell.dirty || shell.invalid || shell.saving,
+        onClick: () => {
+          ;(onSave as () => void)()
+        },
+      },
+      shell.saving ? copy.saving : copy.save,
+    ),
+  )
+}
+
 /** JsonTree → echoes its label and serialized data. */
 export function JsonTree(props: StubProps) {
   return createElement(
@@ -147,6 +262,7 @@ export const IconCodeOutlineRegular = icon('code')
 export const IconEditOutlineRegular = icon('edit')
 export const IconEyeOutlineRegular = icon('eye')
 export const IconFolderOpenOutlineRegular = icon('folder-open')
+export const IconGlobeOutlineMedium = icon('globe-medium')
 export const IconGlobeOutlineRegular = icon('globe')
 export const IconLoadingOutlineRegular = icon('loading')
 export const IconPlanOutlineRegular = icon('plan')

@@ -481,3 +481,202 @@ describe('DshIntegrationService teardown', () => {
     expect(host.listeners.get('agent/created') ?? []).toHaveLength(0)
   })
 })
+
+function deferred<T = void>(): {
+  promise: Promise<T>
+  resolve(value: T | PromiseLike<T>): void
+  reject(error: unknown): void
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+describe('DshIntegrationService concurrency', () => {
+  it('dispose during an in-flight create disposes the agent instead of leaking it', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    const entered = deferred()
+    const gate = deferred()
+    const originalCreate = env.runtime.api.createSession as (request: unknown) => Promise<unknown>
+    env.runtime.api.createSession = async (request: unknown) => {
+      entered.resolve()
+      await gate.promise
+      return originalCreate(request)
+    }
+    const createPromise = service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+      sessionId: SessionId('external-dc'),
+    })
+    await entered.promise
+    const cleanup = host.effects.at(-1)
+    expect(cleanup).toBeDefined()
+    const teardownPromise = Promise.resolve(cleanup?.())
+    gate.resolve()
+    await expect(createPromise).rejects.toThrow(/not started/)
+    await teardownPromise
+    expect(service.liveAgents().size).toBe(0)
+    // The agent was disposed: runtime detached (not closed — the binding
+    // stays active for a later resume), persistence handle released.
+    expect(env.runtimeHandle.detached).toBe(1)
+    expect(env.runtimeHandle.closed).toBe(0)
+    expect(env.persistence.handles.every((handle) => handle.closed >= 1)).toBe(true)
+    expect(env.bindings.records.get('external-dc')?.status).toBe('active')
+  })
+
+  it('dispose during an in-flight resume rejects the call and disposes the agent', async () => {
+    const { env, host, service } = harness({ bindings: [binding('external-dr')] })
+    await flush(8)
+    const entered = deferred()
+    const gate = deferred()
+    const originalResume = env.runtime.api.resumeSession as (
+      id: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    env.runtime.api.resumeSession = async (id: unknown, options: unknown) => {
+      entered.resolve()
+      await gate.promise
+      return originalResume(id, options)
+    }
+    const resumePromise = service.resumeSession(SessionId('external-dr'))
+    await entered.promise
+    const cleanup = host.effects.at(-1)
+    expect(cleanup).toBeDefined()
+    const teardownPromise = Promise.resolve(cleanup?.())
+    gate.resolve()
+    await expect(resumePromise).rejects.toThrow(/not started/)
+    await teardownPromise
+    expect(service.liveAgents().size).toBe(0)
+    const handle = env.runtime.resumedHandles[0]
+    expect(handle?.detached).toBe(1)
+    expect(handle?.closed).toBe(0)
+    expect(env.persistence.handles.every((entry) => entry.closed >= 1)).toBe(true)
+    expect(env.bindings.records.get('external-dr')?.status).toBe('active')
+  })
+
+  it('closeSession waits for an in-flight create, then closes it', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const entered = deferred()
+    const gate = deferred()
+    const originalCreate = env.runtime.api.createSession as (request: unknown) => Promise<unknown>
+    env.runtime.api.createSession = async (request: unknown) => {
+      entered.resolve()
+      await gate.promise
+      return originalCreate(request)
+    }
+    const createPromise = service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+      sessionId: SessionId('external-cc'),
+    })
+    await entered.promise
+    const closePromise = service.closeSession(SessionId('external-cc'))
+    gate.resolve()
+    const live = await createPromise
+    await closePromise
+    expect(service.liveAgents().has(live.session.id)).toBe(false)
+    expect(env.runtimeHandle.closed).toBe(1)
+    expect(env.runtimeHandle.detached).toBe(1)
+    expect(env.bindings.records.get('external-cc')?.status).toBe('closed')
+  })
+
+  it('closeSession during an in-flight resume waits, then closes it', async () => {
+    const { env, service } = harness({ bindings: [binding('external-cr')] })
+    await flush(8)
+    const entered = deferred()
+    const gate = deferred()
+    const originalResume = env.runtime.api.resumeSession as (
+      id: unknown,
+      options: unknown,
+    ) => Promise<unknown>
+    env.runtime.api.resumeSession = async (id: unknown, options: unknown) => {
+      entered.resolve()
+      await gate.promise
+      return originalResume(id, options)
+    }
+    const resumePromise = service.resumeSession(SessionId('external-cr'))
+    await entered.promise
+    const closePromise = service.closeSession(SessionId('external-cr'))
+    gate.resolve()
+    const live = await resumePromise
+    await closePromise
+    expect(service.liveAgents().has(live.session.id)).toBe(false)
+    const handle = env.runtime.resumedHandles[0]
+    expect(handle?.closed).toBe(1)
+    expect(handle?.detached).toBe(1)
+    expect(env.bindings.records.get('external-cr')?.status).toBe('closed')
+  })
+
+  it('concurrent closeSession calls dispose the agent exactly once', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+      sessionId: SessionId('external-cx'),
+    })
+    await Promise.all([service.closeSession(live.session.id), service.closeSession(live.session.id)])
+    expect(service.liveAgents().has(live.session.id)).toBe(false)
+    // The fake counts close() invocations; the real runtime close is
+    // idempotent. Agent dispose is memoized, so detach runs exactly once.
+    expect(env.runtimeHandle.closed).toBeGreaterThanOrEqual(1)
+    expect(env.runtimeHandle.detached).toBe(1)
+    expect(env.bindings.records.get('external-cx')?.status).toBe('closed')
+  })
+
+  it('resumeSession after closeSession fails closed', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+      sessionId: SessionId('external-rcx'),
+    })
+    await service.closeSession(live.session.id)
+    await expect(service.resumeSession(live.session.id)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    })
+    // The fake mirrors core: a closed binding rejects before any handle or
+    // resume call exists.
+    expect(env.runtime.resumed).toHaveLength(0)
+    expect(service.liveAgents().size).toBe(0)
+  })
+
+  it('a failed create rolls back the agent, persistence handle, runtime session and binding', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const originalAnnounce = env.agents.announce
+    env.agents.announce = async () => {
+      throw new Error('announce boom')
+    }
+    await expect(
+      service.createSession({
+        agentId: brandId<AgentDefinitionId>('def-1'),
+        cwd: '/work',
+        sessionId: SessionId('external-rb'),
+      }),
+    ).rejects.toThrow('announce boom')
+    expect(service.liveAgents().size).toBe(0)
+    expect(env.agents.announced).toHaveLength(0)
+    // createExternalSession's catch closes the runtime session; the fake
+    // handle persists the binding closed through onClose like core does.
+    expect(env.runtimeHandle.closed).toBe(1)
+    expect(env.runtimeHandle.detached).toBe(1)
+    expect(env.persistence.handles.every((handle) => handle.closed >= 1)).toBe(true)
+    expect(env.bindings.records.get('external-rb')?.status).toBe('closed')
+    // The service is not wedged: a later create succeeds once announce works.
+    env.agents.announce = originalAnnounce
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+      sessionId: SessionId('external-after'),
+    })
+    expect(service.liveAgents().has(live.session.id)).toBe(true)
+  })
+})

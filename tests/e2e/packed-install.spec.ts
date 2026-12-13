@@ -5,11 +5,12 @@
  * into a scratch `$DSH_HOME`, never from the workspace checkout.
  *
  * What this proves that the host lane cannot: `lib/client.js` INSIDE THE
- * TARBALL is what the web client-module scan picks up — the "New external
- * session" entry, the external node renderers and the runtime dock only
- * exist if the packed client bundle executed in the browser. A rich-turn
- * scenario renders every plugin node kind; a reload proves the packed
- * host's persisted records replay identically.
+ * TARBALL is what the web client-module scan picks up — the harness settings
+ * section, the promotion navigation and the external node renderers only
+ * exist if the packed client bundle executed in the browser. The Phase B
+ * native flow (New session → native model picker → promoted external
+ * session) is the creation proof; a rich-turn scenario renders every plugin
+ * node kind.
  *
  * Lane: `pnpm test:e2e` (opt-in — never part of `pnpm test`).
  */
@@ -52,17 +53,25 @@ interface PackModule {
 // so tsc does not try to resolve the .mjs into the tests program.
 const PACK_URL = new URL('../../packages/plugin/scripts/check-pack.mjs', import.meta.url)
 
-/** Same UI helpers as external-session.spec.ts (kept local to that spec). */
-async function createExternalViaUi(page: Page, agentId: string): Promise<void> {
+/** Same native-flow helper as external-session.spec.ts (kept local). */
+async function createExternalViaNativeUi(page: Page, runtimeId: string, modelId: string): Promise<void> {
   await dismissBlockingDialogs(page, 12)
-  const entry = page.getByRole('button', { name: 'New external session' }).last()
-  await entry.click({ timeout: 15_000 })
-  const dialog = page.getByRole('dialog').last()
-  await dialog.waitFor({ state: 'visible', timeout: 10_000 })
-  await dialog.locator('select').first().selectOption(agentId)
-  await dialog.locator('input[placeholder="/path/to/workspace"]').fill(workdir)
-  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
-  await page.locator('[data-external-runtime-notice]').first().waitFor({ state: 'visible', timeout: 20_000 })
+  await page
+    .getByRole('button', { name: /new session/i })
+    .first()
+    .click({ timeout: 15_000 })
+  await page.waitForTimeout(1_000)
+  const trigger = page.locator('button[aria-label^="Select model"]').first()
+  await trigger.waitFor({ state: 'visible', timeout: 15_000 })
+  await trigger.click()
+  const row = page
+    .locator(
+      `button[role="menuitemradio"]:has([data-provider-id="${runtimeId}"][data-model-id="${modelId}"])`,
+    )
+    .first()
+  await row.waitFor({ state: 'visible', timeout: 15_000 })
+  await row.click()
+  await page.locator('[data-external-runtime-notice]').first().waitFor({ state: 'visible', timeout: 30_000 })
   await page.waitForTimeout(800)
 }
 
@@ -124,7 +133,10 @@ test.beforeAll(async () => {
     home,
     'ear-e2e-packed.overlay.yml',
     buildOverlay([
-      agentYaml(home, fixtureAgent, 'packed-main', 'rich,resume,config-categories,modes', 'packed-main'),
+      agentYaml(home, fixtureAgent, 'packed-main', 'rich,resume,config-categories,modes', 'packed-main', [
+        'fast',
+        'smart',
+      ]),
     ]) + E2E_OVERLAY_TAIL,
   )
   const installCode = await lib.installPluginProfile('web', home, tarball)
@@ -153,9 +165,10 @@ test('packed install: client bundle creates an external session and renders the 
   await dismissFirstRun(page)
   await createWorkspace(page, workdir)
 
-  // The "New external session" entry exists only because the TARBALL's
-  // lib/client.js registered its slots — this is the client-bundle proof.
-  await createExternalViaUi(page, 'packed-main')
+  // The native model picker shows the packed runtime's virtual provider and
+  // the promotion navigation runs only because the TARBALL's lib/client.js
+  // registered its slots — this is the client-bundle proof.
+  await createExternalViaNativeUi(page, 'packed-main', 'fast')
   await shot(page, 'packed-01-created')
 
   await sendPrompt(page, 'run the rich scenario')

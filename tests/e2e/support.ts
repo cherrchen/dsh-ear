@@ -42,10 +42,12 @@ export function agentYaml(
   id: string,
   scenario: string,
   tag: string,
+  models?: readonly string[],
+  displayName?: string,
 ): string {
   return [
     `      - id: ${JSON.stringify(id)}`,
-    `        displayName: ${JSON.stringify(id)}`,
+    `        displayName: ${JSON.stringify(displayName ?? id)}`,
     `        command: ${JSON.stringify(process.execPath)}`,
     `        args:`,
     `          - ${JSON.stringify(fixtureAgent)}`,
@@ -53,6 +55,9 @@ export function agentYaml(
     `          FIXTURE_SCENARIO: ${JSON.stringify(scenario)}`,
     `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, `${tag}.sessions.json`))}`,
     `          FIXTURE_PIDFILE: ${JSON.stringify(join(home, `${tag}.pid`))}`,
+    ...(models === undefined || models.length === 0
+      ? []
+      : ['        models:', ...models.map((model) => `          - ${model}`)]),
   ].join('\n')
 }
 

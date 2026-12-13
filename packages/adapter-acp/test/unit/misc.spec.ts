@@ -163,19 +163,67 @@ describe('config options', () => {
   })
 })
 
+/** Set one process variable for the duration of a test callback. */
+function withEnv(name: string, value: string, run: () => void): void {
+  const before = process.env[name]
+  process.env[name] = value
+  try {
+    run()
+  } finally {
+    if (before === undefined) delete process.env[name]
+    else process.env[name] = before
+  }
+}
+
 describe('launch env and cwd', () => {
-  it('env is process.env plus launch.env only', () => {
-    const before = process.env['EAR_TEST_MARKER']
-    process.env['EAR_TEST_MARKER'] = 'inherited'
-    try {
-      const env = buildLaunchEnv(definition({ launch: { command: 'c', args: [], env: { EXTRA: 'yes' } } }))
-      expect(env['EAR_TEST_MARKER']).toBe('inherited')
-      expect(env['EXTRA']).toBe('yes')
-      expect(env['PATH']).toBe(process.env['PATH'])
-    } finally {
-      if (before === undefined) delete process.env['EAR_TEST_MARKER']
-      else process.env['EAR_TEST_MARKER'] = before
-    }
+  it('defaults to the minimal policy: base variables and launch.env, never Host secrets', () => {
+    withEnv('EAR_HOST_SECRET', 'do-not-pass', () => {
+      withEnv('LC_EAR_TEST', 'locale', () => {
+        const env = buildLaunchEnv(definition({ launch: { command: 'c', args: [], env: { EXTRA: 'yes' } } }))
+        expect(env['EAR_HOST_SECRET']).toBeUndefined()
+        expect(env['EXTRA']).toBe('yes')
+        expect(env['PATH']).toBe(process.env['PATH'])
+        expect(env['LC_EAR_TEST']).toBe('locale')
+      })
+    })
+  })
+
+  it('passes only the named Host variables under the minimal policy', () => {
+    withEnv('EAR_PASSED', 'passed-value', () => {
+      withEnv('EAR_NOT_PASSED', 'hidden', () => {
+        const env = buildLaunchEnv(
+          definition({
+            launch: { command: 'c', args: [], passEnv: ['EAR_PASSED', 'EAR_MISSING'] },
+          }),
+        )
+        expect(env['EAR_PASSED']).toBe('passed-value')
+        expect(env['EAR_NOT_PASSED']).toBeUndefined()
+        expect(env['EAR_MISSING']).toBeUndefined()
+      })
+    })
+  })
+
+  it('inherits the whole Host environment only when explicitly requested', () => {
+    withEnv('EAR_INHERITED', 'inherited', () => {
+      const env = buildLaunchEnv(definition({ launch: { command: 'c', args: [], envPolicy: 'inherit' } }))
+      expect(env['EAR_INHERITED']).toBe('inherited')
+    })
+  })
+
+  it('lets launch.env override policy-provided values last', () => {
+    withEnv('EAR_OVERRIDDEN', 'host', () => {
+      const env = buildLaunchEnv(
+        definition({
+          launch: {
+            command: 'c',
+            args: [],
+            passEnv: ['EAR_OVERRIDDEN'],
+            env: { EAR_OVERRIDDEN: 'configured' },
+          },
+        }),
+      )
+      expect(env['EAR_OVERRIDDEN']).toBe('configured')
+    })
   })
 
   it('process cwd defaults to homedir; runtimeOptions.processCwd overrides', () => {
