@@ -62,6 +62,8 @@ export const externalAgentRuntimeProjectionSchema = z.object({
   title: z.string().optional(),
   usage: z.custom<ReportedUsage>().optional(),
   promotedSessionId: z.string().optional(),
+  handoffSessionId: z.string().optional(),
+  handoffError: z.string().optional(),
 }) as unknown as z.ZodType<ExternalAgentRuntimeProjection>
 
 const EMPTY: ExternalAgentRuntimeProjection = Object.freeze({
@@ -74,7 +76,15 @@ const EMPTY: ExternalAgentRuntimeProjection = Object.freeze({
 
 /** Record suffixes this unit consumes; `output` and unknown kinds fold to nothing. */
 type RecordKind =
-  'binding' | 'capabilities' | 'status' | 'session' | 'turn' | 'permission' | 'output' | 'promotion'
+  | 'binding'
+  | 'capabilities'
+  | 'status'
+  | 'session'
+  | 'turn'
+  | 'permission'
+  | 'output'
+  | 'promotion'
+  | 'handoff'
 
 function recordKindOf(event: SessionEvent): RecordKind | undefined {
   if (event.ignorable !== true) return undefined
@@ -90,6 +100,7 @@ function recordKindOf(event: SessionEvent): RecordKind | undefined {
     case 'permission':
     case 'output':
     case 'promotion':
+    case 'handoff':
       return kind
     default:
       return undefined
@@ -103,8 +114,10 @@ interface EventRecord {
     readonly status?: string
   }
   readonly capabilities?: AgentCapabilities
-  /** Promotion marker written on the promoted NATIVE session. */
+  /** Promotion/handoff marker: the session the client navigates to. */
   readonly sessionId?: string
+  /** Handoff failure text, when the target session could not be created. */
+  readonly error?: string
 }
 
 function pendingOf(request: PermissionRequest): ExternalPendingPermission {
@@ -189,6 +202,14 @@ function foldRecord(
       const promoted = record.sessionId
       if (promoted === undefined || promoted === '' || state.promotedSessionId === promoted) return state
       return { ...state, promotedSessionId: promoted }
+    }
+    case 'handoff': {
+      if (record.error !== undefined && record.error !== '') {
+        return state.handoffError === record.error ? state : { ...state, handoffError: record.error }
+      }
+      const target = record.sessionId
+      if (target === undefined || target === '' || state.handoffSessionId === target) return state
+      return { ...state, handoffSessionId: target }
     }
     case 'turn': {
       const event = record.event

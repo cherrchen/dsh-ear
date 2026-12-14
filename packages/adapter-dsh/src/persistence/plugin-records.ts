@@ -57,6 +57,13 @@ declare module '@deepseek-ai/dsh-session' {
      * navigate and a repeated selection stays idempotent.
      */
     'plugin:dsh-ear/promotion': ExternalPromotionRecord
+    /**
+     * Handoff marker: an EXTERNAL session's native-picker selection asked for
+     * a model outside its harness, so the plugin opened another Session for
+     * it. Written to the external session log so the client can navigate; the
+     * external session itself stays in history.
+     */
+    'plugin:dsh-ear/handoff': ExternalHandoffRecord
   }
 }
 
@@ -83,6 +90,18 @@ export interface ExternalPromotionRecord {
   /** Runtime/definition that was selected. */
   readonly agentDefinitionId: string
   /** Virtual model id that triggered the promotion. */
+  readonly model: string
+}
+
+/** The handoff marker carried by the handoff record. */
+export interface ExternalHandoffRecord {
+  /** Session opened for the selected model, when the handoff succeeded. */
+  readonly sessionId?: string
+  /** Failure text when the target session could not be created. */
+  readonly error?: string
+  /** Provider the user selected outside this harness. */
+  readonly provider: string
+  /** Model the user selected outside this harness. */
   readonly model: string
 }
 
@@ -118,6 +137,7 @@ const RECORD_TYPE = {
   capabilities: 'plugin:dsh-ear/capabilities',
   binding: 'plugin:dsh-ear/binding',
   promotion: 'plugin:dsh-ear/promotion',
+  handoff: 'plugin:dsh-ear/handoff',
 } as const
 
 type RecordType = (typeof RECORD_TYPE)[keyof typeof RECORD_TYPE]
@@ -284,6 +304,21 @@ export class SessionRecordWriter {
       })
     } catch {
       // Contained: the marker is a durable hint, never a gate.
+    }
+  }
+
+  /**
+   * Record the handoff marker on the EXTERNAL session: the native picker
+   * selected a model outside this harness and a target Session was opened (or
+   * failed to open). The browser navigates to it; the external session stays
+   * in history.
+   */
+  writeHandoff(record: ExternalHandoffRecord): void {
+    if (this.closed) return
+    try {
+      appendPluginRecord(this.session, RECORD_TYPE.handoff, record)
+    } catch {
+      // Contained: the marker is a navigation hint, never a gate.
     }
   }
 

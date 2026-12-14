@@ -82,6 +82,9 @@ function sig(): AbortSignal {
 function sessionController(ctx: unknown): any {
   return service(ctx, 'sessionController')
 }
+function nativeService(ctx: unknown): any {
+  return service(ctx, 'externalAgentNative')
+}
 
 function externalRemote(ctx: unknown): any {
   return service(ctx, 'externalAgentRuntimeRemote')
@@ -369,25 +372,72 @@ describe('real DSH host integration', () => {
     expect(Object.keys(store.sessions)).toContain(mainExternalSessionId)
   })
 
-  it('model selection is refused on external sessions', async () => {
+  it('selecting another harness model on an external session opens a new session', async () => {
     const ctx = hosts[0]!.ctx
+    const sc = sessionController(ctx)
+    const remote = externalRemote(ctx)
+    const native = nativeService(ctx)
     const agent = agents(ctx).get(ids.main)
     expect(agent).toBeDefined()
     expect(agent.model.current()).toBeUndefined()
-    expect(() => agent.model.select({ provider: 'x', model: 'y' })).toThrow(
-      /cross-runtime model switching is not supported/,
-    )
 
-    const sc = sessionController(ctx)
+    // A second runtime makes the cross-harness branch reachable without any
+    // model-provider credentials: the registry entry itself becomes a virtual
+    // provider group in the native catalog.
+    await native.createRuntime({
+      id: 'fixture-handoff',
+      displayName: 'Fixture handoff',
+      command: process.execPath,
+      args: [fixtureAgent],
+      env: {
+        FIXTURE_SCENARIO: 'resume',
+        FIXTURE_SESSION_STORE: join(home, 'handoff.sessions.json'),
+        FIXTURE_PIDFILE: join(home, 'handoff.pid'),
+      },
+      models: ['fast'],
+    })
     const catalog = (await sc.modelCatalog()) as {
       groups: { id: string; models: { id: string }[] }[]
     }
-    const group = catalog.groups.find((entry) => entry.models.length > 0)
-    if (group !== undefined) {
-      await expect(
-        sc.selectModel({ sessionId: ids.main, provider: group.id, model: group.models[0]!.id }),
-      ).rejects.toThrowError()
-    }
+    expect(
+      catalog.groups.find((entry) => entry.id === 'fixture-handoff'),
+      'the registered runtime appears in the native catalog',
+    ).toBeDefined()
+    const before = ((await remote.listBindings({}, sig())) as unknown[]).length
+
+    const picked = (await sc.selectModel({
+      sessionId: ids.main,
+      provider: 'fixture-handoff',
+      model: 'fast',
+    })) as { selected: { provider: string } }
+    expect(picked.selected.provider).toBe('fixture-handoff')
+
+    // The handoff opens the other harness's session and records the marker
+    // the browser navigates on; the current session keeps its own harness.
+    await waitFor(async () => {
+      const events = await readAllEvents(ctx, sc, ids.main)
+      return pluginRecords(events as never, 'handoff').some((record) => {
+        const data = record.data as { sessionId?: string }
+        return typeof data.sessionId === 'string' && data.sessionId.length > 0
+      })
+    }, 60_000)
+    expect(agent.model.current()).toBeUndefined()
+
+    let handoffSessionId = ''
+    await waitFor(async () => {
+      const bindings = (await remote.listBindings({}, sig())) as {
+        sessionId: string
+        agentDefinitionId: string
+      }[]
+      handoffSessionId =
+        bindings.find((binding) => binding.agentDefinitionId === 'fixture-handoff')?.sessionId ?? ''
+      return handoffSessionId !== '' && bindings.length === before + 1
+    }, 60_000)
+
+    // Leave the host as the later tests expect it: close the created session
+    // and drop the temporary runtime.
+    await remote.closeSession({ sessionId: handoffSessionId }, sig())
+    await native.deleteRuntime('fixture-handoff')
   })
 
   it('the native cancel path stops an external turn', async () => {

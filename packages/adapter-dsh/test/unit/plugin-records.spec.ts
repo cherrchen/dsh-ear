@@ -356,6 +356,39 @@ describe('SessionRecordWriter.markBound', () => {
   })
 })
 
+describe('SessionRecordWriter.writeHandoff', () => {
+  it('writes the handoff target and failure markers under their record type', () => {
+    const writer = new SessionRecordWriter(session)
+    writer.writeHandoff({ sessionId: 'session-2', provider: 'deepseek-official', model: 'deepseek-flash' })
+    expect(appendMock).toHaveBeenCalledWith(session, 'plugin:dsh-ear/handoff', {
+      sessionId: 'session-2',
+      provider: 'deepseek-official',
+      model: 'deepseek-flash',
+    })
+    writer.writeHandoff({ error: 'spawn failed', provider: 'deepseek-official', model: 'deepseek-flash' })
+    expect(appendMock).toHaveBeenLastCalledWith(session, 'plugin:dsh-ear/handoff', {
+      error: 'spawn failed',
+      provider: 'deepseek-official',
+      model: 'deepseek-flash',
+    })
+  })
+
+  it('contains append failures and is a no-op after close()', () => {
+    appendMock.mockImplementation(() => {
+      throw new Error('announcement incomplete')
+    })
+    const writer = new SessionRecordWriter(session)
+    expect(() => writer.writeHandoff({ sessionId: 's', provider: 'p', model: 'm' })).not.toThrow()
+
+    appendMock.mockReset()
+    appendMock.mockImplementation(() => 0 as never)
+    const closed = new SessionRecordWriter(session)
+    closed.close()
+    closed.writeHandoff({ sessionId: 's', provider: 'p', model: 'm' })
+    expect(appendMock).not.toHaveBeenCalled()
+  })
+})
+
 describe('SessionRecordWriter.writeConfigOptions', () => {
   const options = [
     {

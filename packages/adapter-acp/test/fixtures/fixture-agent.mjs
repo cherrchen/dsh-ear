@@ -29,6 +29,9 @@
  *                    reference + text output, then streamed reply text
  *   config-categories – sessionConfig gains category-tagged options
  *                    (model / thought_level) plus the plain verbose boolean
+ *   config-many    – like config-categories but the model option advertises
+ *                    150 values, covering large real-harness catalogs (Devin
+ *                    reports 185) through discovery and save validation
  *   permission-full – like `permission` but offers allow_always /
  *                    reject_always too, and echoes the selected optionId
  *   mcp            – act as an MCP client for the session's mcpServers: a
@@ -143,6 +146,34 @@ function sessionConfig() {
           { value: 'fast', name: 'Fast' },
           { value: 'smart', name: 'Smart' },
         ],
+      },
+      {
+        id: 'effort',
+        name: 'Reasoning effort',
+        type: 'select',
+        category: 'thought_level',
+        currentValue: 'medium',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      { id: 'verbose', name: 'Verbose', type: 'boolean', currentValue: false },
+    ]
+  }
+  if (has('config-many')) {
+    out.configOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        type: 'select',
+        category: 'model',
+        currentValue: 'swe-0',
+        options: Array.from({ length: 150 }, (_, index) => ({
+          value: `swe-${index}`,
+          name: `SWE ${index}`,
+        })),
       },
       {
         id: 'effort',

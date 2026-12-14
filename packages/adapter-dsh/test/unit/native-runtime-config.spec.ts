@@ -54,6 +54,71 @@ describe('normalizeRuntimeInput', () => {
     expect(normalized.flavor).toBeUndefined()
   })
 
+  it('accepts a large discovered catalog and rejects only oversized ones', () => {
+    const catalog = Array.from({ length: 185 }, (_, index) => `swe-${index}`)
+    expect(normalizeRuntimeInput(validInput({ models: catalog }) as never).models).toHaveLength(185)
+    const oversized = Array.from({ length: 1_001 }, (_, index) => `m${index}`)
+    expect(() => normalizeRuntimeInput(validInput({ models: oversized }) as never)).toThrow(
+      /exceeds 1000 ids/,
+    )
+  })
+
+  it('normalizes discovered reasoning levels and their default', () => {
+    const normalized = normalizeRuntimeInput(
+      validInput({
+        reasoning: {
+          efforts: [
+            { id: 'low', name: 'Low' },
+            { id: 'high', name: 'High', description: 'More thinking' },
+          ],
+          defaultEffort: 'high',
+        },
+      }) as never,
+    )
+    expect(normalized.reasoning).toEqual({
+      efforts: [
+        { id: 'low', name: 'Low' },
+        { id: 'high', name: 'High', description: 'More thinking' },
+      ],
+      defaultEffort: 'high',
+    })
+    expect(normalizeRuntimeInput(validInput()).reasoning).toBeUndefined()
+  })
+
+  it.each([
+    ['empty', { reasoning: { efforts: [] } }, /1-64 efforts/],
+    [
+      'oversized',
+      {
+        reasoning: {
+          efforts: Array.from({ length: 65 }, (_, index) => ({ id: `e${index}`, name: `E${index}` })),
+        },
+      },
+      /1-64 efforts/,
+    ],
+    [
+      'duplicated',
+      {
+        reasoning: {
+          efforts: [
+            { id: 'high', name: 'High' },
+            { id: 'high', name: 'High again' },
+          ],
+        },
+      },
+      /duplicated/,
+    ],
+    ['invalidly named', { reasoning: { efforts: [{ id: 'bad id', name: 'Bad' }] } }, /invalid or duplicated/],
+    ['nameless', { reasoning: { efforts: [{ id: 'high', name: '  ' }] } }, /effort names/],
+    [
+      'unknown-default',
+      { reasoning: { efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'low' } },
+      /not advertised/,
+    ],
+  ])('rejects %s reasoning metadata', (_name, patch, pattern) => {
+    expect(() => normalizeRuntimeInput(validInput(patch) as never)).toThrow(pattern as RegExp)
+  })
+
   it.each([
     ['bad id', { id: 'Bad Id' }, /runtime id/],
     ['empty display name', { displayName: '   ' }, /display name/],
@@ -181,6 +246,16 @@ describe('RuntimeConfigStore', () => {
     await store.delete('devin', 2)
     expect(await store.get('devin')).toBeUndefined()
     expect((await store.list()).map((entry) => entry.id)).toEqual(['agy'])
+  })
+
+  it('persists reasoning metadata and preserves it across enable toggles', async () => {
+    const { domain } = fakeDomain()
+    const store = new RuntimeConfigStore(domain)
+    const reasoning = { efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high' }
+    await store.upsert(validInput({ reasoning }) as never)
+    expect((await store.get('devin'))?.reasoning).toEqual(reasoning)
+    const toggled = await store.setEnabled('devin', false)
+    expect(toggled.reasoning).toEqual(reasoning)
   })
 
   it('rejects duplicate creates and stale updates with CONFLICT', async () => {

@@ -5,7 +5,10 @@
  * isolation, and ordered teardown.
  */
 
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import { brandId, RuntimeError } from '@dsh-ear/contracts'
 import type {
   AgentDefinitionId,
@@ -678,5 +681,227 @@ describe('DshIntegrationService concurrency', () => {
       sessionId: SessionId('external-after'),
     })
     expect(service.liveAgents().has(live.session.id)).toBe(true)
+  })
+})
+describe('DshIntegrationService handoff', () => {
+  function workdir(): string {
+    return mkdtempSync(join(tmpdir(), 'ear-handoff-'))
+  }
+
+  it('hands off through the live external agent after a picker selection', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: workdir(),
+    })
+    live.agent.model.select({ provider: 'deepseek-official', model: 'deepseek-flash' })
+    await flush(8)
+    expect(env.agents.created).toHaveLength(1)
+    expect(env.agents.created[0]).toMatchObject({
+      agentOptions: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    })
+  })
+
+  it('skips the default restore when no default-model service is mounted', async () => {
+    const { host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', {
+      isRoutedProvider: () => true,
+      realDefault: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
+    } as never)
+    await expect(service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())).resolves.toMatch(
+      /^external-/,
+    )
+  })
+
+  it('warns when restoring the deployment default fails', async () => {
+    const { host, service } = harness()
+    await flush(8)
+    host.ctx.provide('agentDefaultModel', {
+      currentSelection: () => ({ provider: 'fixture-native2', model: 'fast' }),
+      async saveSelection() {
+        throw new Error('write locked')
+      },
+    })
+    host.ctx.provide('externalAgentNative', {
+      isRoutedProvider: () => true,
+      realDefault: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
+    } as never)
+    vi.useFakeTimers()
+    try {
+      await service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(
+        host.logger.calls.some(
+          (call) => call.level === 'warn' && call.message.includes('restoring the deployment default'),
+        ),
+      ).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('opens a native session for a provider the runtime does not route', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    const cwd = workdir()
+    const target = await service.handoff({ provider: 'deepseek-official', model: 'deepseek-flash' }, cwd)
+    expect(target).toBe('session-handoff')
+    expect(env.agents.created).toHaveLength(1)
+    expect(env.agents.created[0]).toMatchObject({
+      agentOptions: { provider: 'deepseek-official', model: 'deepseek-flash' },
+      meta: { cwd },
+    })
+    expect(env.agents.appended.at(-1)?.[0]).toEqual([
+      'model/selection',
+      { provider: 'deepseek-official', model: 'deepseek-flash' },
+    ])
+    expect(host.logger.calls.filter((call) => call.level === 'warn')).toHaveLength(0)
+  })
+
+  it('carries the reasoning effort into the opened native session', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    await service.handoff(
+      { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' as never },
+      workdir(),
+    )
+    expect(env.agents.created[0]).toMatchObject({
+      agentOptions: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' },
+    })
+  })
+
+  it('refuses a handoff without a working directory and before startup', async () => {
+    const { service } = harness()
+    await expect(
+      service.handoff({ provider: 'deepseek-official', model: 'deepseek-flash' }, undefined),
+    ).rejects.toThrow(/not started/)
+    await flush(8)
+    await expect(
+      service.handoff({ provider: 'deepseek-official', model: 'deepseek-flash' }, undefined),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    await expect(
+      service.handoff({ provider: 'deepseek-official', model: 'deepseek-flash' }, ''),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+  })
+
+  it('opens another harness session for a routed provider and restores the real default', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    const state = {
+      current: { provider: 'deepseek-official', model: 'deepseek-flash' } as {
+        provider: string
+        model: string
+      },
+      saves: [] as { provider: string; model: string }[],
+    }
+    host.ctx.provide('agentDefaultModel', {
+      currentSelection: () => ({ ...state.current }),
+      async saveSelection(next: { provider: string; model: string }) {
+        state.saves.push({ ...next })
+        state.current = { ...next }
+      },
+    })
+    host.ctx.provide('externalAgentNative', {
+      isRoutedProvider: (id: string) => id === 'fixture-native2',
+      realDefault: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
+    } as never)
+    vi.useFakeTimers()
+    try {
+      const target = await service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())
+      expect(target).toMatch(/^external-/)
+      expect(env.runtime.created).toHaveLength(1)
+      // The controller's background write lands the virtual pick as default.
+      state.current = { provider: 'fixture-native2', model: 'fast' }
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(state.saves).toEqual([{ provider: 'deepseek-official', model: 'deepseek-flash' }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a default that already names a real provider alone', async () => {
+    const { host, service } = harness()
+    await flush(8)
+    const state = {
+      current: { provider: 'deepseek-official', model: 'deepseek-pro' },
+      saves: [] as unknown[],
+    }
+    host.ctx.provide('agentDefaultModel', {
+      currentSelection: () => ({ ...state.current }),
+      async saveSelection(next: { provider: string; model: string }) {
+        state.saves.push(next)
+        state.current = { ...next }
+      },
+    })
+    host.ctx.provide('externalAgentNative', {
+      isRoutedProvider: (id: string) => id === 'fixture-native2',
+      realDefault: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
+    } as never)
+    vi.useFakeTimers()
+    try {
+      await service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(state.saves).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('skips the restore without a known real default or a default-model service', async () => {
+    const { host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', {
+      isRoutedProvider: () => true,
+      realDefault: () => undefined,
+    } as never)
+    await expect(service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())).resolves.toMatch(
+      /^external-/,
+    )
+  })
+
+  it('clears pending default restorations on teardown', async () => {
+    const { host, service } = harness()
+    await flush(8)
+    const state = {
+      current: { provider: 'fixture-native2', model: 'fast' },
+      saves: [] as unknown[],
+    }
+    host.ctx.provide('agentDefaultModel', {
+      currentSelection: () => ({ ...state.current }),
+      async saveSelection(next: { provider: string; model: string }) {
+        state.saves.push(next)
+      },
+    })
+    host.ctx.provide('externalAgentNative', {
+      isRoutedProvider: () => true,
+      realDefault: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
+    } as never)
+    vi.useFakeTimers()
+    try {
+      await service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())
+      const cleanup = host.effects.at(-1)
+      await cleanup?.()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(state.saves).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('propagates another-harness creation failures', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', {
+      isRoutedProvider: () => true,
+      realDefault: () => undefined,
+    } as never)
+    env.runtime.api.createSession = async () => {
+      throw new Error('spawn refused')
+    }
+    await expect(service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())).rejects.toThrow(
+      'spawn refused',
+    )
   })
 })

@@ -258,6 +258,33 @@ function usePromotionRedirect(
 }
 
 /* ------------------------------------------------------------------------ */
+/* Handoff navigation — an external session opens the session it handed off to. */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * An external Session's projection carries the id of the Session the plugin
+ * opened when the user picked a model outside the harness (a native model or
+ * another harness). This effect opens it once; the external Session stays in
+ * history, so nothing is archived here.
+ * @param projection - the session's external-runtime projection.
+ * @param workspace - workspace navigation capability, when composed.
+ */
+function useHandoffRedirect(
+  projection: ExternalAgentRuntimeProjection | undefined,
+  workspace: UiWorkspace | undefined,
+): void {
+  const redirected = useRef<string | undefined>(undefined)
+  const target =
+    projection !== undefined && projection.isExternal === true ? projection.handoffSessionId : undefined
+  useEffect(() => {
+    if (target === undefined || target === '' || workspace === undefined) return
+    if (redirected.current === target) return
+    redirected.current = target
+    workspace.openSession(target as SessionId)
+  }, [target, workspace])
+}
+
+/* ------------------------------------------------------------------------ */
 /* ExternalRuntimeDock — composer dock notice / promotion redirect.           */
 /* ------------------------------------------------------------------------ */
 
@@ -283,12 +310,14 @@ export function ExternalRuntimeDock({
   const external = externalProjectionOf(projection)
   const [configOpen, setConfigOpen] = useState(false)
   usePromotionRedirect(projection, sessionId, workspace)
+  useHandoffRedirect(projection, workspace)
   if (external === undefined) return null
   const agent = external.agentDefinitionId ?? ''
   return (
     <div className={css.dockNotice} data-external-runtime-notice>
       <IconApiOutlineRegular size={14} />
       <span className={css.dockText}>{t('dock.notice', { agent })}</span>
+      {external.handoffError !== undefined && <span className={css.error}>{external.handoffError}</span>}
       <Button
         variant="ghost"
         size="sm"

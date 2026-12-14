@@ -40,8 +40,10 @@ export interface RuntimeConfigEntry {
   readonly flavor?: string
   /** Whether the route is offered in the native model catalog. */
   readonly enabled: boolean
-  /** Declared virtual model ids (manual declaration; discovery updates this list). */
+  /** Virtual model ids the last discovery returned (never user-authored). */
   readonly models: readonly string[]
+  /** Reasoning levels the last discovery returned, when the harness reports any. */
+  readonly reasoning?: RuntimeReasoning
   /** Runtime-specific options handed to the adapter verbatim. */
   readonly runtimeOptions?: JsonObject
   readonly createdAt: number
@@ -61,11 +63,39 @@ export interface RuntimeConfigInput {
   readonly flavor?: string
   readonly enabled?: boolean
   readonly models?: readonly string[]
+  /** Reasoning levels captured by discovery; the GUI only echoes them back. */
+  readonly reasoning?: RuntimeReasoning
   readonly runtimeOptions?: JsonObject
+}
+
+/** One reasoning effort an external harness reports through ACP `thought_level`. */
+export interface RuntimeReasoningEffort {
+  /** Harness-owned value, submitted verbatim when selected. */
+  readonly id: string
+  /** Human-readable effort name reported by the harness. */
+  readonly name: string
+  /** Optional description reported by the harness. */
+  readonly description?: string
+}
+
+/** Selectable reasoning levels one external harness reports, when it reports any. */
+export interface RuntimeReasoning {
+  /** Supported levels, least to greatest effort. */
+  readonly efforts: readonly RuntimeReasoningEffort[]
+  /** Level the harness reports as current. */
+  readonly defaultEffort?: string
 }
 
 const envKey = /^[A-Za-z_][A-Za-z0-9_]*$/
 const modelId = /^[\w.:@/+~-]{1,120}$/
+const effortId = /^[\w.:@/+~-]{1,120}$/
+
+/**
+ * Safety bound on one runtime's discovered model catalog. Real harnesses can
+ * advertise large catalogs (Devin reports 185 model values), so the bound only
+ * guards durable-record size, never a product assumption about catalog size.
+ */
+export const MAX_RUNTIME_MODELS = 1_000
 
 const runtimeConfigSchema = z.object({
   id: z.string().regex(RUNTIME_ID_PATTERN),
@@ -78,7 +108,22 @@ const runtimeConfigSchema = z.object({
   passEnv: z.array(z.string().regex(envKey).max(128)).max(128).default([]),
   flavor: z.string().min(1).max(64).optional(),
   enabled: z.boolean(),
-  models: z.array(z.string().regex(modelId)).max(100),
+  models: z.array(z.string().regex(modelId)).max(MAX_RUNTIME_MODELS),
+  reasoning: z
+    .object({
+      efforts: z
+        .array(
+          z.object({
+            id: z.string().regex(effortId),
+            name: z.string().min(1).max(120),
+            description: z.string().min(1).max(1024).optional(),
+          }),
+        )
+        .min(1)
+        .max(64),
+      defaultEffort: z.string().regex(effortId).optional(),
+    })
+    .optional(),
   runtimeOptions: z.record(z.string(), z.unknown()).optional(),
   createdAt: z.number().nonnegative(),
   updatedAt: z.number().nonnegative(),
@@ -166,7 +211,12 @@ export function normalizeRuntimeInput(
     })
   }
   const models = [...new Set(input.models ?? [])]
-  if (models.length > 100 || models.some((model) => !modelId.test(model))) {
+  if (models.length > MAX_RUNTIME_MODELS) {
+    throw new RuntimeError('INVALID_INPUT', `runtime model catalog exceeds ${MAX_RUNTIME_MODELS} ids`, {
+      details: { runtimeId: input.id, models: models.length },
+    })
+  }
+  if (models.some((model) => !modelId.test(model))) {
     throw new RuntimeError('INVALID_INPUT', 'runtime model ids must be 1-120 safe characters', {
       details: { runtimeId: input.id },
     })
@@ -186,6 +236,7 @@ export function normalizeRuntimeInput(
       details: { runtimeId: input.id },
     })
   }
+  const reasoning = normalizeReasoning(input.reasoning, input.id)
   return {
     id: input.id,
     displayName: input.displayName,
@@ -197,7 +248,60 @@ export function normalizeRuntimeInput(
     ...(input.flavor === undefined ? {} : { flavor: input.flavor }),
     enabled: input.enabled ?? true,
     models,
+    ...(reasoning === undefined ? {} : { reasoning }),
     ...(input.runtimeOptions === undefined ? {} : { runtimeOptions: input.runtimeOptions }),
+  }
+}
+
+/**
+ * Validate and normalize reasoning metadata a discovery probe reported. The
+ * GUI echoes this value back on save, so it is a durable/file-adjacent input
+ * and validated like every other user-authored field.
+ * @param reasoning - candidate reasoning metadata, or undefined when none.
+ * @param runtimeId - runtime id for failure details.
+ * @returns the normalized metadata, or undefined when absent.
+ */
+function normalizeReasoning(
+  reasoning: RuntimeReasoning | undefined,
+  runtimeId: string,
+): RuntimeReasoning | undefined {
+  if (reasoning === undefined) return undefined
+  if (reasoning.efforts.length === 0 || reasoning.efforts.length > 64) {
+    throw new RuntimeError('INVALID_INPUT', 'runtime reasoning metadata needs 1-64 efforts', {
+      details: { runtimeId },
+    })
+  }
+  const seen = new Set<string>()
+  const efforts = reasoning.efforts.map((effort) => {
+    if (!effortId.test(effort.id) || seen.has(effort.id)) {
+      throw new RuntimeError(
+        'INVALID_INPUT',
+        `runtime reasoning effort "${effort.id}" is invalid or duplicated`,
+        {
+          details: { runtimeId },
+        },
+      )
+    }
+    seen.add(effort.id)
+    if (effort.name.trim().length === 0 || effort.name.length > 120) {
+      throw new RuntimeError('INVALID_INPUT', 'runtime reasoning effort names must be 1-120 characters', {
+        details: { runtimeId },
+      })
+    }
+    return {
+      id: effort.id,
+      name: effort.name,
+      ...(effort.description === undefined ? {} : { description: effort.description }),
+    }
+  })
+  if (reasoning.defaultEffort !== undefined && !seen.has(reasoning.defaultEffort)) {
+    throw new RuntimeError('INVALID_INPUT', 'runtime default reasoning effort is not advertised', {
+      details: { runtimeId },
+    })
+  }
+  return {
+    efforts,
+    ...(reasoning.defaultEffort === undefined ? {} : { defaultEffort: reasoning.defaultEffort }),
   }
 }
 
@@ -323,6 +427,7 @@ export class RuntimeConfigStore {
         ...(current.flavor === undefined ? {} : { flavor: current.flavor }),
         enabled,
         models: current.models,
+        ...(current.reasoning === undefined ? {} : { reasoning: current.reasoning }),
         ...(current.runtimeOptions === undefined ? {} : { runtimeOptions: current.runtimeOptions }),
       },
       current.revision,

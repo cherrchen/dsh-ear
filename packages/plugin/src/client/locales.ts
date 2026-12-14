@@ -112,32 +112,10 @@ export type ExternalAgentKey =
   | 'runtimes.selectHarness'
   | 'runtimes.selectHarnessHint'
   | 'runtimes.harnessCustom'
-  | 'runtimes.enabled'
-  | 'runtimes.disabled'
   | 'runtimes.toggleEnabled'
   | 'runtimes.sourceConfig'
-  | 'runtimes.sourceRegistry'
-  | 'runtimes.command'
-  | 'runtimes.models'
-  | 'runtimes.noModels'
-  | 'runtimes.envKeys'
-  | 'runtimes.envMinimal'
-  | 'runtimes.envInherit'
-  | 'runtimes.fieldEnvPolicy'
-  | 'runtimes.envPolicyMinimal'
-  | 'runtimes.envPolicyInherit'
-  | 'runtimes.envPolicyHint'
-  | 'runtimes.fieldPassEnv'
-  | 'runtimes.passEnvHint'
-  | 'runtimes.probe'
-  | 'runtimes.probeReachable'
-  | 'runtimes.probeUnreachable'
-  | 'runtimes.discover'
-  | 'runtimes.discoverDone'
-  | 'runtimes.discoverEmpty'
   | 'runtimes.edit'
   | 'runtimes.delete'
-  | 'runtimes.editTitle'
   | 'runtimes.createTitle'
   | 'runtimes.fieldId'
   | 'runtimes.fieldIdHint'
@@ -147,22 +125,47 @@ export type ExternalAgentKey =
   | 'runtimes.fieldArgsHint'
   | 'runtimes.fieldFlavor'
   | 'runtimes.fieldFlavorHint'
-  | 'runtimes.fieldModels'
-  | 'runtimes.fieldModelsHint'
+  | 'runtimes.envKeysTitle'
+  | 'runtimes.envKeysHint'
+  | 'runtimes.envValuePlaceholder'
+  | 'runtimes.useSavedValue'
+  | 'runtimes.envSavedNotice'
+  | 'runtimes.modelsTitle'
+  | 'runtimes.modelsNotFetched'
+  | 'runtimes.modelsEmpty'
+  | 'runtimes.discover'
+  | 'runtimes.discovering'
+  | 'runtimes.discoverError'
+  | 'runtimes.reasoningLevels'
+  | 'runtimes.reasoningNone'
+  | 'runtimes.fieldEnvPolicy'
+  | 'runtimes.envPolicyMinimal'
+  | 'runtimes.envPolicyInherit'
+  | 'runtimes.envPolicyHint'
+  | 'runtimes.fieldPassEnv'
+  | 'runtimes.passEnvHint'
   | 'runtimes.fieldEnv'
   | 'runtimes.envHint'
-  | 'runtimes.envConfigured'
   | 'runtimes.envInvalid'
-  | 'runtimes.fieldEnabled'
-  | 'runtimes.fieldOverridden'
-  | 'runtimes.fieldReset'
-  | 'runtimes.fieldInvalid'
-  | 'runtimes.formUnavailable'
-  | 'runtimes.formReadOnly'
-  | 'runtimes.saveFailed'
+  | 'runtimes.probe'
+  | 'runtimes.probeReachable'
+  | 'runtimes.probeUnreachable'
+  | 'runtimes.advanced'
+  | 'runtimes.placeholderId'
+  | 'runtimes.placeholderDisplayName'
+  | 'runtimes.placeholderCommand'
+  | 'runtimes.placeholderArgs'
+  | 'runtimes.placeholderPassEnv'
+  | 'runtimes.placeholderEnv'
+  | 'runtimes.unknownVersion'
+  | 'runtimes.fieldRequired'
+  | 'runtimes.idInvalid'
+  | 'runtimes.envNameInvalid'
   | 'runtimes.save'
   | 'runtimes.saving'
   | 'runtimes.cancel'
+  | 'runtimes.saveError'
+  | 'runtimes.actionError'
   | 'runtimes.loadError'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -270,57 +273,60 @@ export const zh: Record<ExternalAgentKey, string> = {
   'runtimes.selectHarness': '选择 Harness',
   'runtimes.selectHarnessHint': '从已安装的已知 Harness 中选择,或选“自定义命令”。',
   'runtimes.harnessCustom': '自定义命令',
-  'runtimes.enabled': '已启用',
-  'runtimes.disabled': '已停用',
   'runtimes.toggleEnabled': '启用 {name}',
   'runtimes.sourceConfig': '来自配置',
-  'runtimes.sourceRegistry': '界面注册',
-  'runtimes.command': '启动命令:{command}',
-  'runtimes.models': '虚拟模型:{models}',
-  'runtimes.noModels': '未声明虚拟模型。',
-  'runtimes.envKeys': '环境变量:{keys}(值仅保存在 Host)',
-  'runtimes.envMinimal': '环境策略:最小(推荐)',
-  'runtimes.envInherit': '环境策略:继承 Host 全部',
+  'runtimes.edit': '编辑',
+  'runtimes.delete': '删除',
+  'runtimes.createTitle': '注册外部 Harness',
+  'runtimes.fieldId': 'ID',
+  'runtimes.fieldIdHint': '小写字母、数字与连字符,如 devin。',
+  'runtimes.fieldDisplayName': '显示名称',
+  'runtimes.fieldCommand': '启动命令',
+  'runtimes.fieldArgs': '启动参数(逗号分隔)',
+  'runtimes.fieldArgsHint': '例如 acp。',
+  'runtimes.fieldFlavor': 'ACP 风味(可选)',
+  'runtimes.fieldFlavorHint': '仅在 Harness 需要时填写。',
+  'runtimes.envKeysTitle': '环境变量',
+  'runtimes.envKeysHint': '值只保存在 Host,不会回显;留空保留已保存的值。',
+  'runtimes.envValuePlaceholder': '输入值',
+  'runtimes.useSavedValue': '使用已保存的值',
+  'runtimes.envSavedNotice': '已保存的环境变量值不会回显;留空将保留 Host 上的值。',
+  'runtimes.modelsTitle': '模型',
+  'runtimes.modelsNotFetched': '尚未获取模型。',
+  'runtimes.modelsEmpty': '该 Harness 未报告模型。',
+  'runtimes.discover': '获取模型',
+  'runtimes.discovering': '获取中…',
+  'runtimes.discoverError': '获取模型失败:{message}',
+  'runtimes.reasoningLevels': '推理等级：{levels}',
+  'runtimes.reasoningNone': '该 Harness 未报告推理等级。',
   'runtimes.fieldEnvPolicy': '环境变量策略',
   'runtimes.envPolicyMinimal': '最小(推荐)',
   'runtimes.envPolicyInherit': '继承 Host 全部环境',
   'runtimes.envPolicyHint': '最小:仅系统基础变量和你显式透传的变量。',
   'runtimes.fieldPassEnv': '透传的变量名(逗号分隔)',
   'runtimes.passEnvHint': '仅变量名;值只从 Host 读取。',
+  'runtimes.fieldEnv': 'KEY=VALUE 环境变量',
+  'runtimes.envHint': '留空保留 Host 上的值。',
+  'runtimes.envInvalid': '环境变量格式错误:{line}',
   'runtimes.probe': '连接检测',
   'runtimes.probeReachable': '可达,认证 {auth},{version}',
   'runtimes.probeUnreachable': '不可达:{problems}',
-  'runtimes.discover': '发现模型',
-  'runtimes.discoverDone': '发现模型:{models}',
-  'runtimes.discoverEmpty': '未发现模型;请手动声明。',
-  'runtimes.edit': '编辑',
-  'runtimes.delete': '删除',
-  'runtimes.editTitle': '编辑 Harness {id}',
-  'runtimes.createTitle': '注册外部 Harness',
-  'runtimes.fieldId': 'ID(同时作为虚拟模型 provider)',
-  'runtimes.fieldIdHint': '小写字母、数字与连字符,如 devin。',
-  'runtimes.fieldDisplayName': '显示名称',
-  'runtimes.fieldCommand': '启动命令',
-  'runtimes.fieldArgs': '启动参数(逗号分隔)',
-  'runtimes.fieldArgsHint': '例如 acp。',
-  'runtimes.fieldFlavor': 'ACP 兼容风味(可选)',
-  'runtimes.fieldFlavorHint': '仅在 Harness 需要时填写。',
-  'runtimes.fieldModels': '声明的模型(逗号分隔)',
-  'runtimes.fieldModelsHint': '可先留空,注册后用“发现模型”。',
-  'runtimes.fieldEnv': '环境变量(KEY=VALUE,逗号分隔)',
-  'runtimes.envHint': '留空保留 Host 上的值。',
-  'runtimes.envConfigured': '已保存',
-  'runtimes.envInvalid': '环境变量格式错误:{line}',
-  'runtimes.fieldEnabled': '启用',
-  'runtimes.fieldOverridden': '已覆盖',
-  'runtimes.fieldReset': '重置',
-  'runtimes.fieldInvalid': '值无效',
-  'runtimes.formUnavailable': '此设置不可用。',
-  'runtimes.formReadOnly': '当前为只读。',
-  'runtimes.saveFailed': '保存失败。',
+  'runtimes.advanced': '高级设置',
+  'runtimes.placeholderId': 'devin',
+  'runtimes.placeholderDisplayName': 'Devin',
+  'runtimes.placeholderCommand': 'devin',
+  'runtimes.placeholderArgs': 'acp',
+  'runtimes.placeholderPassEnv': 'HTTPS_PROXY, OPENAI_API_KEY',
+  'runtimes.placeholderEnv': 'OPENAI_API_KEY=sk-…',
+  'runtimes.unknownVersion': '未知',
+  'runtimes.fieldRequired': '必填。',
+  'runtimes.idInvalid': 'ID 只能包含小写字母、数字与连字符。',
+  'runtimes.envNameInvalid': '变量名无效:{name}',
   'runtimes.save': '保存',
   'runtimes.saving': '保存中…',
   'runtimes.cancel': '取消',
+  'runtimes.saveError': '保存失败:{message}',
+  'runtimes.actionError': '操作失败:{message}',
   'runtimes.loadError': '无法读取 Harness 列表:{message}',
 }
 
@@ -422,56 +428,61 @@ export const en: Record<ExternalAgentKey, string> = {
   'runtimes.selectHarness': 'Harness',
   'runtimes.selectHarnessHint': 'Pick an installed known harness, or use a custom command.',
   'runtimes.harnessCustom': 'Custom command',
-  'runtimes.enabled': 'Enabled',
-  'runtimes.disabled': 'Disabled',
   'runtimes.toggleEnabled': 'Enable {name}',
   'runtimes.sourceConfig': 'From config',
-  'runtimes.sourceRegistry': 'Registered here',
-  'runtimes.command': 'Launch: {command}',
-  'runtimes.models': 'Virtual models: {models}',
-  'runtimes.noModels': 'No virtual models declared.',
-  'runtimes.envKeys': 'Environment: {keys} (values stay on the Host)',
-  'runtimes.envMinimal': 'Policy: minimal (recommended)',
-  'runtimes.envInherit': 'Policy: inherit all Host env',
+  'runtimes.edit': 'Edit',
+  'runtimes.delete': 'Delete',
+  'runtimes.createTitle': 'Register an external harness',
+  'runtimes.fieldId': 'ID',
+  'runtimes.fieldIdHint': 'Lowercase letters, digits and hyphens, e.g. devin.',
+  'runtimes.fieldDisplayName': 'Display name',
+  'runtimes.fieldCommand': 'Command',
+  'runtimes.fieldArgs': 'Arguments (comma separated)',
+  'runtimes.fieldArgsHint': 'For example acp.',
+  'runtimes.fieldFlavor': 'ACP flavor (optional)',
+  'runtimes.fieldFlavorHint': 'Only when the harness needs one.',
+  'runtimes.envKeysTitle': 'Environment variables',
+  'runtimes.envKeysHint':
+    'Values stay on the Host and are never shown; leave a field blank to keep the saved value.',
+  'runtimes.envValuePlaceholder': 'Enter a value',
+  'runtimes.useSavedValue': 'Using the saved value',
+  'runtimes.envSavedNotice':
+    'Saved environment values are never shown; leave a field blank to keep the Host-side value.',
+  'runtimes.modelsTitle': 'Models',
+  'runtimes.modelsNotFetched': 'No models fetched yet.',
+  'runtimes.modelsEmpty': 'This harness reports no models.',
+  'runtimes.discover': 'Fetch models',
+  'runtimes.discovering': 'Fetching…',
+  'runtimes.discoverError': 'Could not fetch models: {message}',
+  'runtimes.reasoningLevels': 'Reasoning levels: {levels}',
+  'runtimes.reasoningNone': 'This harness reports no reasoning levels.',
   'runtimes.fieldEnvPolicy': 'Environment policy',
   'runtimes.envPolicyMinimal': 'Minimal (recommended)',
   'runtimes.envPolicyInherit': 'Inherit the full Host environment',
   'runtimes.envPolicyHint': 'Minimal: system base variables and the names you pass through only.',
   'runtimes.fieldPassEnv': 'Passed-through names (comma separated)',
   'runtimes.passEnvHint': 'Names only; values stay on the Host.',
+  'runtimes.fieldEnv': 'Environment (KEY=VALUE)',
+  'runtimes.envHint': 'Leave empty to keep the Host-side values.',
+  'runtimes.envInvalid': 'Malformed environment entry: {line}',
   'runtimes.probe': 'Test connection',
   'runtimes.probeReachable': 'Reachable, auth {auth}, {version}',
   'runtimes.probeUnreachable': 'Unreachable: {problems}',
-  'runtimes.discover': 'Discover models',
-  'runtimes.discoverDone': 'Discovered models: {models}',
-  'runtimes.discoverEmpty': 'No model discovered; declare model ids manually.',
-  'runtimes.edit': 'Edit',
-  'runtimes.delete': 'Delete',
-  'runtimes.editTitle': 'Edit harness {id}',
-  'runtimes.createTitle': 'Register an external harness',
-  'runtimes.fieldId': 'Id (also the virtual provider id)',
-  'runtimes.fieldIdHint': 'Lowercase letters, digits and hyphens, e.g. devin.',
-  'runtimes.fieldDisplayName': 'Display name',
-  'runtimes.fieldCommand': 'Command',
-  'runtimes.fieldArgs': 'Arguments (comma separated)',
-  'runtimes.fieldArgsHint': 'For example acp.',
-  'runtimes.fieldFlavor': 'ACP compatibility flavor (optional)',
-  'runtimes.fieldFlavorHint': 'Only when the harness needs one.',
-  'runtimes.fieldModels': 'Declared models (comma separated)',
-  'runtimes.fieldModelsHint': 'Leave empty and use Discover models after registering.',
-  'runtimes.fieldEnv': 'Environment (KEY=VALUE, comma separated)',
-  'runtimes.envHint': 'Leave empty to keep the Host-side values.',
-  'runtimes.envConfigured': 'Saved',
-  'runtimes.envInvalid': 'Malformed environment entry: {line}',
-  'runtimes.fieldEnabled': 'Enabled',
-  'runtimes.fieldOverridden': 'Overridden',
-  'runtimes.fieldReset': 'Reset',
-  'runtimes.fieldInvalid': 'Invalid value',
-  'runtimes.formUnavailable': 'This setting is unavailable.',
-  'runtimes.formReadOnly': 'Read-only.',
-  'runtimes.saveFailed': 'Save failed.',
+  'runtimes.advanced': 'Advanced settings',
+  'runtimes.placeholderId': 'devin',
+  'runtimes.placeholderDisplayName': 'Devin',
+  'runtimes.placeholderCommand': 'devin',
+  'runtimes.placeholderArgs': 'acp',
+  'runtimes.placeholderPassEnv': 'HTTPS_PROXY, OPENAI_API_KEY',
+  'runtimes.placeholderEnv': 'OPENAI_API_KEY=sk-…',
+  'runtimes.unknownVersion': 'Unknown',
+  'runtimes.fieldRequired': 'Required.',
+  'runtimes.idInvalid': 'Use lowercase letters, digits and hyphens.',
+  'runtimes.envNameInvalid': 'Invalid variable name: {name}',
   'runtimes.save': 'Save',
   'runtimes.saving': 'Saving…',
   'runtimes.cancel': 'Cancel',
+  'runtimes.saveError': 'Could not save: {message}',
+  'runtimes.actionError': 'Action failed: {message}',
   'runtimes.loadError': 'Could not read the harness list: {message}',
 }

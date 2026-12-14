@@ -185,7 +185,14 @@ async function harness(
   options: {
     configured?: ConfiguredRuntime[]
     entries?: () => Promise<RuntimeConfigEntry[]>
-    discoverModels?: () => Promise<{ models: readonly string[]; notes: readonly string[] }>
+    discoverModels?: (definition: AgentDefinition) => Promise<{
+      models: readonly string[]
+      reasoning?: {
+        efforts: readonly { id: string; name: string; description?: string }[]
+        defaultEffort?: string
+      }
+      notes: readonly string[]
+    }>
     knownHarnesses?: readonly KnownHarnessDefinition[]
   } = {},
 ): Promise<Harness> {
@@ -241,7 +248,9 @@ async function harness(
     ],
     ...(options.discoverModels === undefined
       ? {}
-      : { discoverModels: async () => options.discoverModels!() }),
+      : {
+          discoverModels: async (definition: AgentDefinition) => options.discoverModels!(definition),
+        }),
     ...(options.knownHarnesses === undefined ? {} : { knownHarnesses: options.knownHarnesses }),
     onDefinitionsChanged: (next) => definitions.calls.push([...next]),
   })
@@ -385,6 +394,12 @@ describe('ExternalAgentNativeService routes', () => {
     expect(entry?.envPolicy).toBe('inherit')
     expect(entry?.passEnv).toEqual(['HTTP_PROXY'])
 
+    // Environment additions merge per key: a value the browser never received
+    // must survive a partial write that only names the new key.
+    const merged = await h.native.updateRuntime({ id: 'local', env: { EXTRA: 'x' } }, 1)
+    expect([...merged.envKeys].sort()).toEqual(['EXTRA', 'TOKEN'])
+    expect((await h.store.get('local'))?.env).toEqual({ TOKEN: 'secret', EXTRA: 'x' })
+
     await expect(h.native.updateRuntime({ id: 'local', displayName: 'x' }, 0)).rejects.toMatchObject({
       code: 'CONFLICT',
     })
@@ -394,13 +409,21 @@ describe('ExternalAgentNativeService routes', () => {
     await h.dispose()
   })
 
-  it('refuses to delete a runtime that active external sessions still use', async () => {
+  it('deletes a runtime even while external sessions still use it', async () => {
     const h = await harness({ configured: [] })
-    await h.native.createRuntime({ id: 'local', displayName: 'Local', command: 'local' })
+    await h.native.createRuntime({
+      id: 'local',
+      displayName: 'Local',
+      command: 'local',
+      models: ['fast'],
+    })
     h.external.bindings.push({ sessionId: 'external-1', agentDefinitionId: 'local', status: 'active' })
-    await expect(h.native.deleteRuntime('local')).rejects.toMatchObject({ code: 'CONFLICT' })
-    h.external.bindings.length = 0
     await h.native.deleteRuntime('local')
+    // The provider is unregistered; existing sessions keep their history and
+    // durable bindings instead of blocking the deletion.
+    expect(await h.store.get('local')).toBeUndefined()
+    expect(h.llm.providers.has('local')).toBe(false)
+    expect(h.external.bindings).toHaveLength(1)
     await h.dispose()
   })
 
@@ -415,14 +438,113 @@ describe('ExternalAgentNativeService routes', () => {
 
     const discovered = await h.native.discoverRuntimeModels('local')
     expect(discovered.models).toEqual(['fast', 'smart'])
-    expect((await h.store.get('local'))?.models).toEqual(['fast', 'smart'])
-    expect([...h.llm.providers.keys()]).toEqual(['local'])
+    expect((await h.store.get('local'))?.models).toEqual([])
+    expect([...h.llm.providers.keys()]).toEqual([])
 
     // Config-managed runtimes report discovery but cannot persist it.
     const configuredDiscovery = await h.native.discoverRuntimeModels('devin')
     expect(configuredDiscovery.notes.join(' ')).toContain('cordis config')
     expect(configuredDiscovery.models).toEqual(['fast', 'smart'])
     expect(await h.store.get('devin')).toBeUndefined()
+    await h.dispose()
+  })
+
+  it('reports discovered reasoning levels and probes a draft launch spec', async () => {
+    const seen: AgentDefinition[] = []
+    const h = await harness({
+      configured: [],
+      discoverModels: async (definition) => {
+        seen.push(definition)
+        return {
+          models: ['fast'],
+          reasoning: {
+            efforts: [
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High', description: 'More thinking' },
+            ],
+            defaultEffort: 'high',
+          },
+          notes: ['from harness'],
+        }
+      },
+    })
+    await h.native.createRuntime({ id: 'local', displayName: 'Local', command: 'local' })
+    const discovered = await h.native.discoverRuntimeModels('local')
+    expect(discovered.reasoning?.defaultEffort).toBe('high')
+    expect(discovered.reasoning?.efforts).toHaveLength(2)
+    // Reporting is not persisting: the registration form saves the draft.
+    expect((await h.store.get('local'))?.models).toEqual([])
+    expect((await h.store.get('local'))?.reasoning).toBeUndefined()
+
+    const draft = await h.native.discoverDraftModels({
+      command: 'devin',
+      args: ['acp'],
+      env: { TOKEN: 'secret' },
+      envPolicy: 'inherit',
+      passEnv: ['HTTP_PROXY'],
+      flavor: 'devin',
+    })
+    expect(draft.models).toEqual(['fast'])
+    expect(seen.at(-1)).toMatchObject({
+      id: 'draft',
+      displayName: 'Draft harness',
+      runtimeId: 'acp',
+      flavor: 'devin',
+      launch: {
+        command: 'devin',
+        args: ['acp'],
+        envPolicy: 'inherit',
+        passEnv: ['HTTP_PROXY'],
+        env: { TOKEN: 'secret' },
+      },
+    })
+    await h.dispose()
+  })
+
+  it('rejects a draft discovery without a command or without the discovery hook', async () => {
+    const h = await harness()
+    await expect(h.native.discoverDraftModels({ command: '   ' })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    })
+    await expect(h.native.discoverDraftModels({ command: 'devin' })).rejects.toMatchObject({
+      code: 'UNSUPPORTED',
+    })
+    await h.dispose()
+  })
+
+  it('exposes declared reasoning for config-managed runtimes', async () => {
+    const h = await harness({
+      configured: [
+        {
+          definition: CONFIG_DEFINITION,
+          models: ['fast'],
+          reasoning: {
+            efforts: [
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High' },
+            ],
+            defaultEffort: 'high',
+          },
+          enabled: true,
+        },
+      ],
+    })
+    const view = (await h.native.listRuntimes()).find((entry) => entry.id === 'devin')
+    expect(view?.reasoning?.defaultEffort).toBe('high')
+    const adapter = h.llm.providers.get('devin') as {
+      resolveModel(provider: string, model: string): Promise<{ reasoning?: { efforts: { id: string }[] } }>
+    }
+    const resolved = await adapter.resolveModel('devin', 'fast')
+    expect(resolved.reasoning?.efforts.map((effort) => effort.id)).toEqual(['low', 'high'])
+    await h.dispose()
+  })
+
+  it('reports the last real deployment default and ignores a virtual one', async () => {
+    const h = await harness({ configured: [] })
+    await h.native.createRuntime({ id: 'local', displayName: 'Local', command: 'local', models: ['m1'] })
+    expect(h.native.realDefault()).toEqual({ provider: 'deepseek-official', model: 'deepseek-flash' })
+    await h.defaults.service.saveSelection({ provider: 'local', model: 'm1' })
+    expect(h.native.realDefault()).toEqual({ provider: 'deepseek-official', model: 'deepseek-flash' })
     await h.dispose()
   })
 

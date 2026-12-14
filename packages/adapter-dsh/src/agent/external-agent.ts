@@ -42,6 +42,7 @@ import type { SessionRecordWriter } from '../persistence/plugin-records.ts'
 import { ExternalAgentApprovals } from './approvals.ts'
 import { ExternalInbox } from './inbox.ts'
 import { createExternalModel, EXTERNAL_MODEL_PROVIDER } from './model.ts'
+import { applyHarnessSelection } from './harness-selection.ts'
 import { userMessageToInput } from './content.ts'
 import { cancelCauseFor, turnEndReasonFor } from './outcomes.ts'
 
@@ -73,6 +74,12 @@ export interface ExternalAgentDeps {
    * harness config option then decides.
    */
   readonly declaredModels?: (providerId: string) => readonly string[] | undefined
+  /**
+   * Open a Session for a selection this harness does not serve (a native model
+   * or another harness) and resolve to its session id. Absent keeps
+   * cross-runtime switching unsupported.
+   */
+  readonly handoff?: (selection: ModelSelection, cwd: string | undefined) => Promise<string>
 }
 
 interface TurnEndWaiter {
@@ -123,6 +130,14 @@ export class ExternalAgent implements Agent {
     | undefined
   private disposing = false
   private disposePromise: Promise<void> | undefined
+  /** One cross-runtime handoff at a time: a second pick before the first lands is ignored. */
+  private handoffInFlight = false
+  /**
+   * A same-runtime pick the harness could not accept yet (detached runtime:
+   * no advertised options). Retried right before the next submit, when the
+   * attach has advertised them.
+   */
+  private selectionApplyPending = false
 
   private activeTurn: number | undefined
   private pendingCancelCause: TurnEndCancelCause | undefined
@@ -151,9 +166,16 @@ export class ExternalAgent implements Agent {
       current: () => this.selection,
       declaredModels: () => this.deps.declaredModels?.(this.deps.agentDefinitionId),
       configOptions: () => this.deps.runtime.configOptions(),
-      apply: (selection, option) => {
-        this.applyModelSelection(selection, option)
+      apply: (selection) => {
+        this.applyModelSelection(selection)
       },
+      ...(deps.handoff === undefined
+        ? {}
+        : {
+            handoff: (selection: ModelSelection) => {
+              this.beginHandoff(selection)
+            },
+          }),
     })
     this.dispatch = agentEvents(deps.hostCtx, this)
     this.scope = createScope(deps.hostCtx, this)
@@ -332,31 +354,81 @@ export class ExternalAgent implements Agent {
   /**
    * Record a same-runtime model switch: append the durable `model/selection`
    * (the native picker's projection reads it), then apply the harness config
-   * asynchronously. A failed harness apply reverts the durable selection so
-   * the picker never claims a model the harness did not accept.
+   * asynchronously — the model option, then the reasoning level. A failed
+   * harness apply reverts the durable selection so the picker never claims a
+   * model the harness did not accept.
    */
-  private applyModelSelection(selection: ModelSelection, option: { readonly id: string }): void {
+  private applyModelSelection(selection: ModelSelection): void {
     this.assertAlive()
-    if (this.selection?.provider === selection.provider && this.selection.model === selection.model) {
+    if (
+      this.selection?.provider === selection.provider &&
+      this.selection.model === selection.model &&
+      this.selection.reasoningEffort === selection.reasoningEffort
+    ) {
       return
     }
     const previous = this.selection
     this.session.append([['model/selection', selection]])
     this.selection = selection
-    void this.deps.runtime.setConfigOption(option.id, selection.model).catch((error: unknown) => {
-      this.deps.hostCtx.logger.warn(
-        `external agent "${this.id}": harness model switch to "${selection.model}" failed: ${String(error)}`,
-      )
-      if (this.selection?.model !== selection.model) return
-      this.selection = previous
-      if (previous !== undefined) {
-        try {
-          this.session.append([['model/selection', previous]])
-        } catch {
-          // The durable picker stays stale, never wrong about the harness.
+    this.selectionApplyPending = false
+    void applyHarnessSelection(this.deps.runtime, selection)
+      .then((match) => {
+        if (match === 'unavailable' && this.selection === selection) this.selectionApplyPending = true
+      })
+      .catch((error: unknown) => {
+        this.deps.hostCtx.logger.warn(
+          `external agent "${this.id}": harness model switch to "${selection.model}" failed: ${String(error)}`,
+        )
+        if (this.selection?.model !== selection.model) return
+        this.selection = previous
+        if (previous !== undefined) {
+          try {
+            this.session.append([['model/selection', previous]])
+          } catch {
+            // The durable picker stays stale, never wrong about the harness.
+          }
         }
+      })
+  }
+
+  /**
+   * Ask the owning integration to open a Session for a selection this harness
+   * does not serve, then record the marker the browser navigates on. The
+   * external session itself stays in history; a failure records its message so
+   * the composer can show it instead of failing the selection RPC.
+   */
+  private beginHandoff(selection: ModelSelection): void {
+    if (this.disposing || this.handoffInFlight) return
+    const handoff = this.deps.handoff
+    if (handoff === undefined) {
+      throw unsupported(
+        'model.select',
+        `cross-runtime model switching is not supported: this external session is routed to "${this.deps.agentDefinitionId}"`,
+      )
+    }
+    this.handoffInFlight = true
+    void (async () => {
+      try {
+        const target = await handoff(selection, this.session.header.cwd)
+        this.deps.records.writeHandoff({
+          sessionId: target,
+          provider: selection.provider,
+          model: selection.model,
+        })
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.deps.records.writeHandoff({
+          error: message,
+          provider: selection.provider,
+          model: selection.model,
+        })
+        this.deps.hostCtx.logger.warn(
+          `external agent "${this.id}": handoff to "${selection.provider}/${selection.model}" failed: ${message}`,
+        )
+      } finally {
+        this.handoffInFlight = false
       }
-    })
+    })()
   }
 
   private wake(): void {
@@ -469,6 +541,7 @@ export class ExternalAgent implements Agent {
       }
       let receiptTurnId: string | undefined
       try {
+        await this.applyPendingSelection()
         const receipt = await this.deps.runtime.submit(input, { mode: 'queue' })
         receiptTurnId = receipt.turnId
       } catch (error: unknown) {
@@ -488,6 +561,24 @@ export class ExternalAgent implements Agent {
       throw error
     } finally {
       this.activeTurn = undefined
+    }
+  }
+
+  /**
+   * Retry a same-runtime pick the harness could not accept at selection time.
+   * The attach performed for this submit has advertised its options by now;
+   * a harness that still advertises none leaves the flag set for the next try.
+   */
+  private async applyPendingSelection(): Promise<void> {
+    const selection = this.selection
+    if (!this.selectionApplyPending || selection === undefined) return
+    try {
+      const match = await applyHarnessSelection(this.deps.runtime, selection, { waitMs: 2_000 })
+      if (match !== 'unavailable') this.selectionApplyPending = false
+    } catch (error: unknown) {
+      this.deps.hostCtx.logger.warn(
+        `external agent "${this.id}": applying the pending model selection failed: ${String(error)}`,
+      )
     }
   }
 

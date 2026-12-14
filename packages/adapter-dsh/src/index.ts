@@ -52,6 +52,8 @@ export type {
   RuntimeConfigEntry,
   RuntimeConfigInput,
   RuntimeConfigStore,
+  RuntimeReasoning,
+  RuntimeReasoningEffort,
 } from './native/runtime-config.ts'
 export { ExternalAgentNativeService } from './native/service.ts'
 export type {

@@ -69,12 +69,12 @@
 
 ### UI 与投影（M5）
 
-| ID        | 需求                                                                         |
-| --------- | ---------------------------------------------------------------------------- |
-| REQ-UI-01 | Agent/Runtime 选择与 Runtime-aware 会话创建                                  |
-| REQ-UI-02 | 原生 Composer；助手消息、推理、外部工具调用、Diff、计划、权限请求展示        |
-| REQ-UI-03 | 外部配置（模型/模式/推理强度）由外部 Runtime 权威，不被 DSH 原生模型选择覆盖 |
-| REQ-UI-04 | 停止、历史回放、客户端重连                                                   |
+| ID        | 需求                                                                                                                                                             |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| REQ-UI-01 | Agent/Runtime 选择与 Runtime-aware 会话创建                                                                                                                      |
+| REQ-UI-02 | 原生 Composer；助手消息、推理、外部工具调用、Diff、计划、权限请求展示                                                                                            |
+| REQ-UI-03 | 外部配置（模型/模式/推理强度）由外部 Runtime 权威；原生 picker 的模型与推理等级取值来自 Harness 发现或声明，选择后写入 Harness，跨边界选择承接新会话而非原地覆盖 |
+| REQ-UI-04 | 停止、历史回放、客户端重连                                                                                                                                       |
 
 ### 原生会话接入（M7 / Phase B）
 
@@ -88,7 +88,7 @@
 | REQ-NAT-06 | 既有 EAR 会话身份、历史、外部绑定与续聊不受影响；原生 Agent 无回归；资源清理与异常 fail closed                                                                                                                                        |
 | REQ-NAT-07 | Harness 进程环境默认 `minimal`：只传系统基础变量 + 显式 `passEnv` 名称 + 定义 `env`，Host 专属秘密不外泄；`inherit` 必须显式声明，旧配置同样按 `minimal` 处理（[ADR-0010](../decisions/ADR-0010-harness-environment-inheritance.md)） |
 
-> REQ-UI-01 的「独立创建入口」部分由 REQ-NAT-01 取代（Phase B 入口收敛，见 [ADR-0009](../decisions/ADR-0009-native-session-integration.md)）；模型选择权威的 REQ-UI-03 语义不变。
+> REQ-UI-01 的「独立创建入口」部分由 REQ-NAT-01 取代（Phase B 入口收敛，见 [ADR-0009](../decisions/ADR-0009-native-session-integration.md)）；REQ-UI-03 的“外部 Runtime 权威”语义不变，但原生 picker 现在可选择 Harness 报告的模型与推理等级，跨边界选择由 Host 承接新会话（见 [ADR-0011](../decisions/ADR-0011-cross-boundary-model-handoff.md)）。
 
 ### 交付（M6）
 

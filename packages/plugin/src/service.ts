@@ -42,7 +42,7 @@ import {
   openBindingStore,
   openRuntimeConfigStore,
 } from '@dsh-ear/adapter-dsh'
-import type { ConfiguredRuntime } from '@dsh-ear/adapter-dsh'
+import type { ConfiguredRuntime, RuntimeReasoning } from '@dsh-ear/adapter-dsh'
 import { createSchemaValidator } from './schema-validator.ts'
 import { KNOWN_HARNESSES } from './known-harnesses.ts'
 
@@ -91,6 +91,29 @@ const agentDefinitionSchema = z
      * blank Session that selects it is promoted to an external session.
      */
     models: z.array(z.string().min(1)).optional(),
+    /**
+     * Reasoning levels the harness reports through ACP `thought_level`, for a
+     * config-managed runtime. GUI-registered runtimes discover them instead;
+     * declaring them here makes the native Effort row available to this route.
+     */
+    reasoning: z
+      .object({
+        efforts: z
+          .array(
+            z
+              .object({
+                id: z.string().min(1).max(120),
+                name: z.string().min(1).max(120),
+                description: z.string().min(1).max(1024).optional(),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(64),
+        defaultEffort: z.string().min(1).max(120).optional(),
+      })
+      .strict()
+      .optional(),
     /** Whether this runtime is offered in the native model picker (default true). */
     enabled: z.boolean().optional(),
   })
@@ -192,13 +215,57 @@ export function apply(ctx: Context, config: ServiceConfig): void {
   }, 'externalAgentRuntime composition')
 }
 
+/** How long discovery waits for the harness to list models and efforts. */
+const DISCOVERY_LIST_WAIT_MS = 5_000
+
+/** Poll interval while waiting for a harness's asynchronously reported options. */
+const DISCOVERY_POLL_MS = 100
+
 /** Map one config entry plus its virtual-model declaration onto a runtime. */
 function toConfiguredRuntime(entry: z.infer<typeof agentDefinitionSchema>): ConfiguredRuntime {
   return {
     definition: toAgentDefinition(entry),
     models: entry.models ?? [],
+    ...(entry.reasoning === undefined ? {} : { reasoning: toRuntimeReasoning(entry.reasoning) }),
     enabled: entry.enabled ?? true,
   }
+}
+
+/**
+ * Copy declared reasoning metadata without `undefined`-valued optional
+ * properties, which the contract type excludes.
+ * @param reasoning - validated config reasoning metadata.
+ * @returns the same metadata in the adapter's exact-optional shape.
+ */
+function toRuntimeReasoning(reasoning: {
+  readonly efforts: readonly {
+    readonly id: string
+    readonly name: string
+    readonly description?: string | undefined
+  }[]
+  readonly defaultEffort?: string | undefined
+}): RuntimeReasoning {
+  return {
+    efforts: reasoning.efforts.map((effort) => ({
+      id: effort.id,
+      name: effort.name,
+      ...(effort.description === undefined ? {} : { description: effort.description }),
+    })),
+    ...(reasoning.defaultEffort === undefined ? {} : { defaultEffort: reasoning.defaultEffort }),
+  }
+}
+
+/** One reasoning level an ACP harness reports through `thought_level`. */
+export interface AcpDiscoveryReasoningEffort {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+}
+
+/** Reasoning levels an ACP harness reports, when it advertises `thought_level`. */
+export interface AcpDiscoveryReasoning {
+  readonly efforts: readonly AcpDiscoveryReasoningEffort[]
+  readonly defaultEffort?: string
 }
 
 /** Discovery result shape. Kept local (not imported from a workspace package)
@@ -206,6 +273,8 @@ function toConfiguredRuntime(entry: z.infer<typeof agentDefinitionSchema>): Conf
  * tarball must be self-contained (pack:check). */
 export interface AcpModelDiscoveryResult {
   readonly models: readonly string[]
+  /** Reasoning levels the harness reports beside its model option, when any. */
+  readonly reasoning?: AcpDiscoveryReasoning
   readonly notes: readonly string[]
 }
 
@@ -244,17 +313,53 @@ export function createAcpModelDiscovery(
         signal,
       })
       try {
-        const option = session.configOptions.find(
+        // Models and reasoning levels are reported through `session/new` but
+        // some harnesses fill them asynchronously, so poll briefly instead of
+        // recording an empty catalog the user would have to fix by hand.
+        const deadline = Date.now() + DISCOVERY_LIST_WAIT_MS
+        for (;;) {
+          const option = session.configOptions.find(
+            (candidate) => candidate.category === 'model' || candidate.id === 'model',
+          )
+          // A harness without the option at all will not grow one; only an
+          // advertised-but-still-empty list is worth waiting for.
+          if (option === undefined || option.values.length > 0) break
+          if (Date.now() >= deadline) break
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, DISCOVERY_POLL_MS)
+          })
+        }
+        const options = session.configOptions
+        const modelOption = options.find(
           (candidate) => candidate.category === 'model' || candidate.id === 'model',
         )
-        const models = option === undefined ? [] : option.values.map((value) => value.value)
-        return {
-          models,
-          notes:
-            option === undefined
-              ? ['the harness advertises no model config option; declare model ids manually']
-              : [],
+        const effortOption = options.find(
+          (candidate) => candidate.category === 'thought_level' || candidate.id === 'thought_level',
+        )
+        const models = modelOption === undefined ? [] : modelOption.values.map((value) => value.value)
+        const reasoning =
+          effortOption === undefined || effortOption.values.length === 0
+            ? undefined
+            : {
+                efforts: effortOption.values.map((value) => ({
+                  id: value.value,
+                  name: value.name,
+                  ...(value.description === undefined ? {} : { description: value.description }),
+                })),
+                ...(effortOption.currentValue === undefined || effortOption.currentValue === ''
+                  ? {}
+                  : { defaultEffort: effortOption.currentValue }),
+              }
+        const notes: string[] = []
+        if (modelOption === undefined) {
+          notes.push('the harness advertises no model config option; no model is offered')
+        } else if (models.length === 0) {
+          notes.push('the harness listed no models; start it once and retry the fetch')
         }
+        if (reasoning === undefined) {
+          notes.push('the harness reports no reasoning levels; the native Effort row stays hidden')
+        }
+        return { models, ...(reasoning === undefined ? {} : { reasoning }), notes }
       } finally {
         await session.close().catch(() => {})
       }

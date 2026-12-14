@@ -203,3 +203,50 @@ describe('ExternalRuntimeDock promotion redirect', () => {
     expect(screen.getByText(zh['dock.settings'])).toBeTruthy()
   })
 })
+
+describe('ExternalRuntimeDock handoff redirect', () => {
+  function dockProps(projection: unknown, noWorkspace = false) {
+    const mock = clientMock()
+    return {
+      props: {
+        sessionId: sid('external-1'),
+        client: mock.client,
+        workspace: noWorkspace ? undefined : workspace,
+        sessions,
+        useProjection: projectionProp(projection),
+        t,
+      },
+    }
+  }
+
+  it('opens the session the external session handed off to without archiving it', async () => {
+    vi.mocked(workspace.openSession).mockClear()
+    vi.mocked(workspace.archiveSession).mockClear()
+    const { props } = dockProps(externalProjection({ handoffSessionId: 'session-2' }))
+    render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
+    await waitFor(() => {
+      expect(workspace.openSession).toHaveBeenCalledWith('session-2')
+    })
+    // The external session stays in history; nothing is archived.
+    expect(workspace.archiveSession).not.toHaveBeenCalled()
+  })
+
+  it('shows a handoff failure in the external notice and does not navigate', () => {
+    vi.mocked(workspace.openSession).mockClear()
+    const { props } = dockProps(externalProjection({ handoffError: 'harness spawn failed' }))
+    render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
+    expect(screen.getByText('harness spawn failed')).toBeTruthy()
+    expect(workspace.openSession).not.toHaveBeenCalled()
+  })
+
+  it('ignores empty handoff ids and compositions without the workspace UI', () => {
+    vi.mocked(workspace.openSession).mockClear()
+    const empty = dockProps(externalProjection({ handoffSessionId: '' }))
+    render(<ExternalRuntimeDock {...(empty.props as unknown as ExternalRuntimeDockProps)} />)
+    expect(workspace.openSession).not.toHaveBeenCalled()
+
+    const noWorkspace = dockProps(externalProjection({ handoffSessionId: 'session-2' }), true)
+    render(<ExternalRuntimeDock {...(noWorkspace.props as unknown as ExternalRuntimeDockProps)} />)
+    expect(workspace.openSession).not.toHaveBeenCalled()
+  })
+})

@@ -34,7 +34,12 @@ import { RuntimeError, brandId } from '@dsh-ear/contracts'
 import type { AgentDefinition, AgentDefinitionId, AgentProbe } from '@dsh-ear/contracts'
 import { ExternalAgent } from '../agent/external-agent.ts'
 import { markPromotedSession } from '../persistence/plugin-records.ts'
-import type { RuntimeConfigEntry, RuntimeConfigInput, RuntimeConfigStore } from './runtime-config.ts'
+import type {
+  RuntimeConfigEntry,
+  RuntimeConfigInput,
+  RuntimeConfigStore,
+  RuntimeReasoning,
+} from './runtime-config.ts'
 import { definitionOf } from './runtime-config.ts'
 import { detectKnownHarnesses } from './harness-detection.ts'
 import type { DetectedHarness, KnownHarnessDefinition } from './harness-detection.ts'
@@ -48,10 +53,12 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-/** One `agents[]` config entry plus its declared virtual models. */
+/** One `agents[]` config entry plus its declared virtual models and reasoning levels. */
 export interface ConfiguredRuntime {
   readonly definition: AgentDefinition
   readonly models: readonly string[]
+  /** Reasoning levels declared beside the models (config-managed runtimes only). */
+  readonly reasoning?: RuntimeReasoning
   readonly enabled: boolean
 }
 
@@ -70,6 +77,8 @@ export interface RuntimeConfigView {
   readonly flavor?: string
   readonly enabled: boolean
   readonly models: readonly string[]
+  /** Reasoning levels the harness reported during the last discovery. */
+  readonly reasoning?: RuntimeReasoning
   /** Where this runtime came from: immutable cordis config or the GUI registry. */
   readonly source: 'config' | 'registry'
   /** Whether the GUI may edit/delete it (registry entries only). */
@@ -80,6 +89,8 @@ export interface RuntimeConfigView {
 /** Model discovery result for one runtime. */
 export interface ModelDiscoveryResult {
   readonly models: readonly string[]
+  /** Reasoning levels the harness reports beside its model option, when any. */
+  readonly reasoning?: RuntimeReasoning
   readonly notes: readonly string[]
 }
 
@@ -211,8 +222,9 @@ export class ExternalAgentNativeService extends Service {
 
   /**
    * Replace one GUI-managed runtime (optimistic revision) and refresh routes.
-   * Omitted fields keep their persisted value: environment VALUES never leave
-   * the Host, so a browser edit cannot echo them back and must not erase them.
+   * Omitted fields keep their persisted value, and environment additions are
+   * merged per key: environment VALUES never leave the Host, so a browser edit
+   * cannot echo them back and must not erase the keys it leaves out.
    */
   async updateRuntime(input: RuntimeConfigPatch, expectedRevision: number): Promise<RuntimeConfigView> {
     this.assertRegistryEditable(input.id)
@@ -233,12 +245,15 @@ export class ExternalAgentNativeService extends Service {
       displayName: input.displayName ?? current.displayName,
       command: input.command ?? current.command,
       args: input.args ?? current.args,
-      env: input.env ?? current.env,
+      env: input.env === undefined ? current.env : { ...current.env, ...input.env },
       envPolicy: input.envPolicy ?? current.envPolicy,
       passEnv: input.passEnv ?? current.passEnv,
       ...((input.flavor ?? current.flavor) === undefined ? {} : { flavor: input.flavor ?? current.flavor }),
       enabled: input.enabled ?? current.enabled,
       models: input.models ?? current.models,
+      ...((input.reasoning ?? current.reasoning) === undefined
+        ? {}
+        : { reasoning: input.reasoning ?? current.reasoning }),
       ...((input.runtimeOptions ?? current.runtimeOptions) === undefined
         ? {}
         : { runtimeOptions: input.runtimeOptions ?? current.runtimeOptions }),
@@ -248,10 +263,17 @@ export class ExternalAgentNativeService extends Service {
     return viewOfEntry(entry)
   }
 
-  /** Delete one GUI-managed runtime. Sessions bound to it must be closed first. */
+  /**
+   * Delete one GUI-managed runtime and unregister its virtual provider.
+   *
+   * Existing external sessions are history, not configuration: they keep
+   * running from their live runtime handles while the Host is up, and their
+   * durable bindings stay untouched. After a Host restart those sessions are
+   * no longer resumable (their launch definition is gone), which is the
+   * documented consequence of deleting a Harness.
+   */
   async deleteRuntime(id: string, expectedRevision?: number): Promise<void> {
     this.assertRegistryEditable(id)
-    await this.assertNoActiveBindings(id)
     await this.config.store.delete(id, expectedRevision)
     await this.refresh()
   }
@@ -284,18 +306,74 @@ export class ExternalAgentNativeService extends Service {
   }
 
   /**
-   * Discover the harness's own model values (ACP `configOptions` category
-   * `model`) through a short-lived probe session. For registry entries the
-   * discovered ids replace the declared list; config-managed runtimes only
-   * report the result (their declaration lives in the cordis config).
+   * Discover the harness's own model values and reasoning levels through a
+   * short-lived probe session. The result is REPORTED, not persisted: the
+   * registration form keeps it in its draft and saves it with the launch
+   * spec, so a probe can never overwrite the user's persisted configuration.
    */
   async discoverRuntimeModels(id: string, signal?: AbortSignal): Promise<ModelDiscoveryResult> {
     const definition = await this.definitionFor(id)
+    const result = await this.probeModels(definition, signal)
+    const configured = this.config.configured.find((entry) => String(entry.definition.id) === id)
+    if (configured === undefined) return result
+    return {
+      ...result,
+      notes: [
+        ...result.notes,
+        'this runtime is declared in the cordis config; discovered models cannot be persisted from the GUI',
+      ],
+    }
+  }
+
+  /**
+   * Discover models and reasoning levels for an unsaved launch spec, so the
+   * registration form can fill in the model list before the runtime exists.
+   * Nothing is persisted and no runtime definition is required.
+   * @param launch - draft command, arguments, and environment of the form.
+   * @param signal - caller cancellation.
+   * @returns the discovered models, reasoning levels, and diagnostics.
+   */
+  async discoverDraftModels(
+    launch: {
+      readonly command: string
+      readonly args?: readonly string[]
+      readonly env?: Readonly<Record<string, string>>
+      readonly envPolicy?: 'inherit' | 'minimal'
+      readonly passEnv?: readonly string[]
+      readonly flavor?: string
+    },
+    signal?: AbortSignal,
+  ): Promise<ModelDiscoveryResult> {
+    this.assertStarted()
+    const command = launch.command.trim()
+    if (command.length === 0) {
+      throw new RuntimeError('INVALID_INPUT', 'model discovery needs a launch command', {})
+    }
+    const definition: AgentDefinition = {
+      id: brandId<AgentDefinitionId>('draft'),
+      displayName: 'Draft harness',
+      runtimeId: brandId<AgentDefinition['runtimeId']>('acp'),
+      launch: {
+        command,
+        args: [...(launch.args ?? [])],
+        ...(launch.envPolicy === undefined ? {} : { envPolicy: launch.envPolicy }),
+        ...(launch.passEnv === undefined ? {} : { passEnv: [...launch.passEnv] }),
+        ...(launch.env === undefined ? {} : { env: { ...launch.env } }),
+      },
+      ...(launch.flavor === undefined ? {} : { flavor: launch.flavor }),
+    }
+    return this.probeModels(definition, signal)
+  }
+
+  /** Run one discovery probe under a bounded timeout. */
+  private async probeModels(
+    definition: AgentDefinition,
+    signal: AbortSignal | undefined,
+  ): Promise<ModelDiscoveryResult> {
+    this.assertStarted()
     const discover = this.config.discoverModels
     if (discover === undefined) {
-      throw new RuntimeError('UNSUPPORTED', 'model discovery is not available in this composition', {
-        details: { runtimeId: id },
-      })
+      throw new RuntimeError('UNSUPPORTED', 'model discovery is not available in this composition', {})
     }
     const controller = new AbortController()
     const onAbort = (): void => {
@@ -307,36 +385,7 @@ export class ExternalAgentNativeService extends Service {
       controller.abort()
     }, 60_000)
     try {
-      const result = await discover(definition, controller.signal)
-      const configured = this.config.configured.find((entry) => String(entry.definition.id) === id)
-      if (configured !== undefined) {
-        return {
-          models: result.models,
-          notes: [
-            ...result.notes,
-            'this runtime is declared in the cordis config; add the discovered models there to persist them',
-          ],
-        }
-      }
-      const entry = await this.config.store.get(id)
-      if (entry !== undefined && result.models.length > 0) {
-        await this.config.store.upsert(
-          {
-            id: entry.id,
-            displayName: entry.displayName,
-            command: entry.command,
-            args: entry.args,
-            env: entry.env,
-            ...(entry.flavor === undefined ? {} : { flavor: entry.flavor }),
-            enabled: entry.enabled,
-            models: result.models,
-            ...(entry.runtimeOptions === undefined ? {} : { runtimeOptions: entry.runtimeOptions }),
-          },
-          entry.revision,
-        )
-        await this.refresh()
-      }
-      return result
+      return await discover(definition, controller.signal)
     } finally {
       clearTimeout(timeout)
       signal?.removeEventListener('abort', onAbort)
@@ -351,6 +400,20 @@ export class ExternalAgentNativeService extends Service {
   /** Declared model ids for one virtual provider, or `undefined` when not routable. */
   declaredModels(providerId: string): readonly string[] | undefined {
     return this.routes.find((route) => route.providerId === providerId)?.models
+  }
+
+  /** Whether the id names a currently routable virtual provider. */
+  isRoutedProvider(providerId: string): boolean {
+    return this.routes.some((route) => route.providerId === providerId)
+  }
+
+  /**
+   * The last deployment default observed on a real (non-virtual) provider.
+   * Callers use it to restore the default after a selection that must never
+   * become one, such as a virtual label picked on an external session.
+   */
+  realDefault(): ModelSelection | undefined {
+    return this.captureDefault()
   }
 
   /** The current provider info list contributed to the native catalog. */
@@ -389,11 +452,17 @@ export class ExternalAgentNativeService extends Service {
         providerId: String(entry.definition.id),
         displayName: entry.definition.displayName,
         models: [...entry.models],
+        ...(entry.reasoning === undefined ? {} : { reasoning: entry.reasoning }),
       })
     }
     for (const entry of stored) {
       if (!entry.enabled || entry.models.length === 0) continue
-      routes.push({ providerId: entry.id, displayName: entry.displayName, models: [...entry.models] })
+      routes.push({
+        providerId: entry.id,
+        displayName: entry.displayName,
+        models: [...entry.models],
+        ...(entry.reasoning === undefined ? {} : { reasoning: entry.reasoning }),
+      })
     }
     routes.sort((left, right) => left.providerId.localeCompare(right.providerId))
     this.routes = routes
@@ -755,20 +824,6 @@ export class ExternalAgentNativeService extends Service {
     }
   }
 
-  private async assertNoActiveBindings(id: string): Promise<void> {
-    const bindings = await this.ctx.externalAgentDsh.listBindings()
-    const active = bindings.filter(
-      (binding) => binding.status === 'active' && String(binding.agentDefinitionId) === id,
-    )
-    if (active.length > 0) {
-      throw new RuntimeError(
-        'CONFLICT',
-        `runtime "${id}" is used by ${active.length} active external session(s); disable it instead of deleting it`,
-        { details: { runtimeId: id, sessions: active.length } },
-      )
-    }
-  }
-
   /** Fail closed once the owning fiber is disposed. */
   private assertStarted(): void {
     if (!this.started) throw new Error('externalAgentNative integration is not started')
@@ -795,6 +850,7 @@ function viewOfDefinition(entry: ConfiguredRuntime): RuntimeConfigView {
     ...(entry.definition.flavor === undefined ? {} : { flavor: entry.definition.flavor }),
     enabled: entry.enabled,
     models: [...entry.models],
+    ...(entry.reasoning === undefined ? {} : { reasoning: entry.reasoning }),
     source: 'config',
     editable: false,
   }
@@ -812,6 +868,7 @@ function viewOfEntry(entry: RuntimeConfigEntry): RuntimeConfigView {
     ...(entry.flavor === undefined ? {} : { flavor: entry.flavor }),
     enabled: entry.enabled,
     models: [...entry.models],
+    ...(entry.reasoning === undefined ? {} : { reasoning: entry.reasoning }),
     source: 'registry',
     editable: true,
     revision: entry.revision,

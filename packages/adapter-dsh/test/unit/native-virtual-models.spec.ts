@@ -27,6 +27,29 @@ describe('VirtualModelAdapter', () => {
     })
   })
 
+  it('exposes discovered reasoning levels on exact model resolution', async () => {
+    const adapter = new VirtualModelAdapter([
+      {
+        providerId: 'agy',
+        displayName: 'Antigravity',
+        models: ['gemini-4'],
+        reasoning: {
+          efforts: [
+            { id: 'low', name: 'Low' },
+            { id: 'high', name: 'High', description: 'More thinking' },
+          ],
+          defaultEffort: 'high',
+        },
+      },
+    ])
+    const resolved = await adapter.resolveModel('agy', 'gemini-4')
+    expect(resolved.reasoning?.efforts.map((effort) => effort.id)).toEqual(['low', 'high'])
+    expect(resolved.reasoning?.efforts[1]).toMatchObject({ name: 'High', description: 'More thinking' })
+    expect(resolved.reasoning?.defaultEffort).toBe('high')
+    // A route without discovery keeps the Effort row hidden.
+    expect((await new VirtualModelAdapter(ROUTES).resolveModel('devin', 'swe-2')).reasoning).toBeUndefined()
+  })
+
   it('returns empty listings for unknown providers and refuses unknown routes/models', async () => {
     const adapter = new VirtualModelAdapter(ROUTES)
     expect(await adapter.listModels('nope')).toEqual([])

@@ -36,7 +36,7 @@ Runtime 事件词表的真源是 `packages/contracts/src/events.ts`。DSH 侧的
 
 ## 4. 记录种类 → 投影 → 节点（M5 实现）
 
-`plugin-records.ts` 是唯一 `appendPluginRecord` 调用方，写七种 `plugin:dsh-ear/<kind>` ignorable 记录；`replay: true` 的回放 envelope 不落记录。
+`plugin-records.ts` 是唯一 `appendPluginRecord` 调用方，写八种 `plugin:dsh-ear/<kind>` ignorable 记录（`promotion` 写在被提升的原生会话，`handoff` 写在发起承接的外部会话）；`replay: true` 的回放 envelope 不落记录。
 
 | 记录 kind      | 承载的 RuntimeEvent                                                                 | `externalAgentRuntime` 投影字段                            | 会话日志节点（ConversationNodeDefinition）                         | Chat 视图 kind                                                             |
 | -------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------- |
@@ -47,6 +47,8 @@ Runtime 事件词表的真源是 `packages/contracts/src/events.ts`。DSH 侧的
 | `turn`         | `turn.ended`                                                                        | `lastTurnOutcome`                                          | `external-agent/turn-notice`（仅非 `completed`）                   | `external-notice`                                                          |
 | `permission`   | `permission.requested` / `permission.resolved`                                      | `pendingPermissions`                                       | 无（审批走原生 `approval/asked`/`decided` 审计对 → ApprovalPanel） | —                                                                          |
 | `output`       | `message.delta`、`reasoning.delta`、`tool.observed`、`plan.updated`                 | 无（`apply` 原样返回，token 流零投影成本）                 | `external-agent/message`、`/reasoning`、`/tool`、`/plan`           | `external-message`、`external-reasoning`、`external-tool`、`external-plan` |
+| `promotion`    | —（空白原生会话选择虚拟模型后写入的导航标记）                                       | `promotedSessionId`                                        | 无                                                                 | —                                                                          |
+| `handoff`      | —（外部会话跨边界选择后写入的导航标记；失败时带 `error`）                           | `handoffSessionId`、`handoffError`                         | 无                                                                 | —                                                                          |
 
 补充事实：
 

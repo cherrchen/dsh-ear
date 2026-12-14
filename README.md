@@ -127,7 +127,7 @@ pnpm verify:all         # 上面除 compat:check 外的完整链
 ## 已知限制
 
 - 插件未加载（卸载或兼容门禁拒绝）时，原生 factory 可 resume external Session——已知上游缺口，提案草案见 [upstream-proposals.md](./docs/reference/upstream-proposals.md)；安全审计与残余风险见 [security-audit.md](./docs/development/security-audit.md)。
-- 外部会话的原生模型选择器没有按会话隐藏的接缝：picker 仍可见但无可选模型，对其选择恒 `UNSUPPORTED`——模型/模式/强度请走会话配置弹窗（runtime 权威）。
+- 外部会话的原生模型选择器不再恒拒绝：选择普通模型会承接一个同工作区的新原生会话并导航过去，选择另一个 Harness 的模型会承接该 Harness 的新外部会话；当前外部会话保留在历史里，虚拟模型不会成为部署默认模型。模型与推理等级由 Harness 发现并在原生 picker 内选择，Harness 仍是其内部模型/模式配置的权威。
 - 真实 Agent 验证仅覆盖 macOS arm64：Devin / OpenCode 在 ACP 层与 G4 工具调用 VERIFIED，Antigravity 启动/会话 VERIFIED（G4 时模型额度耗尽 BLOCKED）；Codex / Claude Code / ZCode / Kimi / MiniMax / Gemini 未安装未验证，Windows / Linux 全部 `NOT VERIFIED`——逐项状态见[兼容矩阵](./docs/reference/agent-compatibility-matrix.md)。
 - 支持矩阵是精确版本 allowlist：宿主版本不在清单上、或核心包混装了不同版本时，被门禁的服务行**不启动**，组合退化为"没装这个插件"（[ADR-0001](./docs/decisions/ADR-0001-dsh-compat-contract.md)）。
 - 上游接缝没有 semver 承诺：升级车道只提供候选版本的证据，提升支持矩阵是人工决策。

@@ -33,6 +33,7 @@ import type {
   RuntimeSessionId,
 } from '@dsh-ear/contracts'
 import { ExternalAgent } from '../agent/external-agent.ts'
+import { applyHarnessSelection } from '../agent/harness-selection.ts'
 import { SessionRecordWriter } from '../persistence/plugin-records.ts'
 import type { OpenedBindingStore } from '../persistence/binding-store.ts'
 
@@ -51,6 +52,12 @@ export interface LifecycleDeps {
    * on the harness config option alone for same-runtime switches.
    */
   readonly declaredModels?: (providerId: string) => readonly string[] | undefined
+  /**
+   * Open a Session for a model an external session's harness does not serve.
+   * Supplied by the integration service; absent keeps cross-runtime switching
+   * unsupported.
+   */
+  readonly handoff?: (selection: ModelSelection, cwd: string | undefined) => Promise<string>
 }
 
 /** A fully published external agent plus its ordered teardown. */
@@ -107,6 +114,18 @@ export async function createExternalSession(
     sessionId: sessionId as unknown as RuntimeSessionId,
     host: { kind: 'dsh', ref: sessionId },
   })
+  if (request.modelSelection !== undefined) {
+    // The harness owns the actual model/effort vocabulary: write the user's
+    // pick before the first prompt, but never fail the session over it — the
+    // durable selection below is still the one the picker shows.
+    try {
+      await applyHarnessSelection(runtime, request.modelSelection)
+    } catch (error: unknown) {
+      deps.hostCtx.logger.warn(
+        `external session "${sessionId}": applying the selected model to the harness failed: ${String(error)}`,
+      )
+    }
+  }
   try {
     return await publishCreated(deps, {
       sessionId,
@@ -265,6 +284,7 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     records,
     ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
     ...(deps.declaredModels === undefined ? {} : { declaredModels: deps.declaredModels }),
+    ...(deps.handoff === undefined ? {} : { handoff: deps.handoff }),
   })
   let detachSession: (() => void) | undefined
   let detachAgent: (() => void) | undefined

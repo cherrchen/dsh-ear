@@ -38,6 +38,7 @@
 说明：
 
 - **stdio 列**：三个真实 Agent 均通告 `mcpCapabilities.http`，传输选择恒为 HTTP；stdio 代理路径由 fixture-agent（`FIXTURE_MCP_NO_HTTP=1`，packed host lane）与 `tool-bridge-mcp` 集成测试覆盖，未对真实 Agent 强制 stdio（`EAR_PREFER_STDIO=1` 诊断开关存在但未留存实机证据）。
+- **推理等级（`thought_level`）**：Devin 与 Antigravity 在 ACP `configOptions` 中通告 `thought_level`（本机 agy 实测 values 为 `low`/`medium`/`high`/`xhigh`，current 为 `high`）；OpenCode 1.18.32 只通告 `model`/`mode`，没有推理等级通道（2026-12-13 本机实测）。插件把 Harness 报告的 `thought_level` 暴露为原生模型选择器的 Effort 行；未报告时不显示。
 - **permission 列**：真实 Agent 的 OK 类 prompt 不触发权限请求；Devin / OpenCode 在 G4 MCP 工具调用前实测发出 `session/request_permission` 并被宿主应答 `allow-once`（§3 注）。
 - **UI E2E 列**：渲染路径与 Agent 无关（记录 fold → 节点 → 视图），fixture 覆盖全部节点类与交互；真实 Agent 的 UI 差异只可能来自其 ACP 事件内容（§2 能力已逐项验证）。
 - **未安装 Agent**：Codex / Claude Code 的 npm ACP 适配器存在但需用户登录授权；ZCode / Kimi Code / MiniMax Code / Gemini 未安装未调查——一律 `NOT VERIFIED`，本矩阵不推断。
@@ -95,7 +96,7 @@ G4 期间新确认的 permission 事实：Devin 与 OpenCode 在调用 MCP 工�
 
 ## 4. Native UI 与 Browser E2E（G5，2026-12-12，macOS arm64）
 
-方法：`pnpm test:e2e`（opt-in，Playwright + 缓存 Chromium）在真实 `web` profile 上验证完整浏览器交互。E2E 使用 **ACP fixture agent**（`tests/e2e/external-session.spec.ts`，7 场景全绿）：经 UI 创建外部会话 → 原生 composer 提示 → 流式 assistant 消息 + harness 报告的 reasoning + plan + 工具卡片（diff + terminal 引用）渲染 → 原生 ApprovalPanel 应答（approve→`allow_once`，reject→`reject_once`）→ 停止慢回合 → cancelled 通知 → 原生会话共存 → 页面重载历史重放一致节点 → host 重启后重开续聊。另覆盖：dock Settings 入口的配置弹窗往返（fixture 持久化存储为准）、原生模型选择器在外部会话下为空。截图与 trace 在 `artifacts/e2e/<date>/`（gitignored）。
+方法：`pnpm test:e2e`（opt-in，Playwright + 缓存 Chromium）在真实 `web` profile 上验证完整浏览器交互。E2E 使用 **ACP fixture agent**（`tests/e2e/external-session.spec.ts`，7 场景全绿）：经 UI 创建外部会话 → 原生 composer 提示 → 流式 assistant 消息 + harness 报告的 reasoning + plan + 工具卡片（diff + terminal 引用）渲染 → 原生 ApprovalPanel 应答（approve→`allow_once`，reject→`reject_once`）→ 停止慢回合 → cancelled 通知 → 原生会话共存 → 页面重载历史重放一致节点 → host 重启后重开续聊。另覆盖：dock Settings 入口的配置弹窗往返（fixture 持久化存储为准）、原生模型选择器在外部会话下为空、设置页注册/获取模型/编辑/删除（`external-harness-settings.spec.ts`，含 150 个模型的大目录往返）。截图与 trace 在 `artifacts/e2e/<date>/`（gitignored）。
 
 | Agent                                              | Browser UI（M5/G5）                    | 状态                    | 备注                                                                                   |
 | -------------------------------------------------- | -------------------------------------- | ----------------------- | -------------------------------------------------------------------------------------- |

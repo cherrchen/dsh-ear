@@ -10,8 +10,10 @@
  *    ExternalAgent session (binding created, projection carries the new id,
  *    deployment default restored);
  * 3. the native prompt/cancel path drives the external harness;
- * 4. same-runtime model switches map onto the harness config option, while
- *    cross-runtime and non-blank native switches fail closed;
+ * 4. the selected model AND reasoning level are applied to the harness, a
+ *    same-runtime switch maps both onto the harness config options, a picker
+ *    selection outside the harness hands off to another Session, and a
+ *    non-blank native switch still fails closed;
  * 5. a host restart resumes the SAME external session and keeps prompting;
  * 6. the legacy `createExternalSession` Remote entry still works.
  *
@@ -95,6 +97,15 @@ function agentYaml(id: string, tag: string): string {
     '        models:',
     '          - fast',
     '          - smart',
+    '        reasoning:',
+    '          efforts:',
+    '            - id: low',
+    '              name: Low',
+    '            - id: medium',
+    '              name: Medium',
+    '            - id: high',
+    '              name: High',
+    '          defaultEffort: medium',
     '',
   ].join('\n')
 }
@@ -167,7 +178,10 @@ describe('native model routing on a real DSH host', () => {
     const sc = sessionController(ctx)
     const catalog = (await sc.modelCatalog()) as {
       default: { provider: string; model: string }
-      groups: { id: string; models: { id: string }[] }[]
+      groups: {
+        id: string
+        models: { id: string; reasoning?: { efforts: { id: string; name: string }[] } }[]
+      }[]
     }
     state.defaultBefore = catalog.default
     const group = catalog.groups.find((entry) => entry.id === RUNTIME_ID)
@@ -176,6 +190,9 @@ describe('native model routing on a real DSH host', () => {
     )
     expect(group, 'virtual provider group').toBeDefined()
     expect(group?.models.map((model) => model.id)).toEqual(['fast', 'smart'])
+    // Declared reasoning levels reach the native Effort row through the LLM
+    // adapter, so the picker can offer them for the virtual model.
+    expect(group?.models[0]?.reasoning?.efforts.map((effort) => effort.id)).toEqual(['low', 'medium', 'high'])
     expect(catalog.groups.find((entry) => entry.id === RUNTIME2_ID)).toBeDefined()
 
     const workspace = (await workspaceController(ctx).create({ path: workdir })) as {
@@ -192,7 +209,12 @@ describe('native model routing on a real DSH host', () => {
     state.nativeSessionId = native.sessionId
     expect(agents(ctx).get(native.sessionId), 'native agent exists before promotion').toBeDefined()
 
-    await sc.selectModel({ sessionId: native.sessionId, provider: RUNTIME_ID, model: 'fast' })
+    await sc.selectModel({
+      sessionId: native.sessionId,
+      provider: RUNTIME_ID,
+      model: 'smart',
+      reasoningEffort: 'high',
+    })
 
     await waitFor('promotion binding', async () => {
       const bindings = (await remote.listBindings({}, sig())) as { agentDefinitionId: string }[]
@@ -216,14 +238,34 @@ describe('native model routing on a real DSH host', () => {
     const values = await projections(ctx, state.externalSessionId!)
     const external = values.externalAgentRuntime as
       { isExternal?: boolean; agentDefinitionId?: string } | undefined
-    const modelSelection = values.modelSelection as { next?: { provider: string; model: string } } | undefined
+    const modelSelection = values.modelSelection as
+      { next?: { provider: string; model: string; reasoningEffort?: string } } | undefined
     console.log(
       `[native-model] promoted E=${state.externalSessionId} projection=${JSON.stringify(external)} ` +
         `selection=${JSON.stringify(modelSelection)}`,
     )
     expect(external?.isExternal).toBe(true)
     expect(external?.agentDefinitionId).toBe(RUNTIME_ID)
-    expect(modelSelection?.next).toMatchObject({ provider: RUNTIME_ID, model: 'fast' })
+    expect(modelSelection?.next).toMatchObject({
+      provider: RUNTIME_ID,
+      model: 'smart',
+      reasoningEffort: 'high',
+    })
+
+    // The promotion wrote the pick to the harness: the fixture starts on
+    // `fast`/`medium`, so both options must now report the selected values.
+    await waitFor('harness selection applied at creation', async () => {
+      const latest = await projections(ctx, state.externalSessionId!)
+      const projection = latest.externalAgentRuntime as
+        { configOptions?: { id: string; category?: string; currentValue: string }[] } | undefined
+      // The fixture announces its reasoning option as id "effort"; match by
+      // the ACP category so the assertion does not depend on the harness's id.
+      const valueOf = (id: string, category?: string) =>
+        projection?.configOptions?.find(
+          (option) => option.id === id || (category !== undefined && option.category === category),
+        )?.currentValue
+      return valueOf('model') === 'smart' && valueOf('effort', 'thought_level') === 'high'
+    })
 
     // The deployment default must not be overwritten by the virtual model.
     await waitFor('default restored', () => {
@@ -251,23 +293,28 @@ describe('native model routing on a real DSH host', () => {
     expect(Object.keys(store.sessions)).toHaveLength(1)
   }, 300_000)
 
-  it('maps a same-runtime model switch onto the harness config option', async () => {
+  it('maps a same-runtime model and effort switch onto the harness config options', async () => {
     const ctx = hosts[0]!.ctx
     const sc = sessionController(ctx)
-    await sc.selectModel({ sessionId: state.externalSessionId!, provider: RUNTIME_ID, model: 'smart' })
+    await sc.selectModel({
+      sessionId: state.externalSessionId!,
+      provider: RUNTIME_ID,
+      model: 'fast',
+      reasoningEffort: 'low',
+    })
     await waitFor('selection projection updated', async () => {
       const values = await projections(ctx, state.externalSessionId!)
-      return (values.modelSelection as { next?: { model?: string } } | undefined)?.next?.model === 'smart'
+      return (values.modelSelection as { next?: { model?: string } } | undefined)?.next?.model === 'fast'
     })
     await waitFor('harness config applied', async () => {
       const values = await projections(ctx, state.externalSessionId!)
       const projection = values.externalAgentRuntime as
-        { configOptions?: { id: string; currentValue: string }[] } | undefined
-      return (
-        projection?.configOptions?.some(
-          (option) => option.id === 'model' && option.currentValue === 'smart',
-        ) === true
-      )
+        { configOptions?: { id: string; category?: string; currentValue: string }[] } | undefined
+      const valueOf = (id: string, category?: string) =>
+        projection?.configOptions?.find(
+          (option) => option.id === id || (category !== undefined && option.category === category),
+        )?.currentValue
+      return valueOf('model') === 'fast' && valueOf('effort', 'thought_level') === 'low'
     })
     const values = await projections(ctx, state.externalSessionId!)
     console.log(
@@ -277,12 +324,36 @@ describe('native model routing on a real DSH host', () => {
     )
   }, 300_000)
 
-  it('refuses cross-runtime switches and non-blank native switches', async () => {
+  it('hands off cross-runtime switches and still refuses non-blank native switches', async () => {
     const ctx = hosts[0]!.ctx
     const sc = sessionController(ctx)
-    await expect(
-      sc.selectModel({ sessionId: state.externalSessionId!, provider: RUNTIME2_ID, model: 'fast' }),
-    ).rejects.toMatchObject({ code: 'session/model-unavailable' })
+    const bindingsBefore = ((await externalRemote(ctx).listBindings({}, sig())) as unknown[]).length
+    const picked = await sc.selectModel({
+      sessionId: state.externalSessionId!,
+      provider: RUNTIME2_ID,
+      model: 'fast',
+    })
+    expect(picked.selected).toMatchObject({ provider: RUNTIME2_ID, model: 'fast' })
+
+    // The selection opens a session for the other harness and records the
+    // marker the browser navigates on; the current session keeps its harness.
+    await waitFor('handoff marker written', async () => {
+      const events = (await readAllEvents(ctx, sc, state.externalSessionId!)) as {
+        type: string
+        data: unknown
+      }[]
+      return events.some((event) => {
+        if (event.type !== 'plugin:dsh-ear/handoff') return false
+        const data = event.data as { sessionId?: string }
+        return typeof data.sessionId === 'string' && data.sessionId.length > 0
+      })
+    })
+    await waitFor('handoff binding created', async () => {
+      const bindings = (await externalRemote(ctx).listBindings({}, sig())) as {
+        agentDefinitionId: string
+      }[]
+      return bindings.length === bindingsBefore + 1
+    })
 
     // Let the deployment default settle back to a real provider before the
     // native session is created, so its prompt path is deterministic.

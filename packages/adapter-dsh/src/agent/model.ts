@@ -38,8 +38,13 @@ export interface ExternalModelHooks {
     readonly currentValue: string
     readonly values: readonly { readonly value: string }[]
   }[]
-  /** Append a durable `model/selection` event and apply the harness switch. */
-  readonly apply: (selection: ModelSelection, option: { readonly id: string }) => void
+  /** Record the durable `model/selection` and apply it to the harness. */
+  readonly apply: (selection: ModelSelection) => void
+  /**
+   * Open a Session for a model this harness does not serve (a native model or
+   * another harness). Absent keeps cross-runtime selection unsupported.
+   */
+  readonly handoff?: (selection: ModelSelection) => void
 }
 
 /**
@@ -54,6 +59,10 @@ export function createExternalModel(hooks: ExternalModelHooks): Model {
     },
     select(selection: ModelSelection): void {
       if (selection.provider !== hooks.providerId) {
+        if (hooks.handoff !== undefined) {
+          hooks.handoff(selection)
+          return
+        }
         throw unsupported(
           'model.select',
           `cross-runtime model switching is not supported: this external session is routed to "${hooks.providerId}"`,
@@ -66,12 +75,21 @@ export function createExternalModel(hooks: ExternalModelHooks): Model {
           `model "${selection.model}" is not declared by external runtime "${hooks.providerId}"`,
         )
       }
-      const option = hooks.configOptions().find((entry) => entry.category === 'model' || entry.id === 'model')
+      const options = hooks.configOptions()
+      const option = options.find((entry) => entry.category === 'model' || entry.id === 'model')
       if (option === undefined) {
-        throw unsupported(
-          'model.select',
-          `external runtime "${hooks.providerId}" advertises no model configuration option`,
-        )
+        // No options at all means the runtime is detached: record the pick now
+        // and let the agent apply it when the attach advertises the harness
+        // configuration. A harness that does advertise options but no model
+        // option is a real "this harness cannot switch models" answer.
+        if (options.length > 0) {
+          throw unsupported(
+            'model.select',
+            `external runtime "${hooks.providerId}" advertises no model configuration option`,
+          )
+        }
+        hooks.apply(selection)
+        return
       }
       if (!option.values.some((value) => value.value === selection.model)) {
         throw unsupported(
@@ -79,7 +97,7 @@ export function createExternalModel(hooks: ExternalModelHooks): Model {
           `external runtime "${hooks.providerId}" does not offer model "${selection.model}" in "${option.id}"`,
         )
       }
-      hooks.apply(selection, option)
+      hooks.apply(selection)
     },
   }
 }

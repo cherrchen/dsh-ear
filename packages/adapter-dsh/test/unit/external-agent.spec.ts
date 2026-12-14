@@ -30,6 +30,7 @@ function harness(
     configOptions?: unknown
     modelSelection?: { provider: string; model: string }
     declaredModels?: (provider: string) => readonly string[] | undefined
+    handoff?: (selection: unknown, cwd: string | undefined) => Promise<string>
   } = {},
 ) {
   const host = createFakeCordisContext()
@@ -51,6 +52,7 @@ function harness(
     records: new SessionRecordWriter(session),
     ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
     ...(options.declaredModels === undefined ? {} : { declaredModels: options.declaredModels }),
+    ...(options.handoff === undefined ? {} : { handoff: options.handoff }),
   })
   return { host, session, inboxState, appended, runtime, agent }
 }
@@ -64,6 +66,19 @@ const MODEL_CONFIG = [
     values: [
       { value: 'fast', name: 'Fast' },
       { value: 'smart', name: 'Smart' },
+    ],
+  },
+]
+
+const EFFORT_CONFIG = [
+  {
+    id: 'thought_level',
+    name: 'Thinking Level',
+    category: 'thought_level',
+    currentValue: 'low',
+    values: [
+      { value: 'low', name: 'Low' },
+      { value: 'high', name: 'High' },
     ],
   },
 ]
@@ -742,6 +757,62 @@ describe('ExternalAgent model routing (Phase B)', () => {
     await flush()
     expect(runtime.configSet).toEqual([{ optionId: 'model', value: 'smart' }])
     expect(agent.model.current()).toEqual({ provider: 'def-1', model: 'smart' })
+  })
+
+  it('applies a reasoning level together with the model', async () => {
+    const { runtime, agent } = modelHarness({ configOptions: [...MODEL_CONFIG, ...EFFORT_CONFIG] })
+    agent.model.select({ provider: 'def-1', model: 'smart', reasoningEffort: 'high' as never })
+    await flush()
+    expect(runtime.configSet).toEqual([
+      { optionId: 'model', value: 'smart' },
+      { optionId: 'thought_level', value: 'high' },
+    ])
+    expect(agent.model.current()).toMatchObject({ model: 'smart', reasoningEffort: 'high' })
+  })
+
+  it('retries a selection a detached harness could not accept before the next submit', async () => {
+    const { runtime, agent } = modelHarness({ configOptions: [] })
+    agent.model.select({ provider: 'def-1', model: 'smart' })
+    await flush()
+    expect(runtime.configSet).toEqual([])
+    // The attach performed for the next turn advertises its options.
+    runtime.configOptionsValue = [...MODEL_CONFIG] as never
+    agent.followup(textMessage('go'))
+    await flush()
+    expect(runtime.configSet).toEqual([{ optionId: 'model', value: 'smart' }])
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush(6)
+  })
+
+  it('routes a cross-runtime selection through the handoff hook instead of failing', async () => {
+    const handed: unknown[] = []
+    const { agent } = modelHarness({
+      handoff: async (selection) => {
+        handed.push(selection)
+        return 'session-2'
+      },
+    })
+    expect(() => agent.model.select({ provider: 'deepseek-official', model: 'deepseek-flash' })).not.toThrow()
+    await flush(6)
+    expect(handed).toEqual([{ provider: 'deepseek-official', model: 'deepseek-flash' }])
+    // The external session keeps routing to its own harness until the browser
+    // navigates to the opened Session.
+    expect(agent.model.current()).toBeUndefined()
+  })
+
+  it('records a handoff failure and keeps the external session usable', async () => {
+    const { host, agent } = modelHarness({
+      handoff: async () => {
+        throw new Error('spawn failed')
+      },
+    })
+    agent.model.select({ provider: 'deepseek-official', model: 'deepseek-flash' })
+    await flush(6)
+    expect(
+      host.logger.calls.some(
+        (call) => call.level === 'warn' && call.message.includes('handoff to "deepseek-official'),
+      ),
+    ).toBe(true)
   })
 
   it('ignores a repeated identical selection', () => {

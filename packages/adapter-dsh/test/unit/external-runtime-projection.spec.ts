@@ -364,6 +364,36 @@ describe('promotion marker (native → external session)', () => {
   })
 })
 
+describe('handoff marker (external → native session)', () => {
+  it('exposes the session the external session handed off to', () => {
+    const state = apply(
+      def.init(),
+      record('handoff', { sessionId: 'session-2', provider: 'deepseek-official', model: 'deepseek-flash' }),
+    )
+    expect(state.handoffSessionId).toBe('session-2')
+    expect(state.handoffError).toBeUndefined()
+    expect(externalAgentRuntimeProjectionSchema.parse(state)).toBeDefined()
+  })
+
+  it('records a failure message instead of a target', () => {
+    const state = apply(
+      def.init(),
+      record('handoff', { error: 'harness refused', provider: 'p', model: 'm' }),
+    )
+    expect(state.handoffError).toBe('harness refused')
+    expect(state.handoffSessionId).toBeUndefined()
+    expect(apply(state, record('handoff', { error: 'harness refused' }, 2))).toBe(state)
+  })
+
+  it('is referentially stable and ignores malformed markers', () => {
+    const handed = apply(def.init(), record('handoff', { sessionId: 'session-2' }))
+    expect(apply(handed, record('handoff', { sessionId: 'session-2' }, 2))).toBe(handed)
+    expect(apply(handed, record('handoff', {}, 3))).toBe(handed)
+    expect(apply(handed, record('handoff', { sessionId: '' }, 4))).toBe(handed)
+    expect(apply(handed, record('handoff', { error: '' }, 5))).toBe(handed)
+  })
+})
+
 describe('defensive folds', () => {
   it('ignores incomplete records instead of inventing state', () => {
     const state = def.init()

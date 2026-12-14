@@ -5,7 +5,7 @@
  * services mounted as plugin rows, and ordered teardown.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandId } from '@dsh-ear/contracts'
 import type { AgentDefinition, AgentDefinitionId } from '@dsh-ear/contracts'
@@ -198,6 +198,14 @@ describe('apply()', () => {
           passEnv: ['HTTP_PROXY'],
           flavor: 'codex',
           runtimeOptions: { nested: { a: 1 } },
+          models: ['fast', 'smart'],
+          reasoning: {
+            efforts: [
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High', description: 'More thinking' },
+            ],
+            defaultEffort: 'high',
+          },
         },
         {
           id: 'agy',
@@ -254,6 +262,22 @@ describe('apply()', () => {
       'agy',
       'kimi',
     ])
+    // Declared reasoning levels reach the runtime route in contract shape
+    // (no `undefined` optional properties); absent declarations stay absent.
+    expect(nativeConfig.configured[0]).toMatchObject({
+      models: ['fast', 'smart'],
+      reasoning: {
+        efforts: [
+          { id: 'low', name: 'Low' },
+          { id: 'high', name: 'High', description: 'More thinking' },
+        ],
+        defaultEffort: 'high',
+      },
+    })
+    expect(
+      (nativeConfig.configured[0] as { reasoning?: { efforts: readonly object[] } }).reasoning?.efforts[0],
+    ).not.toHaveProperty('description')
+    expect(nativeConfig.configured[1]).not.toHaveProperty('reasoning')
     expect(nativeConfig.discoverModels).toBeTypeOf('function')
     // The product catalog is what the Settings dropdown offers after detection.
     expect(nativeConfig.knownHarnesses.map((entry) => entry.id)).toEqual([
@@ -333,7 +357,12 @@ describe('createAcpModelDiscovery', () => {
   }
 
   function runtimePort(options: {
-    configOptions?: { id: string; category?: string; values: { value: string }[] }[]
+    configOptions?: {
+      id: string
+      category?: string
+      currentValue?: string
+      values: { value: string; name?: string; description?: string }[]
+    }[]
     failConnect?: boolean
     failCreate?: boolean
   }) {
@@ -395,8 +424,94 @@ describe('createAcpModelDiscovery', () => {
       new AbortController().signal,
     )
     expect(result.models).toEqual(['fast', 'smart'])
-    expect(result.notes).toEqual([])
+    expect(result.reasoning).toBeUndefined()
+    expect(result.notes.join(' ')).toContain('no reasoning levels')
     expect(calls).toEqual({ connect: 1, create: 1, sessionClose: 1, connectionClose: 1 })
+  })
+
+  it('reports reasoning levels from the harness thought_level option', async () => {
+    const { port } = runtimePort({
+      configOptions: [
+        { id: 'model', category: 'model', values: [{ value: 'swe-2', name: 'SWE 2' }] },
+        {
+          id: 'thought_level',
+          category: 'thought_level',
+          currentValue: 'high',
+          values: [
+            { value: 'low', name: 'Low' },
+            { value: 'high', name: 'High', description: 'More thinking' },
+          ],
+        },
+      ],
+    })
+    const discover = createAcpModelDiscovery(host, () => port)
+    const result = await discover(
+      {
+        id: 'devin' as never,
+        displayName: 'Devin',
+        runtimeId: 'acp' as never,
+        launch: { command: 'devin', args: [] },
+      },
+      new AbortController().signal,
+    )
+    expect(result.models).toEqual(['swe-2'])
+    expect(result.reasoning).toEqual({
+      efforts: [
+        { id: 'low', name: 'Low' },
+        { id: 'high', name: 'High', description: 'More thinking' },
+      ],
+      defaultEffort: 'high',
+    })
+    expect(result.notes).toEqual([])
+  })
+
+  it('waits for asynchronously listed models before reporting the catalog', async () => {
+    const options: {
+      id: string
+      category?: string
+      currentValue?: string
+      values: { value: string; name?: string }[]
+    }[] = [{ id: 'model', category: 'model', currentValue: '', values: [] }]
+    const { port } = runtimePort({ configOptions: options })
+    const discover = createAcpModelDiscovery(host, () => port)
+    const pending = discover(
+      {
+        id: 'devin' as never,
+        displayName: 'Devin',
+        runtimeId: 'acp' as never,
+        launch: { command: 'devin', args: [] },
+      },
+      new AbortController().signal,
+    )
+    setTimeout(() => {
+      options[0]!.values = [{ value: 'fast', name: 'Fast' }]
+    }, 20)
+    await expect(pending).resolves.toMatchObject({ models: ['fast'] })
+  })
+
+  it('stops waiting and reports an empty catalog when no model ever appears', async () => {
+    const { port } = runtimePort({
+      configOptions: [{ id: 'model', category: 'model', currentValue: '', values: [] }],
+    })
+    const discover = createAcpModelDiscovery(host, () => port)
+    vi.useFakeTimers()
+    try {
+      const pending = discover(
+        {
+          id: 'devin' as never,
+          displayName: 'Devin',
+          runtimeId: 'acp' as never,
+          launch: { command: 'devin', args: [] },
+        },
+        new AbortController().signal,
+      )
+      await vi.advanceTimersByTimeAsync(6_000)
+      const result = await pending
+      expect(result.models).toEqual([])
+      expect(result.notes.join(' ')).toContain('listed no models')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reports manual declaration when the harness advertises no model option', async () => {
@@ -412,7 +527,7 @@ describe('createAcpModelDiscovery', () => {
       new AbortController().signal,
     )
     expect(result.models).toEqual([])
-    expect(result.notes.join(' ')).toContain('declare model ids manually')
+    expect(result.notes.join(' ')).toContain('advertises no model config option')
   })
 
   it('closes the connection when the probe session cannot be created', async () => {

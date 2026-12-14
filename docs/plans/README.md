@@ -41,7 +41,9 @@ completed/
 
 ## 当前状态
 
-active：暂无。
+active：
+
+- [2026-12-13-external-harness-settings-and-model-selection.md](./active/2026-12-13-external-harness-settings-and-model-selection.md) — 外部 Harness 设置页重做、模型/推理等级发现与跨边界切换交接（进行中）。
 
 completed：
 

@@ -216,6 +216,50 @@ describe('createExternalSession', () => {
     expect(env.runtimeHandle.closed).toBe(1)
     expect(env.sessions.prepared).toHaveLength(1) // prepare ran; initialize failed
   })
+
+  it('publishes without a persistence handle when persistence is absent', async () => {
+    const env = createFakeLifecycleEnv()
+    const d = deps(env)
+    const live = await createExternalSession(
+      { ...d, persistence: undefined },
+      {
+        agentId: brandId<AgentDefinitionId>('def-1'),
+        cwd: '/work',
+        sessionId: SessionId('external-nopersist'),
+      },
+    )
+    expect(String(live.session.id)).toBe('external-nopersist')
+    expect(env.persistence.created).toHaveLength(0)
+  })
+
+  it('contains a harness rejection when applying the picked model and still publishes', async () => {
+    const env = createFakeLifecycleEnv()
+    env.runtimeHandle.configOptionsValue = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        currentValue: 'fast',
+        values: [
+          { value: 'fast', name: 'Fast' },
+          { value: 'smart', name: 'Smart' },
+        ],
+      },
+    ] as never
+    env.runtimeHandle.configSetError = new Error('harness refused')
+    const live = await createExternalSession(deps(env), {
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+      sessionId: SessionId('external-apply-fail'),
+      modelSelection: { provider: 'devin', model: 'smart' },
+    })
+    expect(String(live.session.id)).toBe('external-apply-fail')
+    expect(
+      env.host.logger.calls.some(
+        (call) => call.level === 'warn' && call.message.includes('applying the selected model'),
+      ),
+    ).toBe(true)
+  })
 })
 
 describe('resumeExternalSession', () => {
@@ -257,6 +301,24 @@ describe('resumeExternalSession', () => {
     })
     expect(options.eventState).toBe('detached')
     expect(env.agents.announced).toEqual([{ agent: live.agent, source: 'resume' }])
+    expect(live.agent).toBeInstanceOf(ExternalAgent)
+  })
+
+  it('repairs an interrupted turn with synthetic closers before publishing', async () => {
+    const env = createFakeLifecycleEnv()
+    const sessionId = SessionId('external-resume-interrupted')
+    env.bindings.records.set(sessionId, binding(sessionId))
+    env.persistence.nextHandle = createFakePersistenceHandle({
+      id: sessionId,
+      header: { cwd: '/work', agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
+      events: [{ type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } }],
+    })
+    const live = await resumeExternalSession(deps(env), sessionId)
+    expect(env.persistence.handles[0]?.appendedEvents.length).toBeGreaterThan(0)
+    const options = env.sessions.prepared[0]?.options as {
+      seed?: { type?: string }[]
+    }
+    expect(options.seed?.some((event) => event.type === 'turn/end')).toBe(true)
     expect(live.agent).toBeInstanceOf(ExternalAgent)
   })
 

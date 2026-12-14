@@ -10,7 +10,7 @@
 
 有两条路径，最终合并成同一份 Harness 目录：
 
-1. **GUI 设置页**（推荐）：Settings →「Harnesses / 外部 Harness」→ 注册 Harness。表单使用 DSH 原生设置控件；**本机已安装的已知 Harness 会自动出现在下拉框**（Devin、opencode、Antigravity/agy、Gemini CLI、Claude Code、Codex 的 ACP 入口），选择后自动填好命令与参数；也可以选「自定义命令」手动填写。其余字段（显示名 / 环境变量策略与透传名 / 自定义环境变量 / 声明模型）可按需修改，并可随时编辑、启停、删除、做连接检测与模型发现。GUI 条目持久化在 Host 的 `$DSH_HOME/storages/` 下，环境变量的**值只保存在 Host**（浏览器只看得到键名，编辑时留空即保留原值）。
+1. **GUI 设置页**（推荐）：Settings →「外部 Harness」→「注册 Harness」。表单使用 DSH 原生控件：从已安装的已知 Harness 预设中选择（Devin、opencode、Antigravity/agy、Gemini CLI、Claude Code、Codex 的 ACP 入口），预设会自动填好 id、显示名、启动命令与参数，以及该 Harness 的凭据变量（如 Gemini 的 `GEMINI_API_KEY`）；也可以选「自定义命令」手动填写。**模型不再手填**：点「获取模型」从 Harness 的 ACP 配置项读取模型与推理等级（只读展示，保存时一并写入），列表行只保留启用/编辑/删除；环境变量策略、透传变量与 `KEY=VALUE` 收在「高级设置」里。GUI 条目持久化在 Host 的 `$DSH_HOME/storages/` 下，环境变量的**值只保存在 Host**（浏览器只看得到键名，编辑时留空即保留原值；已保存变量按名合并，不会因只改一个变量而丢失其它值）。**删除**只移除该 Harness 的启动定义与虚拟 provider 路由，不会关闭或删除已经生成的会话——它们在本次 Host 运行期间仍可继续，Host 重启后不可再恢复（历史仍可查看）；想保留可恢复性请改用停用（见 [ADR-0012](../decisions/ADR-0012-deleting-harness-not-blocked-by-sessions.md)）。
 
    自动识别只检查可执行文件是否在 Host 的 `PATH` 上，**不执行** Harness、也不验证登录状态；未识别到的 Harness 用「自定义命令」注册即可。「重新识别」会在安装后刷新列表。
 
@@ -42,11 +42,11 @@
 外部会话不再有独立创建入口，走**原生「新建聊天」+ 原生模型选择器**：
 
 1. 在目标 workspace 点「新建聊天」，得到原生空白会话；
-2. 打开原生模型选择器，选择 `<harness>/<model>`（例如 `devin/swe-2`）。这些虚拟模型来自已启用 Harness 的声明或发现结果；
+2. 打开原生模型选择器，选择 `<harness>/<model>`（例如 `devin/swe-2`）。这些虚拟模型来自已启用 Harness 的「获取模型」发现结果（GUI 注册表）或 `agents[]` 的显式声明（cordis 配置）；Harness 报告的推理等级（ACP `thought_level`，如 Devin/Antigravity）会出现在同一选择器的 Effort 行，选择后写入 Harness；
 3. 选择后 Host 会在**同一工作目录**创建 ExternalAgent 会话，浏览器自动切换过去，空白原生壳被归档。之后一切与普通 DSH 会话相同；
 4. 部署默认模型**不会**被虚拟模型覆盖；选择虚拟模型后默认值会自动恢复。
 
-> 语义边界：只有**空白**原生会话可以这样提升。在已聊过的原生会话里选择虚拟模型会被回退（不切换、不产生外部会话），跨 Harness 选择同样被拒绝——这是刻意 fail closed 的「未定义切换」语义（见 [ADR-0009](../decisions/ADR-0009-native-session-integration.md)）。
+> 语义边界：只有**空白**原生会话可以这样提升。在已聊过的原生会话里选择虚拟模型会被回退（不切换、不产生外部会话）——这是刻意 fail closed 的「未定义切换」语义（见 [ADR-0009](../decisions/ADR-0009-native-session-integration.md)）。反过来，在外部会话里选择外部模型以外的模型（普通模型或另一个 Harness 的模型）不再报错：Host 会承接一个新会话并导航过去（普通模型 → 同工作区的新原生会话；另一个 Harness → 该 Harness 的新外部会话），当前外部会话保留在历史里；虚拟模型不会成为部署默认模型（见 [ADR-0011](../decisions/ADR-0011-cross-boundary-model-handoff.md)）。
 
 ## 3. 对话体验
 
@@ -74,7 +74,7 @@ Harness 发起 `session/request_permission` 时，请求经宿主审批桥进入
 
 - **入口**：composer 上方提示条的 **Settings** 按钮（任何时候可用），或会话头部徽标的齿轮（非空白会话）。
 - **生效方式**：选择即经 Remote → runtime → ACP `session/set_config_option` 下发；Harness 回报 `config.updated` 后界面自动刷新。
-- **原生模型选择器**：外部会话的 picker 显示创建时选择的 `<runtime>/<model>`。**同一 Runtime 内**换模型会映射到 Harness 自己的 model config option（投影随 `config.updated` 刷新）；选择其他 Runtime 的模型或原生模型会得到 `session/model-unavailable` —— 外部 Runtime 的配置权威不会被覆盖。
+- **原生模型选择器**：外部会话的 picker 显示当前 `<runtime>/<model>` 与其推理等级。**同一 Runtime 内**换模型/推理等级会映射到 Harness 自己的 `model`/`thought_level` config option（投影随 `config.updated` 刷新）；选择其他 Runtime 的模型或普通模型会承接一个新会话并导航（见 §2 语义边界），不会原地改写当前会话的驱动。外部 Runtime 对其内部模型/模式的权威不被覆盖。
 - **虚拟模型只作路由标识**：它们永远不进行推理；所选 Runtime/Harness 负责真实模型调用。若 Harness 只用 CLI 参数（而非 config option）控制模型，请把模型值声明为该 Runtime 的虚拟模型，并在启动参数里固定；同 Runtime 换模型将不可用（`UNSUPPORTED`）。
 
 ## 6. 工具贡献（可选）
@@ -89,12 +89,12 @@ Harness 发起 `session/request_permission` 时，请求经宿主审批桥进入
 - **能力因 Agent 而异**：resume 策略（`resume`/`load`）、config options、MCP http/stdio 支持都以各 Agent 实测为准——查[兼容矩阵](../reference/agent-compatibility-matrix.md)，未验证组合标 `NOT VERIFIED`。
 - **冷取消**：宿主冷会话上的原生 `session.cancel` 返回 `session/not-found`（上游 cancel 不做冷恢复）。
 - **插件缺席窗口**：插件未加载时 veto 监听器不存在，原生 resume 理论上可接管外部会话（上游缺口，见 [upstream-proposals](../reference/upstream-proposals.md)）。
-- **跨边界切换未定义**：原生会话 ↔ 外部会话、不同外部 Runtime 之间的切换不定义且被拒绝；需另行形成 RDR。
+- **跨边界切换是“承接”而非原地切换**：外部会话里选普通模型或其他 Harness 的模型会打开新会话，原会话保留历史；虚拟模型永不成部署默认（承接后 Host 会恢复上一条真实默认）。原生会话 → 外部仍只允许 blank 会话的提升。
 
 ## 排障
 
-- **模型选择器里看不到外部 Harness**：Harness 未启用、未声明/发现模型、provider id 与真实 LLM provider 冲突，或插件未加载。到 Settings「Harnesses / 外部 Harness」检查状态并做「连接检测/发现模型」；`agents[]` 部署方式可 `dsh --profile web --dump-config` 核对。
+- **模型选择器里看不到外部 Harness**：Harness 未启用、尚未「获取模型」、provider id 与真实 LLM provider 冲突，或插件未加载。到 Settings「外部 Harness」检查状态并按「编辑 → 获取模型」刷新；`agents[]` 部署方式可 `dsh --profile web --dump-config` 核对 `models`/`reasoning`。
 - **选了虚拟模型但会话没有切换**：确认目标是**空白**原生会话（已聊过的会话不会提升，选择会被回退）；查看 Host 日志中的 `promotion … failed` 告警（常见原因：没有 cwd、Runtime 启动失败）。
 - **会话没有 External 徽标**：该会话不是外部会话（原生会话本就不显示）；空白期徽标被原生 chrome 隐藏，发首条消息后出现。
 - **权限请求显示 cancelled**：审批策略拒绝、turn 已关闭、或 Harness 未提供 `allow-once`/`reject-once` 选项——查 host 日志中 `approval ask … failed closed` 告警。
-- **模型选项改了不生效**：确认改的是同一 Runtime 的模型（跨 Runtime 恒拒绝）；Harness 未实现该 config option 或未声明该模型时以其回报为准；配置弹窗（Settings 齿轮/提示条）始终是运行时权威面。
+- **模型选项改了不生效**：确认改的是同一 Runtime 的模型/推理等级（跨 Harness 的选择会承接新会话）；Harness 未实现该 config option 或未声明/发现该模型时以其回报为准；配置弹窗（Settings 齿轮/提示条）始终是运行时权威面。

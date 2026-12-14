@@ -332,6 +332,27 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
     }
   }
 
+  /** Model discovery for an unsaved launch spec (the registration form draft). */
+  @Remote('discoverDraftModels')
+  async discoverDraftModels(
+    request: {
+      readonly command: string
+      readonly args?: readonly string[]
+      readonly env?: Readonly<Record<string, string>>
+      readonly envPolicy?: 'inherit' | 'minimal'
+      readonly passEnv?: readonly string[]
+      readonly flavor?: string
+    },
+    signal: AbortSignal,
+  ): Promise<ModelDiscoveryResult> {
+    signal.throwIfAborted()
+    try {
+      return await this.nativeService().discoverDraftModels(request, signal)
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
   /**
    * Promote one native blank Session explicitly. The host does this
    * automatically when the native picker records a virtual model selection;

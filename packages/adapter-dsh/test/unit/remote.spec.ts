@@ -113,6 +113,7 @@ describe('ExternalAgentRuntimeRemoteService registration', () => {
       'createRuntime',
       'deleteRuntime',
       'detectKnownHarnesses',
+      'discoverDraftModels',
       'discoverRuntimeModels',
       'getBinding',
       'listAgents',
@@ -269,6 +270,7 @@ describe('ExternalAgentRuntimeRemoteService native runtime configuration', () =>
     enabled: unknown[]
     probes: string[]
     discoveries: string[]
+    drafts: unknown[]
     promoted: string[]
   }
 
@@ -282,6 +284,7 @@ describe('ExternalAgentRuntimeRemoteService native runtime configuration', () =>
       enabled: [],
       probes: [],
       discoveries: [],
+      drafts: [],
       promoted: [],
     }
     const view = {
@@ -348,6 +351,11 @@ describe('ExternalAgentRuntimeRemoteService native runtime configuration', () =>
         guard()
         return { models: ['swe-2'], notes: [] }
       },
+      async discoverDraftModels(input: unknown) {
+        calls.drafts.push(input)
+        guard()
+        return { models: ['swe-2'], reasoning: { efforts: [{ id: 'high', name: 'High' }] }, notes: [] }
+      },
       async promoteSession(id: string) {
         calls.promoted.push(id)
         guard()
@@ -386,6 +394,7 @@ describe('ExternalAgentRuntimeRemoteService native runtime configuration', () =>
     await service.setRuntimeEnabled({ id: 'devin', enabled: false }, SIGNAL)
     await service.probeRuntime({ id: 'devin' }, SIGNAL)
     await service.discoverRuntimeModels({ id: 'devin' }, SIGNAL)
+    const draft = await service.discoverDraftModels({ command: 'devin', args: ['acp'] }, SIGNAL)
     const promoted = await service.promoteSession({ sessionId: 'native-1' }, SIGNAL)
 
     expect(calls.detections).toBe(1)
@@ -405,6 +414,8 @@ describe('ExternalAgentRuntimeRemoteService native runtime configuration', () =>
     expect(calls.enabled).toEqual([{ id: 'devin', enabled: false }])
     expect(calls.probes).toEqual(['devin'])
     expect(calls.discoveries).toEqual(['devin'])
+    expect(calls.drafts).toEqual([{ command: 'devin', args: ['acp'] }])
+    expect(draft.reasoning?.efforts).toEqual([{ id: 'high', name: 'High' }])
     expect(calls.promoted).toEqual(['native-1'])
     expect(promoted).toEqual({ sessionId: 'external-1' })
   })
@@ -417,6 +428,10 @@ describe('ExternalAgentRuntimeRemoteService native runtime configuration', () =>
       'gateway/internal',
     )
     await expectRemoteError(failing.service.promoteSession({ sessionId: 's-1' }, SIGNAL), 'gateway/internal')
+    await expectRemoteError(
+      failing.service.discoverDraftModels({ command: 'devin' }, SIGNAL),
+      'gateway/internal',
+    )
   })
 
   it('refuses cleanly when the native service is not mounted', async () => {

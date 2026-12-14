@@ -335,11 +335,17 @@ describe('B0 native-seams probes on a real DSH host', () => {
         ),
       )}`,
     )
-    expect(selection.ok).toBe(false)
-    if (!selection.ok) {
-      expect(selection.error.code).toBe('session/model-unavailable')
-      expect(selection.error.message).toContain('model.select is not supported')
-    }
+    // The picker accepts a cross-runtime selection and hands it off to a new
+    // Session; the external session's own selection stays untouched.
+    expect(selection.ok).toBe(true)
+    await waitFor(async () => {
+      const events = await readAllEvents(ctx, sc, ids.external)
+      return events.some((event) => {
+        if (event.type !== 'plugin:dsh-ear/handoff') return false
+        const data = event.data as { sessionId?: string }
+        return typeof data.sessionId === 'string' && data.sessionId.length > 0
+      })
+    }, 30_000)
     const projection = projections?.values?.modelSelection as
       { lastUsed?: unknown; next?: { provider?: string; model?: string } } | undefined
     expect(projection?.next).toMatchObject({ provider: PROBE_PROVIDER, model: 'm1' })

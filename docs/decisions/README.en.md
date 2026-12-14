@@ -32,6 +32,8 @@ Architecture Decision Records (ADRs), capturing important architecture and engin
 - [ADR-0008-third-party-dependencies.md](./ADR-0008-third-party-dependencies.md) — Third-party dependencies and reuse evaluation.
 - [ADR-0009-native-session-integration.md](./ADR-0009-native-session-integration.md) — Native session integration (Phase B): virtual models as routing labels, promotion of blank native sessions to ExternalAgent sessions, same-runtime model mapping, the GUI runtime registry, and the B0 real-host probe evidence (Accepted; amends ADR-0004 decisions 3 and 5).
 - [ADR-0010-harness-environment-inheritance.md](./ADR-0010-harness-environment-inheritance.md) — Harness process environment inheritance policy (Accepted; scheme C: `minimal` by default, old configs also minimal, `inherit` must be explicit). (Chinese only)
+- [ADR-0011-cross-boundary-model-handoff.md](./ADR-0011-cross-boundary-model-handoff.md) — Cross-boundary model selection hands off to a new Session, harness reasoning levels reach the native picker, and model discovery reports without persisting (Accepted; amends ADR-0004 decision 5 and ADR-0009's model face). (Chinese only)
+- [ADR-0012-deleting-harness-not-blocked-by-sessions.md](./ADR-0012-deleting-harness-not-blocked-by-sessions.md) — Deleting a GUI-registered harness is not blocked by existing sessions: only its launch definition and virtual provider route are removed, sessions are neither closed nor deleted, and they become unresumable after a Host restart (Accepted). (Chinese only)
 
 Do not create empty ADR files in advance; add one only when a real decision is made.
 

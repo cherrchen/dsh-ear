@@ -7,13 +7,17 @@
  * provided separately by the composition root as `externalAgentRuntime`.
  */
 
+import { randomUUID } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import { Service } from '@deepseek-ai/cordis'
+import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type { InboxState, ModelSelection } from '@deepseek-ai/dsh-agent'
-import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import { RuntimeError } from '@dsh-ear/contracts'
+import { RuntimeError, brandId } from '@dsh-ear/contracts'
 import type {
   AgentDefinitionId,
   ExternalAgentRuntimeApi,
@@ -66,6 +70,19 @@ interface WorkspaceRegistryLike {
   resolveByPath(path: string): Promise<{ attachSession(sessionId: SessionId): Promise<void> } | undefined>
 }
 
+/**
+ * Structural face of the host's `agentDefaultModel` service. Typed locally
+ * rather than imported so this package does not take a run-time dependency on
+ * a package it only reads through `ctx.get`.
+ */
+interface AgentDefaultModelFace {
+  currentSelection(): ModelSelection
+  saveSelection(selection: ModelSelection): Promise<void>
+}
+
+/** Delays at which the deployment default is restored after a virtual pick. */
+const HANDOFF_DEFAULT_RESTORE_DELAYS_MS = [0, 150, 600] as const
+
 export class DshIntegrationService extends Service {
   static inject = [
     'agents',
@@ -86,6 +103,7 @@ export class DshIntegrationService extends Service {
   private readonly creating = new Set<Promise<LiveExternalAgent>>()
   private readonly workspaceAttachAttempted = new Set<SessionId>()
   private readonly disposers: (() => void | Promise<void>)[] = []
+  private readonly defaultRestoreTimers = new Set<ReturnType<typeof setTimeout>>()
   private started = false
 
   constructor(ctx: Context, config: DshIntegrationConfig) {
@@ -154,6 +172,8 @@ export class DshIntegrationService extends Service {
         })
       }
       this.live.clear()
+      for (const timer of this.defaultRestoreTimers) clearTimeout(timer)
+      this.defaultRestoreTimers.clear()
       for (const dispose of this.disposers.splice(0)) await dispose()
       await this.inboxHandle?.dispose()
       await this.externalRuntimeHandle?.dispose()
@@ -172,7 +192,62 @@ export class DshIntegrationService extends Service {
       inboxHandle: this.inboxHandle as ProjectionHandle<InboxState>,
       runtime: this.config.runtime,
       ...(this.config.declaredModels === undefined ? {} : { declaredModels: this.config.declaredModels }),
+      handoff: (selection: ModelSelection, cwd: string | undefined) => this.handoff(selection, cwd),
     }
+  }
+
+  /**
+   * Open the Session a cross-runtime pick asked for: a currently routed
+   * external provider becomes a new external session for that harness, and
+   * any other provider becomes a fresh native blank Session in the same
+   * working directory. The external session that made the request stays in
+   * history and is never rewritten.
+   * @param selection - provider/model/effort the user picked.
+   * @param cwd - working directory of the requesting external session.
+   * @returns the id of the opened Session.
+   */
+  async handoff(selection: ModelSelection, cwd: string | undefined): Promise<string> {
+    this.assertStarted()
+    if (cwd === undefined || cwd === '') {
+      throw new RuntimeError(
+        'INVALID_INPUT',
+        'cannot open another Session for this model: the external session has no working directory',
+        { details: { provider: selection.provider } },
+      )
+    }
+    const native = this.ctx.get('externalAgentNative')
+    if (native !== undefined && native.isRoutedProvider(selection.provider)) {
+      const live = await this.createSession({
+        agentId: brandId<AgentDefinitionId>(selection.provider),
+        cwd,
+        modelSelection: selection,
+      })
+      // The session controller saves the picked selection as the deployment
+      // default right after `model.select` returns. A virtual label must never
+      // become it, so restore the last real default once that write lands.
+      const previous = native.realDefault()
+      if (previous !== undefined) this.restoreDefaultAfterHandoff(previous, native)
+      return String(live.session.id)
+    }
+    await mkdir(cwd, { recursive: true })
+    const sessionId = SessionId(`session-${randomUUID()}`)
+    const created = await this.ctx.agents.create({
+      sessionId,
+      agentOptions: {
+        provider: selection.provider,
+        model: selection.model,
+        ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+      },
+      meta: { cwd },
+      setup: (agentCtx) => {
+        installModelSelection(agentCtx)
+      },
+    })
+    await this.attachToWorkspace(sessionId, cwd)
+    // Record the pick the same way a picker selection does, so the new
+    // Session's model seat and durable history show the model the user chose.
+    created.agent.session.append([['model/selection', selection]])
+    return String(created.agent.session.id)
   }
 
   /**
@@ -282,6 +357,36 @@ export class DshIntegrationService extends Service {
       this.ctx.logger.warn(
         `external session "${sessionId}": workspace attach failed (session stays ungrouped): ${String(error)}`,
       )
+    }
+  }
+
+  /**
+   * Put the deployment default back to a real provider after a handoff picked
+   * a virtual label. Multiple delayed attempts cover the controller's
+   * background write ordering without reading private state; a default that
+   * already names a real provider is left alone.
+   * @param previous - last real default observed before the pick.
+   * @param native - native-integration face answering whether a provider is virtual.
+   */
+  private restoreDefaultAfterHandoff(
+    previous: ModelSelection,
+    native: { isRoutedProvider(providerId: string): boolean },
+  ): void {
+    const defaults = this.ctx.get('agentDefaultModel') as AgentDefaultModelFace | undefined
+    if (defaults === undefined) return
+    for (const delay of HANDOFF_DEFAULT_RESTORE_DELAYS_MS) {
+      const timer = setTimeout(() => {
+        this.defaultRestoreTimers.delete(timer)
+        const current = defaults.currentSelection()
+        if (current.provider === previous.provider && current.model === previous.model) return
+        if (!native.isRoutedProvider(current.provider)) return
+        void defaults.saveSelection(previous).catch((error: unknown) => {
+          this.ctx.logger.warn(
+            `external session handoff: restoring the deployment default failed: ${String(error)}`,
+          )
+        })
+      }, delay)
+      this.defaultRestoreTimers.add(timer)
     }
   }
 

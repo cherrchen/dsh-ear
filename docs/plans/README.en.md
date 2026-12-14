@@ -41,7 +41,9 @@ Plans with long-term reference value should not be deleted.
 
 ## Current State
 
-active: none.
+active:
+
+- [2026-12-13-external-harness-settings-and-model-selection.md](./active/2026-12-13-external-harness-settings-and-model-selection.md) — External Harness settings redesign, model/reasoning discovery, and cross-boundary handoff (in progress).
 
 completed:
 

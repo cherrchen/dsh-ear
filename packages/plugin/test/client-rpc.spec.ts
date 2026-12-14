@@ -168,6 +168,8 @@ describe('externalAgentRuntime runtime-configuration methods', () => {
     await client.setRuntimeEnabled('devin', false)
     await client.probeRuntime('devin')
     await client.discoverRuntimeModels('devin')
+    await client.detectKnownHarnesses()
+    await client.discoverDraftModels({ command: 'devin', args: ['acp'], env: { TOKEN: 'x' } })
     const promoted = await client.promoteSession('native-1')
 
     expect(calls.map((call) => call.endpoint)).toEqual([
@@ -178,6 +180,8 @@ describe('externalAgentRuntime runtime-configuration methods', () => {
       'externalAgentRuntime/setRuntimeEnabled',
       'externalAgentRuntime/probeRuntime',
       'externalAgentRuntime/discoverRuntimeModels',
+      'externalAgentRuntime/detectKnownHarnesses',
+      'externalAgentRuntime/discoverDraftModels',
       'externalAgentRuntime/promoteSession',
     ])
     expect(payloadOf(calls[1]!)).toEqual({
@@ -191,7 +195,9 @@ describe('externalAgentRuntime runtime-configuration methods', () => {
     expect(payloadOf(calls[4]!)).toEqual({ id: 'devin', enabled: false })
     expect(payloadOf(calls[5]!)).toEqual({ id: 'devin' })
     expect(payloadOf(calls[6]!)).toEqual({ id: 'devin' })
-    expect(payloadOf(calls[7]!)).toEqual({ sessionId: 'native-1' })
+    expect(payloadOf(calls[7]!)).toEqual({})
+    expect(payloadOf(calls[8]!)).toEqual({ command: 'devin', args: ['acp'], env: { TOKEN: 'x' } })
+    expect(payloadOf(calls[9]!)).toEqual({ sessionId: 'native-1' })
     expect(promoted).toBe('external-1')
   })
 })

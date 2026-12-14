@@ -8,8 +8,9 @@
 }
 
 .error {
-  color: var(--dsw-alias-state-danger-primary, #c0392b);
-  font-size: 13px;
+  color: var(--dsw-alias-state-error-primary, #c0392b);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 /* --- Header badge + config modal ----------------------------------------- */
@@ -136,6 +137,10 @@
 
 /* ------------------------------------------------------------------------ */
 /* External runtime management settings section.                             */
+/*                                                                           */
+/* Mirrors the native Models settings page (ui-settings-models): the same     */
+/* card material, inset editor, type scale, and control heights. Every color  */
+/* resolves through a `--dsw-alias-*` token, so the page follows both themes.  */
 /* ------------------------------------------------------------------------ */
 
 .runtimes {
@@ -168,6 +173,21 @@
   gap: 8px;
 }
 
+.runtimesTitle {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.runtimesIntro {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 /* Secondary line under the section header and under a control. */
 .hint {
   margin: 0;
@@ -176,151 +196,330 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.runtimesTitle {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.runtimesIntro {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
 .runtimeList {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
   list-style: none;
-}
-
-.runtimeRow {
+  /* Extra air between the title/intro block and the first runtime card. */
+  margin: 12px 0 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.25));
-  border-radius: 8px;
+}
+
+/* Runtime cards share the settings material; editors use the inset module fill. */
+.runtimeCard {
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  background: var(--dsw-alias-settings-card-fill);
+  border-radius: var(--dsw-radius-xl);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.runtimeRowHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .runtimeIdentity {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 
 .runtimeName {
   font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
 }
 
+/* Reads as an annotation on the name, not as a second name. */
 .runtimeId {
+  font-family: var(--ds-font-family-code);
   font-size: 12px;
-  opacity: 0.75;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
-.runtimeMeta {
+/* Configuration-source marker: caption size and the secondary label tone. */
+.runtimeTag {
+  flex: none;
+  padding: 1px 6px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-xs);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.runtimeRowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+/* Red text button for the row's destructive action. */
+.runtimeDangerButton {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-state-error-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .runtimeDangerButton:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover-danger);
+  }
+}
+
+.runtimeDangerButton:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.runtimeDangerButton:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+/* Editing surface: a filled module on the panel, matching the settings
+   selector fill rather than adding another outline inside the row. */
+.runtimeEditor {
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-module-platform);
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  font-size: 12px;
-  opacity: 0.8;
-  word-break: break-all;
+  gap: 14px;
 }
 
-.runtimeProbe {
-  font-size: 12px;
-}
-
-.runtimeActions {
+.runtimeEditorHeader {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
 }
 
-.runtimeNotes {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 12px;
-  opacity: 0.8;
+.runtimeEditorTitle {
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
 }
 
-.runtimeEditor {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.25));
-  border-radius: 8px;
+.runtimeEditorRoute {
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .runtimeField {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
+  gap: 6px;
 }
 
-.runtimeInput,
-.runtimeTextarea {
-  padding: 6px 8px;
-  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.3));
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-}
-
-.runtimeTextarea {
-  min-height: 64px;
-  resize: vertical;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-.runtimeToggle {
+.runtimeEnvGroup {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.runtimeEditorHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .runtimeFieldLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 18px;
   font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
 }
 
-/* Native select styled like the settings form inputs: the OS arrow is replaced
-   by the shared chevron so the control matches SettingsValueField. */
+.runtimeInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+}
+
+.runtimeInput:focus {
+  outline: none;
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.runtimeInput::placeholder {
+  color: var(--dsw-alias-label-dimmed);
+}
+
+.runtimeInput:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.runtimeInput[readonly] {
+  opacity: 0.7;
+}
+
+/* Select variant of the input: the OS arrow is replaced by the shared chevron.
+   Data-URI SVGs cannot resolve CSS variables; #81858C is the caption gray the
+   native settings selects use for both themes. */
 .runtimeSelect {
   appearance: none;
-  width: 100%;
-  max-width: 360px;
-  padding: 8px 32px 8px 10px;
-  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.3));
-  border-radius: 8px;
-  background-color: transparent;
+  max-width: 240px;
+  padding-right: 32px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2381858C' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 10px center;
+  background-position: right 12px center;
   background-size: 12px 12px;
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
   cursor: pointer;
 }
 
 .runtimeSelect:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+textarea.runtimeInput {
+  height: 64px;
+  padding: 6px 10px;
+  resize: vertical;
+  font-family: var(--ds-font-family-code);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* Saved-value notices keep the success tone the native page uses for a stored
+   secret; a saved variable's value never comes back, so a blank field keeps it. */
+.runtimeSavedHint,
+.runtimeSavedNotice {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.runtimeModels {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px;
+  /* Real harnesses advertise hundreds of models (Devin reports 185); bound the
+     catalog so the editor footer and the advanced fields stay reachable. */
+  max-height: 132px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.runtimeModel {
+  padding: 1px 6px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-xs);
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.runtimeModelActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.runtimeReasoning {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Folded advanced settings: the native disclosure rule, with the marker drawn
+   as a rotating chevron instead of the engine-specific triangle. */
+.runtimeAdvanced {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  padding-top: 10px;
+}
+
+.runtimeAdvancedToggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.runtimeAdvancedToggle::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentcolor;
+  border-bottom: 1.5px solid currentcolor;
+  transform: rotate(-45deg) translate(-1px, -1px);
+  transition: transform 120ms ease;
+}
+
+.runtimeAdvancedToggle[aria-expanded='true']::before {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+
+@media (hover: hover) {
+  .runtimeAdvancedToggle:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.runtimeAdvancedToggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+.runtimeAdvancedBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+}
+
+.runtimeEditorActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .runtimeAdvancedToggle::before {
+    transition: none;
+  }
 }

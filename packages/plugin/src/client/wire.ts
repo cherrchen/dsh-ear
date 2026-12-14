@@ -278,6 +278,36 @@ export interface ExternalAgentRuntimeProjection {
    * promoted blank native session.
    */
   readonly promotedSessionId?: string
+  /**
+   * Session created after this EXTERNAL session's picker selected a model
+   * outside the current harness. The dock navigates to it; the external
+   * session stays in history.
+   */
+  readonly handoffSessionId?: string
+  /** Failure text for a handoff that could not create its target session. */
+  readonly handoffError?: string
+}
+
+/**
+ * One reasoning level an external harness reports through its ACP
+ * `thought_level` configuration option. Ids are the harness's own values, so
+ * selecting one submits the exact value the harness accepts.
+ */
+export interface HarnessReasoningEffort {
+  /** Harness-owned effort value (for example `high`). */
+  readonly id: string
+  /** Human-readable effort name reported by the harness. */
+  readonly name: string
+  /** Optional description reported by the harness. */
+  readonly description?: string
+}
+
+/** Selectable reasoning levels one external harness reports, when it reports any. */
+export interface HarnessReasoning {
+  /** Supported levels, least to greatest effort. */
+  readonly efforts: readonly HarnessReasoningEffort[]
+  /** Level the harness reports as current/default. */
+  readonly defaultEffort?: string
 }
 
 /** Picker metadata returned by the Remote listAgents method. */
@@ -314,6 +344,8 @@ export interface RuntimeConfigView {
   readonly flavor?: string
   readonly enabled: boolean
   readonly models: readonly string[]
+  /** Reasoning levels discovered from the harness, when it reports any. */
+  readonly reasoning?: HarnessReasoning
   readonly source: 'config' | 'registry'
   readonly editable: boolean
   readonly revision?: number
@@ -333,6 +365,10 @@ export interface DetectedHarness {
   readonly path: string
   /** Whether the registry (or the read-only cordis config) already declares the id. */
   readonly registered: boolean
+  /** ACP compatibility flavor the preset launches with. */
+  readonly flavor?: string
+  /** Environment variable names this preset normally needs values for. */
+  readonly envKeys?: readonly string[]
 }
 
 /** User-authored runtime fields sent to the Host (env values travel only on write). */
@@ -347,6 +383,8 @@ export interface RuntimeConfigInput {
   readonly flavor?: string
   readonly enabled?: boolean
   readonly models?: readonly string[]
+  /** Reasoning levels captured by the last model discovery, when reported. */
+  readonly reasoning?: HarnessReasoning
 }
 
 /** Partial update of a registered runtime: omitted fields keep their Host-side value. */
@@ -361,11 +399,25 @@ export interface RuntimeConfigPatch {
   readonly flavor?: string
   readonly enabled?: boolean
   readonly models?: readonly string[]
+  /** Reasoning levels captured by the last model discovery, when reported. */
+  readonly reasoning?: HarnessReasoning
+}
+
+/** Unsaved launch spec probed for models before the runtime is registered. */
+export interface DraftRuntimeLaunch {
+  readonly command: string
+  readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  readonly envPolicy?: 'inherit' | 'minimal'
+  readonly passEnv?: readonly string[]
+  readonly flavor?: string
 }
 
 /** Result of one model-discovery probe (mirror of adapter-dsh `ModelDiscoveryResult`). */
 export interface ModelDiscoveryResult {
   readonly models: readonly string[]
+  /** Reasoning levels the harness reports beside its model option, when any. */
+  readonly reasoning?: HarnessReasoning
   readonly notes: readonly string[]
 }
 

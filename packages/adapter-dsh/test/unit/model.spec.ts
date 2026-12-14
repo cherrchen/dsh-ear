@@ -62,14 +62,45 @@ describe('createExternalModel', () => {
     }
   })
 
+  it('hands off a cross-runtime selection when a handoff hook exists', () => {
+    const handed: unknown[] = []
+    const model = createExternalModel(
+      hooks({
+        handoff: (selection) => {
+          handed.push(selection)
+        },
+      }),
+    )
+    model.select({ provider: 'deepseek-official', model: 'deepseek-flash' })
+    expect(handed).toEqual([{ provider: 'deepseek-official', model: 'deepseek-flash' }])
+  })
+
   it('refuses a model the runtime does not declare', () => {
     const model = createExternalModel(hooks())
     expect(() => model.select({ provider: 'devin', model: 'unknown' })).toThrow(/not declared/)
   })
 
-  it('refuses when the harness advertises no model config option', () => {
-    const model = createExternalModel(hooks({ configOptions: () => [] }))
-    expect(() => model.select({ provider: 'devin', model: 'swe-2' })).toThrow(/no model configuration option/)
+  it('defers on a detached runtime and refuses a configured harness without a model option', () => {
+    const deferred: unknown[] = []
+    const detached = createExternalModel(
+      hooks({
+        configOptions: () => [],
+        apply: (selection) => {
+          deferred.push(selection)
+        },
+      }),
+    )
+    detached.select({ provider: 'devin', model: 'swe-1.6' })
+    expect(deferred).toEqual([{ provider: 'devin', model: 'swe-1.6' }])
+
+    const configured = createExternalModel(
+      hooks({
+        configOptions: () => [{ id: 'mode', currentValue: 'plan', values: [{ value: 'plan' }] }] as never,
+      }),
+    )
+    expect(() => configured.select({ provider: 'devin', model: 'swe-2' })).toThrow(
+      /no model configuration option/,
+    )
   })
 
   it('refuses a model value the harness option does not offer', () => {

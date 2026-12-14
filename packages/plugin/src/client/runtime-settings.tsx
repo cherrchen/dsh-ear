@@ -4,15 +4,19 @@
  * Registers on the open `settings.section` list slot and provides the GUI
  * lifecycle for external harnesses: automatic detection of known harnesses on
  * the Host PATH, registration, editing, deletion, enable/disable, launch
- * configuration, connection check, and model discovery or manual declaration.
- * Every mutation goes through the `externalAgentRuntime` Remote namespace;
- * environment VALUES never come back from the Host (only key names), so an
- * edit dialog never echoes a secret and leaving the env field empty keeps the
- * persisted values.
+ * configuration, connection check, and model discovery.
  *
- * The form reuses DSH's own settings components (`SettingsForm`,
- * `SettingsValueField`, `SettingsSecretField`, `SegmentedControl`,
- * `Switch`) so the page looks and behaves like every other Settings page.
+ * The page follows the native Models settings page: one card per runtime with
+ * its enable switch and row actions, an inset editor card opened in place, a
+ * green saved-value notice, the folded advanced settings, and a right-aligned
+ * cancel/save footer. Models and reasoning levels are never typed by hand —
+ * they come from the harness through `discoverRuntimeModels` (saved entry) or
+ * `discoverDraftModels` (unsaved draft) and travel back with the save.
+ *
+ * Every mutation goes through the `externalAgentRuntime` Remote namespace;
+ * environment VALUES never come back from the Host (only key names), so the
+ * editor renders one write-only password field per variable and leaving a
+ * field empty keeps the persisted value.
  *
  * `agents[]` entries from the cordis config appear read-only (`source:
  * 'config'`); GUI-managed entries are editable registry entries.
@@ -20,23 +24,19 @@
  * @module dsh-ear/client/runtime-settings
  */
 
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: pulls the settings shell's SlotMap merge (the 'settings.section' entry).
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import {
-  Button,
-  IconGlobeOutlineMedium,
-  SegmentedControl,
-  SettingsForm,
-  SettingsSecretField,
-  SettingsValueField,
-  Switch,
-  Tag,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { SettingsFormLabels, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { DetectedHarness, RuntimeConfigPatch, RuntimeConfigView } from './wire.ts'
+import { Button, IconGlobeOutlineMedium, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import type {
+  DetectedHarness,
+  HarnessReasoning,
+  RuntimeConfigInput,
+  RuntimeConfigPatch,
+  RuntimeConfigView,
+} from './wire.ts'
 import type { ExternalAgentInjected } from './surfaces.tsx'
 import { describeError } from './surface-utils.ts'
 import css from './surfaces.module.css'
@@ -61,7 +61,7 @@ const RUNTIME_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 /** Environment variable name accepted by `passEnv` / `env` keys. */
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
-/** Editable form state; `revision` is present when editing a registry entry. */
+/** Editable editor state; `revision` is present when editing a registry entry. */
 interface HarnessDraft {
   readonly revision?: number
   readonly selectedHarness: string
@@ -70,13 +70,22 @@ interface HarnessDraft {
   readonly command: string
   readonly argsText: string
   readonly flavor: string
-  readonly modelsText: string
+  readonly envPolicy: 'inherit' | 'minimal'
   readonly passEnvText: string
   readonly envText: string
-  /** Whether the persisted entry carries stored env VALUES (edit-mode badge only). */
-  readonly hasEnv: boolean
-  readonly envPolicy: 'inherit' | 'minimal'
-  readonly enabled: boolean
+  /** Values typed into the per-variable password fields, keyed by variable name. */
+  readonly envValues: Readonly<Record<string, string>>
+  /** Persisted variable names (edit mode): their values stay on the Host. */
+  readonly savedEnvKeys: readonly string[]
+}
+
+/** What the last model discovery reported, held until the draft is saved. */
+interface ModelDiscovery {
+  /** Model ids; `undefined` while nothing was discovered or loaded from the entry. */
+  readonly models?: readonly string[]
+  /** Reasoning levels the harness reported beside its model option. */
+  readonly reasoning?: HarnessReasoning
+  readonly notes: readonly string[]
 }
 
 function emptyDraft(): HarnessDraft {
@@ -87,12 +96,11 @@ function emptyDraft(): HarnessDraft {
     command: '',
     argsText: '',
     flavor: '',
-    modelsText: '',
+    envPolicy: 'minimal',
     passEnvText: '',
     envText: '',
-    hasEnv: false,
-    envPolicy: 'minimal',
-    enabled: true,
+    envValues: {},
+    savedEnvKeys: [],
   }
 }
 
@@ -116,14 +124,21 @@ function draftOf(view: RuntimeConfigView, detected: readonly DetectedHarness[]):
     command: view.command,
     argsText: view.args.join(', '),
     flavor: view.flavor ?? '',
-    modelsText: view.models.join(', '),
-    passEnvText: view.passEnv.join(', '),
-    // Environment values never cross the Host boundary, so an edit starts blank
-    // and an empty field keeps the stored values.
-    envText: '',
-    hasEnv: view.envKeys.length > 0,
     envPolicy: view.envPolicy,
-    enabled: view.enabled,
+    passEnvText: view.passEnv.join(', '),
+    envText: '',
+    envValues: {},
+    savedEnvKeys: view.envKeys,
+  }
+}
+
+/** The discovery state an editor opens with: the entry's stored catalog, if any. */
+function discoveryOf(view: RuntimeConfigView | undefined): ModelDiscovery {
+  if (view === undefined) return { notes: [] }
+  return {
+    models: view.models,
+    ...(view.reasoning === undefined ? {} : { reasoning: view.reasoning }),
+    notes: [],
   }
 }
 
@@ -136,7 +151,7 @@ function itemsOf(text: string): string[] {
 }
 
 /** Parse `KEY=VALUE` pairs; malformed pairs are reported, not silently dropped. */
-function envOf(text: string): { env: Record<string, string>; error?: string } {
+function parsedEnvText(text: string): { env: Record<string, string>; error?: string } {
   const env: Record<string, string> = {}
   for (const line of text.split(/[,\n]/)) {
     const trimmed = line.trim()
@@ -148,43 +163,68 @@ function envOf(text: string): { env: Record<string, string>; error?: string } {
   return { env }
 }
 
-/** Fields whose staged text differs from the baseline, for the form's dirty state. */
-function draftSignature(draft: HarnessDraft, editing: boolean): string {
-  return JSON.stringify([
-    editing ? draft.id : '',
-    editing ? '' : draft.id,
-    draft.displayName,
-    draft.command,
-    draft.argsText,
-    draft.flavor,
-    draft.modelsText,
-    draft.passEnvText,
-    draft.envPolicy,
-    draft.enabled,
-    draft.envText.trim().length === 0 ? '' : draft.envText,
-  ])
+/** Values a save submits: typed advanced pairs plus typed per-variable values. */
+function envValuesOf(draft: HarnessDraft): Record<string, string> {
+  const env: Record<string, string> = { ...parsedEnvText(draft.envText).env }
+  for (const [key, value] of Object.entries(draft.envValues)) {
+    if (value.length > 0) env[key] = value
+  }
+  return env
 }
 
-/** Payload a save writes; only env text that was actually typed replaces values. */
-function payloadOf(draft: HarnessDraft): RuntimeConfigPatch {
-  const parsed = envOf(draft.envText)
-  const payload: RuntimeConfigPatch = {
+/** The unsaved launch spec `discoverDraftModels` probes. */
+function draftLaunchOf(draft: HarnessDraft) {
+  const env = envValuesOf(draft)
+  const passEnv = itemsOf(draft.passEnvText)
+  const flavor = draft.flavor.trim()
+  return {
+    command: draft.command.trim(),
+    args: itemsOf(draft.argsText),
+    envPolicy: draft.envPolicy,
+    passEnv,
+    ...(Object.keys(env).length === 0 ? {} : { env }),
+    ...(flavor === '' ? {} : { flavor }),
+  }
+}
+
+/** The partial update an edit submits; omitted fields keep their Host value. */
+function patchOf(draft: HarnessDraft, discovery: ModelDiscovery): RuntimeConfigPatch {
+  const env = envValuesOf(draft)
+  const flavor = draft.flavor.trim()
+  return {
     id: draft.id.trim(),
     displayName: draft.displayName.trim(),
     command: draft.command.trim(),
     args: itemsOf(draft.argsText),
-    models: itemsOf(draft.modelsText),
-    passEnv: itemsOf(draft.passEnvText),
     envPolicy: draft.envPolicy,
-    enabled: draft.enabled,
-    ...(draft.flavor.trim() === '' ? {} : { flavor: draft.flavor.trim() }),
+    passEnv: itemsOf(draft.passEnvText),
+    ...(flavor === '' ? {} : { flavor }),
+    ...(Object.keys(env).length === 0 ? {} : { env }),
+    ...(discovery.models === undefined ? {} : { models: discovery.models }),
+    ...(discovery.reasoning === undefined ? {} : { reasoning: discovery.reasoning }),
   }
-  return draft.envText.trim() === '' ? payload : { ...payload, env: parsed.env }
+}
+
+/** The create payload: every launch field plus the discovered catalog. */
+function inputOf(draft: HarnessDraft, discovery: ModelDiscovery): RuntimeConfigInput {
+  const patch = patchOf(draft, discovery)
+  return {
+    id: patch.id,
+    displayName: patch.displayName ?? '',
+    command: patch.command ?? '',
+    args: patch.args ?? [],
+    envPolicy: patch.envPolicy ?? 'minimal',
+    passEnv: patch.passEnv ?? [],
+    ...(patch.flavor === undefined ? {} : { flavor: patch.flavor }),
+    ...(patch.env === undefined ? {} : { env: patch.env }),
+    ...(patch.models === undefined ? {} : { models: patch.models }),
+    ...(patch.reasoning === undefined ? {} : { reasoning: patch.reasoning }),
+  }
 }
 
 /**
- * Settings section: every configured harness with its lifecycle controls,
- * the detection-backed registration form, and the runtime declarations.
+ * Settings section: every configured harness with its lifecycle controls and
+ * the editing card, following the native Models settings page.
  * @param props - the runtime client, injected services, and localized copy.
  * @returns the settings section.
  */
@@ -193,20 +233,26 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
   const [runtimes, setRuntimes] = useState<readonly RuntimeConfigView[] | undefined>(undefined)
   const [detected, setDetected] = useState<readonly DetectedHarness[]>([])
   const [detectionFailed, setDetectionFailed] = useState(false)
+  const [listError, setListError] = useState<string | undefined>(undefined)
   const [draft, setDraft] = useState<HarnessDraft | undefined>(undefined)
-  const [baseline, setBaseline] = useState<HarnessDraft | undefined>(undefined)
   const [editingExisting, setEditingExisting] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [discovery, setDiscovery] = useState<ModelDiscovery>({ notes: [] })
+  const [discoverError, setDiscoverError] = useState<string | undefined>(undefined)
+  const [editorError, setEditorError] = useState<string | undefined>(undefined)
+  const [saveAttempted, setSaveAttempted] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const [probeById, setProbeById] = useState<Record<string, string>>({})
-  const [discoveryNotes, setDiscoveryNotes] = useState<readonly string[]>([])
+  const [discovering, setDiscovering] = useState(false)
+  const [probeById, setProbeById] = useState<Readonly<Record<string, string>>>({})
+  /** Identifies the newest discovery run; a stale answer must never land in another draft. */
+  const discoveryRun = useRef(0)
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
       setRuntimes(await client.listRuntimes())
-      setError(undefined)
+      setListError(undefined)
     } catch (cause) {
-      setError(t('runtimes.loadError', { message: describeError(cause) }))
+      setListError(t('runtimes.loadError', { message: describeError(cause) }))
     }
   }, [client, t])
 
@@ -226,86 +272,68 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
     void detect()
   }, [refresh, detect])
 
-  const run = async (task: () => Promise<void>): Promise<void> => {
+  /** Run one row action, then reload the roster. */
+  const mutate = async (task: () => Promise<void>): Promise<void> => {
     if (busy) return
     setBusy(true)
-    setError(undefined)
+    setListError(undefined)
     try {
       await task()
       await refresh()
       await detect()
     } catch (cause) {
-      setError(describeError(cause))
+      setListError(t('runtimes.actionError', { message: describeError(cause) }))
     } finally {
       setBusy(false)
     }
   }
 
-  const probe = (view: RuntimeConfigView): void => {
-    void run(async () => {
-      const result = await client.probeRuntime(view.id)
-      const detail =
-        result.reachable === false
-          ? t('runtimes.probeUnreachable', { problems: result.problems.join('; ') })
-          : t('runtimes.probeReachable', {
-              auth: result.auth,
-              version: result.agentInfo?.version ?? result.agentInfo?.name ?? '?',
-            })
-      setProbeById((previous) => ({ ...previous, [view.id]: detail }))
-    })
-  }
-
-  const discover = (view: RuntimeConfigView): void => {
-    void run(async () => {
-      const result = await client.discoverRuntimeModels(view.id)
-      setDiscoveryNotes(result.notes)
-      setProbeById((previous) => ({
-        ...previous,
-        [view.id]:
-          result.models.length === 0
-            ? t('runtimes.discoverEmpty')
-            : t('runtimes.discoverDone', { models: result.models.join(', ') }),
-      }))
-    })
-  }
-
-  const toggle = (view: RuntimeConfigView): void => {
-    void run(async () => {
-      await client.setRuntimeEnabled(view.id, !view.enabled)
-    })
-  }
-
-  const remove = (view: RuntimeConfigView): void => {
-    void run(async () => {
-      await client.deleteRuntime(view.id, view.revision)
-    })
-  }
-
   const openCreate = (): void => {
     setDraft(emptyDraft())
-    setBaseline(undefined)
     setEditingExisting(false)
-    setDiscoveryNotes([])
+    // A fresh draft has nothing discovered yet; the previous editor's catalog
+    // must not leak into the create card.
+    setDiscovery({ notes: [] })
+    resetEditor()
   }
 
   const openEdit = (view: RuntimeConfigView): void => {
-    const current = draftOf(view, detected)
-    setDraft(current)
-    setBaseline(current)
+    setDraft(draftOf(view, detected))
     setEditingExisting(true)
-    setDiscoveryNotes([])
+    setDiscovery(discoveryOf(view))
+    resetEditor()
+  }
+
+  /** Reset the transient editor state shared by both editor kinds. */
+  function resetEditor(): void {
+    // A discovery still in flight belongs to the draft being discarded.
+    discoveryRun.current += 1
+    setDiscovering(false)
+    setAdvancedOpen(false)
+    setDiscoverError(undefined)
+    setEditorError(undefined)
+    setSaveAttempted(false)
   }
 
   const closeEditor = (): void => {
     setDraft(undefined)
-    setBaseline(undefined)
+    setEditingExisting(false)
+    setDiscovery({ notes: [] })
+    resetEditor()
   }
 
   const chooseHarness = (value: string): void => {
+    // The discovered catalog belongs to the previous launch spec.
+    setDiscovery({ notes: [] })
+    setDiscoverError(undefined)
     setDraft((previous) => {
       if (previous === undefined) return previous
       const found = detected.find((entry) => entry.id === value)
       if (found === undefined) return { ...previous, selectedHarness: '' }
+      const envValues: Record<string, string> = { ...previous.envValues }
+      for (const key of found.envKeys ?? []) {
+        if (!(key in envValues)) envValues[key] = ''
+      }
       return {
         ...previous,
         selectedHarness: found.id,
@@ -313,69 +341,460 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
         displayName: found.displayName,
         command: found.command,
         argsText: found.args.join(', '),
+        flavor: found.flavor ?? '',
+        envValues,
       }
     })
   }
 
-  const save = (): void => {
-    if (draft === undefined) return
-    void run(async () => {
-      const payload = payloadOf(draft)
-      if (editingExisting && draft.revision !== undefined) {
-        await client.updateRuntime({ ...payload, expectedRevision: draft.revision })
+  const setEnvValue = (key: string, value: string): void => {
+    setDraft((previous) =>
+      previous === undefined ? previous : { ...previous, envValues: { ...previous.envValues, [key]: value } },
+    )
+  }
+
+  const editDraft = (update: (previous: HarnessDraft) => HarnessDraft): void => {
+    setDraft((previous) => (previous === undefined ? previous : update(previous)))
+  }
+
+  const toggle = (view: RuntimeConfigView): void => {
+    if (!view.editable) return
+    void mutate(async () => {
+      await client.setRuntimeEnabled(view.id, !view.enabled)
+    })
+  }
+
+  const remove = (view: RuntimeConfigView): void => {
+    void mutate(async () => {
+      await client.deleteRuntime(view.id, view.revision)
+      // The row that owned the open editor is gone; its draft must go with it.
+      if (editingExisting && draft?.id === view.id) closeEditor()
+    })
+  }
+
+  const probe = (id: string): void => {
+    void mutate(async () => {
+      const result = await client.probeRuntime(id)
+      const detail =
+        result.reachable === false
+          ? t('runtimes.probeUnreachable', { problems: result.problems.join('; ') })
+          : t('runtimes.probeReachable', {
+              auth: result.auth,
+              version: result.agentInfo?.version ?? result.agentInfo?.name ?? t('runtimes.unknownVersion'),
+            })
+      setProbeById((previous) => ({ ...previous, [id]: detail }))
+    })
+  }
+
+  /** Fetch the harness's own catalog for the current draft (never persisted here). */
+  const fetchModels = async (current: HarnessDraft, editing: boolean): Promise<void> => {
+    if (discovering || busy) return
+    discoveryRun.current += 1
+    const run = discoveryRun.current
+    setDiscovering(true)
+    setDiscoverError(undefined)
+    try {
+      const result =
+        editing && current.revision !== undefined
+          ? await client.discoverRuntimeModels(current.id)
+          : await client.discoverDraftModels(draftLaunchOf(current))
+      if (discoveryRun.current !== run) return
+      setDiscovery({
+        models: result.models,
+        ...(result.reasoning === undefined ? {} : { reasoning: result.reasoning }),
+        notes: result.notes,
+      })
+    } catch (cause) {
+      if (discoveryRun.current === run) {
+        setDiscoverError(t('runtimes.discoverError', { message: describeError(cause) }))
+      }
+    } finally {
+      if (discoveryRun.current === run) setDiscovering(false)
+    }
+  }
+
+  /** Persist the draft, then reload the roster; failures stay inside the card. */
+  const saveDraft = async (current: HarnessDraft, editing: boolean): Promise<void> => {
+    if (busy || discovering) return
+    setEditorError(undefined)
+    setBusy(true)
+    try {
+      if (editing && current.revision !== undefined) {
+        await client.updateRuntime({ ...patchOf(current, discovery), expectedRevision: current.revision })
       } else {
-        await client.createRuntime({
-          id: payload.id,
-          displayName: payload.displayName ?? '',
-          command: payload.command ?? '',
-          ...(payload.args === undefined ? {} : { args: payload.args }),
-          ...(payload.envPolicy === undefined ? {} : { envPolicy: payload.envPolicy }),
-          ...(payload.passEnv === undefined ? {} : { passEnv: payload.passEnv }),
-          ...(payload.env === undefined ? {} : { env: payload.env }),
-          ...(payload.flavor === undefined ? {} : { flavor: payload.flavor }),
-          ...(payload.enabled === undefined ? {} : { enabled: payload.enabled }),
-          ...(payload.models === undefined ? {} : { models: payload.models }),
-        })
+        await client.createRuntime(inputOf(current, discovery))
       }
       closeEditor()
-    })
+      await refresh()
+      await detect()
+    } catch (cause) {
+      setEditorError(t('runtimes.saveError', { message: describeError(cause) }))
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const passEnv = draft === undefined ? [] : itemsOf(draft.passEnvText)
-  const parsedEnv = draft === undefined ? { env: {} } : envOf(draft.envText)
-  const idInvalid = draft !== undefined && !RUNTIME_ID.test(draft.id.trim())
-  const displayNameInvalid = draft !== undefined && draft.displayName.trim().length === 0
-  const commandInvalid = draft !== undefined && draft.command.trim().length === 0
-  const passEnvInvalid = passEnv.some((name) => !ENV_NAME.test(name))
-  const envInvalid = parsedEnv.error !== undefined
-  const invalid = idInvalid || displayNameInvalid || commandInvalid || passEnvInvalid || envInvalid
-  const dirty =
-    draft !== undefined &&
-    draftSignature(draft, editingExisting) !==
-      (baseline === undefined ? draftSignature(emptyDraft(), false) : draftSignature(baseline, true))
+  const renderEditor = (current: HarnessDraft, editing: boolean): ReactElement => {
+    const preset =
+      current.selectedHarness === ''
+        ? undefined
+        : detected.find((entry) => entry.id === current.selectedHarness)
+    const envKeys = [...new Set([...(preset?.envKeys ?? []), ...current.savedEnvKeys])]
+    const parsedEnv = parsedEnvText(current.envText)
+    const passEnv = itemsOf(current.passEnvText)
+    const invalidPassEnv = passEnv.find((name) => !ENV_NAME.test(name))
+    const idInvalid = current.id.trim().length > 0 && !RUNTIME_ID.test(current.id.trim())
+    const idMissing = current.id.trim().length === 0
+    const nameMissing = current.displayName.trim().length === 0
+    const commandMissing = current.command.trim().length === 0
+    const canDiscover = editing ? current.revision !== undefined : current.command.trim().length > 0
+    const hasSavedEnv = editing && current.savedEnvKeys.length > 0
+    const probeDetail = probeById[current.id]
+    return (
+      <div className={css.runtimeEditor} data-runtime-editor>
+        <div className={css.runtimeEditorHeader}>
+          <span className={css.runtimeEditorTitle}>
+            {current.displayName.trim() === '' ? t('runtimes.createTitle') : current.displayName.trim()}
+          </span>
+          {current.id.trim() !== '' && <span className={css.runtimeEditorRoute}>{current.id.trim()}</span>}
+        </div>
 
-  const formLabels: SettingsFormLabels = {
-    unavailable: t('runtimes.formUnavailable'),
-    readOnly: t('runtimes.formReadOnly'),
-    saveFailed: t('runtimes.saveFailed'),
-    save: t('runtimes.save'),
-    saving: t('runtimes.saving'),
-  }
-  const formState: SettingsFormShell = {
-    available: true,
-    writable: true,
-    dirty,
-    invalid: invalid || busy,
-    saving: busy,
-    failed: false,
-  }
-  const fieldProps = {
-    disabled: busy,
-    overridden: false,
-    overriddenLabel: t('runtimes.fieldOverridden'),
-    resetLabel: t('runtimes.fieldReset'),
-    invalidLabel: t('runtimes.fieldInvalid'),
-    onReset: () => {},
+        {detected.length > 0 ? (
+          <div className={css.runtimeField}>
+            <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-harness`}>
+              {t('runtimes.selectHarness')}
+            </label>
+            <select
+              id={`${fieldId}-harness`}
+              className={`${css.runtimeInput} ${css.runtimeSelect}`}
+              value={current.selectedHarness}
+              disabled={busy}
+              onChange={(event) => {
+                chooseHarness(event.target.value)
+              }}
+            >
+              <option value="">{t('runtimes.harnessCustom')}</option>
+              {detected.map((entry) => (
+                <option
+                  key={entry.id}
+                  value={entry.id}
+                  disabled={entry.registered && entry.id !== current.id}
+                >
+                  {entry.displayName} — {entry.path}
+                </option>
+              ))}
+            </select>
+            <span className={css.hint}>{t('runtimes.selectHarnessHint')}</span>
+          </div>
+        ) : (
+          <p className={css.hint}>
+            {detectionFailed ? t('runtimes.detectFailed') : t('runtimes.noDetected')}
+          </p>
+        )}
+
+        {envKeys.length > 0 && (
+          <div className={css.runtimeEnvGroup}>
+            <span className={css.runtimeFieldLabel}>{t('runtimes.envKeysTitle')}</span>
+            {envKeys.map((key) => (
+              <div key={key} className={css.runtimeField}>
+                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-env-${key}`}>
+                  {key}
+                </label>
+                <input
+                  id={`${fieldId}-env-${key}`}
+                  className={css.runtimeInput}
+                  type="password"
+                  autoComplete="off"
+                  value={current.envValues[key] ?? ''}
+                  placeholder={t('runtimes.envValuePlaceholder')}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setEnvValue(key, event.target.value)
+                  }}
+                />
+                {editing &&
+                  current.savedEnvKeys.includes(key) &&
+                  (current.envValues[key] ?? '').length === 0 && (
+                    <span className={css.runtimeSavedHint}>{t('runtimes.useSavedValue')}</span>
+                  )}
+              </div>
+            ))}
+            <span className={css.hint}>{t('runtimes.envKeysHint')}</span>
+          </div>
+        )}
+
+        <div className={css.runtimeField}>
+          <span className={css.runtimeFieldLabel}>{t('runtimes.modelsTitle')}</span>
+          <div className={css.runtimeModelActions}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || discovering || !canDiscover}
+              onClick={() => {
+                void fetchModels(current, editing)
+              }}
+            >
+              {discovering ? t('runtimes.discovering') : t('runtimes.discover')}
+            </Button>
+          </div>
+          {discovery.models === undefined ? (
+            <span className={css.hint}>{t('runtimes.modelsNotFetched')}</span>
+          ) : discovery.models.length === 0 ? (
+            <span className={css.hint}>{t('runtimes.modelsEmpty')}</span>
+          ) : (
+            <div className={css.runtimeModels}>
+              {discovery.models.map((model) => (
+                <code key={model} className={css.runtimeModel}>
+                  {model}
+                </code>
+              ))}
+            </div>
+          )}
+          {discovery.models !== undefined && (
+            <span className={css.runtimeReasoning}>
+              {discovery.reasoning === undefined
+                ? t('runtimes.reasoningNone')
+                : t('runtimes.reasoningLevels', {
+                    levels: discovery.reasoning.efforts.map((effort) => effort.name).join('/'),
+                  })}
+            </span>
+          )}
+          {discovery.notes.map((note) => (
+            <span key={note} className={css.hint}>
+              {note}
+            </span>
+          ))}
+          {discoverError !== undefined && (
+            <span className={css.error} role="alert">
+              {discoverError}
+            </span>
+          )}
+        </div>
+
+        {hasSavedEnv && <p className={css.runtimeSavedNotice}>{t('runtimes.envSavedNotice')}</p>}
+
+        <div className={css.runtimeAdvanced}>
+          <button
+            type="button"
+            className={css.runtimeAdvancedToggle}
+            aria-expanded={advancedOpen}
+            onClick={() => {
+              setAdvancedOpen((open) => !open)
+            }}
+          >
+            {t('runtimes.advanced')}
+          </button>
+          {advancedOpen && (
+            <div className={css.runtimeAdvancedBody}>
+              <div className={css.runtimeField}>
+                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-id`}>
+                  {t('runtimes.fieldId')}
+                </label>
+                <input
+                  id={`${fieldId}-id`}
+                  className={css.runtimeInput}
+                  type="text"
+                  value={current.id}
+                  readOnly={editing}
+                  disabled={busy}
+                  placeholder={t('runtimes.placeholderId')}
+                  aria-invalid={idInvalid}
+                  onChange={(event) => {
+                    editDraft((previous) => ({ ...previous, id: event.target.value }))
+                  }}
+                />
+                <span className={css.hint}>{t('runtimes.fieldIdHint')}</span>
+                {idInvalid && <span className={css.error}>{t('runtimes.idInvalid')}</span>}
+                {saveAttempted && idMissing && (
+                  <span className={css.error}>{t('runtimes.fieldRequired')}</span>
+                )}
+              </div>
+              <div className={css.runtimeField}>
+                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-name`}>
+                  {t('runtimes.fieldDisplayName')}
+                </label>
+                <input
+                  id={`${fieldId}-name`}
+                  className={css.runtimeInput}
+                  type="text"
+                  value={current.displayName}
+                  disabled={busy}
+                  placeholder={t('runtimes.placeholderDisplayName')}
+                  aria-invalid={nameMissing}
+                  onChange={(event) => {
+                    editDraft((previous) => ({ ...previous, displayName: event.target.value }))
+                  }}
+                />
+                {saveAttempted && nameMissing && (
+                  <span className={css.error}>{t('runtimes.fieldRequired')}</span>
+                )}
+              </div>
+              <div className={css.runtimeField}>
+                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-command`}>
+                  {t('runtimes.fieldCommand')}
+                </label>
+                <input
+                  id={`${fieldId}-command`}
+                  className={css.runtimeInput}
+                  type="text"
+                  value={current.command}
+                  disabled={busy}
+                  placeholder={t('runtimes.placeholderCommand')}
+                  aria-invalid={commandMissing}
+                  onChange={(event) => {
+                    editDraft((previous) => ({ ...previous, command: event.target.value }))
+                  }}
+                />
+                {saveAttempted && commandMissing && (
+                  <span className={css.error}>{t('runtimes.fieldRequired')}</span>
+                )}
+              </div>
+              <div className={css.runtimeField}>
+                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-args`}>
+                  {t('runtimes.fieldArgs')}
+                </label>
+                <input
+                  id={`${fieldId}-args`}
+                  className={css.runtimeInput}
+                  type="text"
+                  value={current.argsText}
+                  disabled={busy}
+                  placeholder={t('runtimes.placeholderArgs')}
+                  onChange={(event) => {
+                    editDraft((previous) => ({ ...previous, argsText: event.target.value }))
+                  }}
+                />
+                <span className={css.hint}>{t('runtimes.fieldArgsHint')}</span>
+              </div>
+              <div className={css.runtimeField}>
+                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-flavor`}>
+                  {t('runtimes.fieldFlavor')}
+                </label>
+                <input
+                  id={`${fieldId}-flavor`}
+                  className={css.runtimeInput}
+                  type="text"
+                  value={current.flavor}
+                  disabled={busy}
+                  onChange={(event) => {
+                    editDraft((previous) => ({ ...previous, flavor: event.target.value }))
+                  }}
+                />
+                <span className={css.hint}>{t('runtimes.fieldFlavorHint')}</span>
+              </div>
+              <div className={css.runtimeField}>
+                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-policy`}>
+                  {t('runtimes.fieldEnvPolicy')}
+                </label>
+                <select
+                  id={`${fieldId}-policy`}
+                  className={`${css.runtimeInput} ${css.runtimeSelect}`}
+                  value={current.envPolicy}
+                  disabled={busy}
+                  onChange={(event) => {
+                    const envPolicy = event.target.value === 'inherit' ? 'inherit' : 'minimal'
+                    editDraft((previous) => ({ ...previous, envPolicy }))
+                  }}
+                >
+                  <option value="minimal">{t('runtimes.envPolicyMinimal')}</option>
+                  <option value="inherit">{t('runtimes.envPolicyInherit')}</option>
+                </select>
+                <span className={css.hint}>{t('runtimes.envPolicyHint')}</span>
+              </div>
+              <div className={css.runtimeField}>
+                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-pass-env`}>
+                  {t('runtimes.fieldPassEnv')}
+                </label>
+                <input
+                  id={`${fieldId}-pass-env`}
+                  className={css.runtimeInput}
+                  type="text"
+                  value={current.passEnvText}
+                  disabled={busy}
+                  placeholder={t('runtimes.placeholderPassEnv')}
+                  onChange={(event) => {
+                    editDraft((previous) => ({ ...previous, passEnvText: event.target.value }))
+                  }}
+                />
+                <span className={css.hint}>{t('runtimes.passEnvHint')}</span>
+                {invalidPassEnv !== undefined && (
+                  <span className={css.error}>{t('runtimes.envNameInvalid', { name: invalidPassEnv })}</span>
+                )}
+              </div>
+              <div className={css.runtimeField}>
+                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-env`}>
+                  {t('runtimes.fieldEnv')}
+                </label>
+                <textarea
+                  id={`${fieldId}-env`}
+                  className={css.runtimeInput}
+                  value={current.envText}
+                  disabled={busy}
+                  placeholder={t('runtimes.placeholderEnv')}
+                  onChange={(event) => {
+                    editDraft((previous) => ({ ...previous, envText: event.target.value }))
+                  }}
+                />
+                <span className={css.hint}>{t('runtimes.envHint')}</span>
+                {parsedEnv.error !== undefined && (
+                  <span className={css.error}>{t('runtimes.envInvalid', { line: parsedEnv.error })}</span>
+                )}
+              </div>
+              {editing && (
+                <div className={css.runtimeField}>
+                  <div className={css.runtimeModelActions}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => {
+                        probe(current.id)
+                      }}
+                    >
+                      {t('runtimes.probe')}
+                    </Button>
+                  </div>
+                  {probeDetail !== undefined && <span className={css.hint}>{probeDetail}</span>}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {editorError !== undefined && (
+          <p className={css.error} role="alert">
+            {editorError}
+          </p>
+        )}
+
+        <div className={css.runtimeEditorActions}>
+          <Button variant="outline" size="md" disabled={busy} onClick={closeEditor}>
+            {t('runtimes.cancel')}
+          </Button>
+          <Button
+            variant="primary"
+            size="md"
+            disabled={busy || discovering}
+            onClick={() => {
+              const invalid =
+                idMissing ||
+                nameMissing ||
+                commandMissing ||
+                idInvalid ||
+                parsedEnv.error !== undefined ||
+                invalidPassEnv !== undefined
+              if (invalid) {
+                setSaveAttempted(true)
+                return
+              }
+              void saveDraft(current, editing)
+            }}
+          >
+            {busy ? t('runtimes.saving') : t('runtimes.save')}
+          </Button>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -388,7 +807,7 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
         <div className={css.runtimesHeaderAction}>
           <Button
             variant="outline"
-            size="sm"
+            size="md"
             disabled={busy}
             onClick={() => {
               void detect()
@@ -396,7 +815,7 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
           >
             {t('runtimes.detect')}
           </Button>
-          <Button variant="primary" size="sm" disabled={busy} onClick={openCreate}>
+          <Button variant="primary" size="md" disabled={busy} onClick={openCreate}>
             {t('runtimes.add')}
           </Button>
         </div>
@@ -404,284 +823,68 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
 
       {detectionFailed && <p className={css.hint}>{t('runtimes.detectFailed')}</p>}
 
-      {error !== undefined && (
+      {listError !== undefined && (
         <p className={css.error} role="alert">
-          {error}
+          {listError}
         </p>
       )}
       {runtimes !== undefined && runtimes.length === 0 && <p className={css.hint}>{t('runtimes.empty')}</p>}
 
       <ul className={css.runtimeList}>
         {(runtimes ?? []).map((view) => (
-          <li key={view.id} className={css.runtimeRow} data-runtime-row={view.id}>
-            <div className={css.runtimeIdentity}>
-              <strong className={css.runtimeName}>{view.displayName}</strong>
-              <code className={css.runtimeId}>{view.id}</code>
-              <Tag tone={view.source === 'config' ? 'neutral' : 'info'}>
-                {view.source === 'config' ? t('runtimes.sourceConfig') : t('runtimes.sourceRegistry')}
-              </Tag>
-              {view.editable ? (
+          <li key={view.id} className={css.runtimeCard} data-runtime-row={view.id}>
+            <div className={css.runtimeRowHead}>
+              <span className={css.runtimeIdentity}>
+                <span className={css.runtimeName}>{view.displayName}</span>
+                {view.displayName !== view.id && <span className={css.runtimeId}>{view.id}</span>}
+                {view.source === 'config' && (
+                  <span className={css.runtimeTag}>{t('runtimes.sourceConfig')}</span>
+                )}
+              </span>
+              <span className={css.runtimeRowActions}>
                 <Switch
                   checked={view.enabled}
-                  disabled={busy}
+                  disabled={busy || !view.editable}
                   label={t('runtimes.toggleEnabled', { name: view.displayName })}
                   onChange={() => {
                     toggle(view)
                   }}
                 />
-              ) : (
-                <Tag tone={view.enabled ? 'success' : 'quiet'}>
-                  {view.enabled ? t('runtimes.enabled') : t('runtimes.disabled')}
-                </Tag>
-              )}
-            </div>
-            <div className={css.runtimeMeta}>
-              <span>{t('runtimes.command', { command: [view.command, ...view.args].join(' ') })}</span>
-              <span>
-                {view.models.length === 0
-                  ? t('runtimes.noModels')
-                  : t('runtimes.models', { models: view.models.join(', ') })}
+                {view.editable && (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || (editingExisting && draft?.id === view.id)}
+                      onClick={() => {
+                        openEdit(view)
+                      }}
+                    >
+                      {t('runtimes.edit')}
+                    </Button>
+                    <button
+                      type="button"
+                      className={css.runtimeDangerButton}
+                      disabled={busy}
+                      onClick={() => {
+                        remove(view)
+                      }}
+                    >
+                      {t('runtimes.delete')}
+                    </button>
+                  </>
+                )}
               </span>
-              <span>
-                {t(view.envPolicy === 'inherit' ? 'runtimes.envInherit' : 'runtimes.envMinimal')}
-                {view.passEnv.length > 0 && ` (${view.passEnv.join(', ')})`}
-              </span>
-              {view.envKeys.length > 0 && (
-                <span>{t('runtimes.envKeys', { keys: view.envKeys.join(', ') })}</span>
-              )}
-              {probeById[view.id] !== undefined && (
-                <span className={css.runtimeProbe}>{probeById[view.id]}</span>
-              )}
             </div>
-            <div className={css.runtimeActions}>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={() => {
-                  probe(view)
-                }}
-              >
-                {t('runtimes.probe')}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy || !view.enabled}
-                onClick={() => {
-                  discover(view)
-                }}
-              >
-                {t('runtimes.discover')}
-              </Button>
-              {view.editable && (
-                <>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => {
-                      openEdit(view)
-                    }}
-                  >
-                    {t('runtimes.edit')}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => {
-                      remove(view)
-                    }}
-                  >
-                    {t('runtimes.delete')}
-                  </Button>
-                </>
-              )}
-            </div>
+            {draft !== undefined && editingExisting && draft.id === view.id && renderEditor(draft, true)}
           </li>
         ))}
+        {draft !== undefined && !editingExisting && (
+          <li className={css.runtimeCard} data-runtime-new>
+            {renderEditor(draft, false)}
+          </li>
+        )}
       </ul>
-
-      {discoveryNotes.length > 0 && (
-        <ul className={css.runtimeNotes}>
-          {discoveryNotes.map((note) => (
-            <li key={note}>{note}</li>
-          ))}
-        </ul>
-      )}
-
-      {draft !== undefined && (
-        <div className={css.runtimeEditor} data-runtime-editor>
-          <header className={css.runtimeEditorHead}>
-            <h3 className={css.runtimesTitle}>
-              {editingExisting ? t('runtimes.editTitle', { id: draft.id }) : t('runtimes.createTitle')}
-            </h3>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={closeEditor}>
-              {t('runtimes.cancel')}
-            </Button>
-          </header>
-          <SettingsForm labels={formLabels} state={formState} onSave={save} onDiscard={closeEditor}>
-            {detected.length > 0 ? (
-              <label className={css.runtimeField}>
-                <span className={css.runtimeFieldLabel}>{t('runtimes.selectHarness')}</span>
-                <select
-                  className={css.runtimeSelect}
-                  value={draft.selectedHarness}
-                  disabled={busy}
-                  aria-label={t('runtimes.selectHarness')}
-                  onChange={(event) => {
-                    chooseHarness(event.target.value)
-                  }}
-                >
-                  <option value="">{t('runtimes.harnessCustom')}</option>
-                  {detected.map((entry) => (
-                    <option
-                      key={entry.id}
-                      value={entry.id}
-                      disabled={entry.registered && entry.id !== draft.id}
-                    >
-                      {entry.displayName} — {entry.path}
-                    </option>
-                  ))}
-                </select>
-                <span className={css.hint}>{t('runtimes.selectHarnessHint')}</span>
-              </label>
-            ) : (
-              <p className={css.hint}>
-                {detectionFailed ? t('runtimes.detectFailed') : t('runtimes.noDetected')}
-              </p>
-            )}
-
-            <SettingsValueField
-              {...fieldProps}
-              id={`${fieldId}-id`}
-              label={t('runtimes.fieldId')}
-              hint={t('runtimes.fieldIdHint')}
-              text={draft.id}
-              invalid={idInvalid}
-              disabled={busy || editingExisting}
-              onEdit={(text) => {
-                setDraft({ ...draft, id: text })
-              }}
-              placeholder="devin"
-            />
-            <SettingsValueField
-              {...fieldProps}
-              id={`${fieldId}-name`}
-              label={t('runtimes.fieldDisplayName')}
-              text={draft.displayName}
-              invalid={displayNameInvalid}
-              onEdit={(text) => {
-                setDraft({ ...draft, displayName: text })
-              }}
-              placeholder="Devin"
-            />
-            <SettingsValueField
-              {...fieldProps}
-              id={`${fieldId}-command`}
-              label={t('runtimes.fieldCommand')}
-              text={draft.command}
-              invalid={commandInvalid}
-              onEdit={(text) => {
-                setDraft({ ...draft, command: text })
-              }}
-              placeholder="devin"
-            />
-            <SettingsValueField
-              {...fieldProps}
-              id={`${fieldId}-args`}
-              label={t('runtimes.fieldArgs')}
-              hint={t('runtimes.fieldArgsHint')}
-              text={draft.argsText}
-              invalid={false}
-              onEdit={(text) => {
-                setDraft({ ...draft, argsText: text })
-              }}
-              placeholder="acp"
-            />
-            <SettingsValueField
-              {...fieldProps}
-              id={`${fieldId}-flavor`}
-              label={t('runtimes.fieldFlavor')}
-              hint={t('runtimes.fieldFlavorHint')}
-              text={draft.flavor}
-              invalid={false}
-              onEdit={(text) => {
-                setDraft({ ...draft, flavor: text })
-              }}
-              placeholder="devin"
-            />
-            <SettingsValueField
-              {...fieldProps}
-              id={`${fieldId}-models`}
-              label={t('runtimes.fieldModels')}
-              hint={t('runtimes.fieldModelsHint')}
-              text={draft.modelsText}
-              invalid={false}
-              onEdit={(text) => {
-                setDraft({ ...draft, modelsText: text })
-              }}
-              placeholder="swe-2, swe-1.6"
-            />
-            <div className={css.runtimeField}>
-              <span className={css.runtimeFieldLabel}>{t('runtimes.fieldEnvPolicy')}</span>
-              <SegmentedControl
-                id={`${fieldId}-policy`}
-                value={draft.envPolicy}
-                options={[
-                  { value: 'minimal', label: t('runtimes.envPolicyMinimal') },
-                  { value: 'inherit', label: t('runtimes.envPolicyInherit') },
-                ]}
-                label={t('runtimes.fieldEnvPolicy')}
-                disabled={busy}
-                onChange={(value) => {
-                  setDraft({ ...draft, envPolicy: value })
-                }}
-              />
-              <span className={css.hint}>{t('runtimes.envPolicyHint')}</span>
-            </div>
-            <SettingsValueField
-              {...fieldProps}
-              id={`${fieldId}-pass-env`}
-              label={t('runtimes.fieldPassEnv')}
-              hint={t('runtimes.passEnvHint')}
-              text={draft.passEnvText}
-              invalid={passEnvInvalid}
-              onEdit={(text) => {
-                setDraft({ ...draft, passEnvText: text })
-              }}
-              placeholder="HTTPS_PROXY, OPENAI_API_KEY"
-            />
-            <SettingsSecretField
-              id={`${fieldId}-env`}
-              label={t('runtimes.fieldEnv')}
-              hint={t('runtimes.envHint')}
-              text={draft.envText}
-              disabled={busy}
-              configured={draft.hasEnv}
-              stateLabel={t('runtimes.envConfigured')}
-              onEdit={(text) => {
-                setDraft({ ...draft, envText: text })
-              }}
-            />
-            {envInvalid && (
-              <p className={css.error}>{t('runtimes.envInvalid', { line: parsedEnv.error ?? '' })}</p>
-            )}
-            <div className={css.runtimeToggle}>
-              <span>{t('runtimes.fieldEnabled')}</span>
-              <Switch
-                checked={draft.enabled}
-                disabled={busy}
-                label={t('runtimes.fieldEnabled')}
-                onChange={(checked) => {
-                  setDraft({ ...draft, enabled: checked })
-                }}
-              />
-            </div>
-          </SettingsForm>
-        </div>
-      )}
     </section>
   )
 }

@@ -25,6 +25,7 @@ import type {
   ConfigOption,
   CreateExternalSessionValue,
   DetectedHarness,
+  DraftRuntimeLaunch,
   ModelDiscoveryResult,
   PermissionOutcome,
   RuntimeBinding,
@@ -102,6 +103,8 @@ export interface ExternalAgentRuntimeClient {
   probeRuntime(id: string, signal?: AbortSignal): Promise<AgentProbe>
   /** Discover the harness's own model ids through a short-lived probe session. */
   discoverRuntimeModels(id: string, signal?: AbortSignal): Promise<ModelDiscoveryResult>
+  /** Discover models and reasoning levels for an unsaved launch spec. */
+  discoverDraftModels(launch: DraftRuntimeLaunch, signal?: AbortSignal): Promise<ModelDiscoveryResult>
   /** Explicitly promote a native session that recorded a virtual model selection. */
   promoteSession(sessionId: string, signal?: AbortSignal): Promise<string>
 }
@@ -167,6 +170,8 @@ export function createExternalAgentClient(rpc: ClientConnectionRpc): ExternalAge
     probeRuntime: (id, signal) => call<AgentProbe>('probeRuntime', { id }, signal),
     discoverRuntimeModels: (id, signal) =>
       call<ModelDiscoveryResult>('discoverRuntimeModels', { id }, signal),
+    discoverDraftModels: (launch, signal) =>
+      call<ModelDiscoveryResult>('discoverDraftModels', { ...launch }, signal),
     promoteSession: async (sessionId, signal) => {
       const value = await call<{ sessionId: string }>('promoteSession', { sessionId }, signal)
       return value.sessionId

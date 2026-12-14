@@ -468,10 +468,17 @@ export interface FakeLifecycleEnv {
   readonly agents: {
     entered: unknown[]
     announced: { agent: unknown; source: unknown }[]
+    /** Requests the handoff path passed to `agents.create`. */
+    created: unknown[]
+    /** Session event inputs the handoff path appended to the created session. */
+    appended: unknown[][]
     lastTurn: number
     turnBoundaryOf(session: unknown): { lastTurn: number; openTurnStartSeq: null }
     enter(agent: unknown): () => void
     announce(agent: unknown, source: unknown): Promise<void>
+    create(request: { setup?: (agentCtx: unknown) => void }): Promise<{
+      agent: { session: { id: unknown; append(inputs: readonly unknown[]): [] } }
+    }>
   }
   readonly persistence: {
     created: { header: unknown; options: unknown }[]
@@ -538,6 +545,8 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
   const agents = {
     entered: [] as unknown[],
     announced: [] as { agent: unknown; source: unknown }[],
+    created: [] as unknown[],
+    appended: [] as unknown[][],
     lastTurn: 0,
     turnBoundaryOf(_session: unknown) {
       return { lastTurn: agents.lastTurn, openTurnStartSeq: null }
@@ -548,6 +557,24 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
     },
     async announce(agent: unknown, source: unknown) {
       agents.announced.push({ agent, source })
+    },
+    async create(request: { setup?: (agentCtx: unknown) => void }) {
+      agents.created.push(request)
+      // Mirror the real service: the setup callback runs against an agent
+      // scope before the agent is announced. The fake scope is the host
+      // context, which is enough for prepend-listener installation.
+      request.setup?.(host.ctx)
+      return {
+        agent: {
+          session: {
+            id: 'session-handoff',
+            append(inputs: readonly unknown[]) {
+              agents.appended.push([...inputs])
+              return [] as []
+            },
+          },
+        },
+      }
     },
   }
   const persistence = {

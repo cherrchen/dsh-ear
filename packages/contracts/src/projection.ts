@@ -65,4 +65,13 @@ export interface ExternalAgentRuntimeProjection {
    * navigates to that session; the marker keeps the promotion idempotent.
    */
   readonly promotedSessionId?: string
+  /**
+   * Native (or other-harness) Session created for this EXTERNAL session after
+   * the user picked a model outside the current harness. The browser navigates
+   * to it; this external session stays in history, and the marker keeps the
+   * handoff idempotent.
+   */
+  readonly handoffSessionId?: string
+  /** Failure text when a handoff could not create its target Session. */
+  readonly handoffError?: string
 }

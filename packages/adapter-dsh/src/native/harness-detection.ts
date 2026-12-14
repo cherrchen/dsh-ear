@@ -21,6 +21,14 @@ export interface KnownHarnessDefinition {
   readonly command: string
   /** Launch arguments that put the executable into ACP mode. */
   readonly args: readonly string[]
+  /** Optional ACP compatibility flavor the preset launches with. */
+  readonly flavor?: string
+  /**
+   * Environment variable names the preset's harness reads credentials from.
+   * The registration form asks for these values; empty means the harness
+   * manages its own login.
+   */
+  readonly envKeys?: readonly string[]
   /** Declared virtual model ids, when the catalog knows them. */
   readonly models?: readonly string[]
 }

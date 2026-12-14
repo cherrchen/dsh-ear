@@ -12,15 +12,18 @@
  * own model face (same-runtime switches map onto the harness's model config).
  */
 
-import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, LlmModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { unsupported } from '@dsh-ear/contracts'
+import type { RuntimeReasoning } from './runtime-config.ts'
 
-/** One routable virtual provider: a runtime id plus its declared model ids. */
+/** One routable virtual provider: a runtime id, its discovered models, and reasoning levels. */
 export interface VirtualModelRoute {
   readonly providerId: string
   readonly displayName: string
   readonly models: readonly string[]
+  /** Reasoning levels the harness reported during discovery, when any. */
+  readonly reasoning?: RuntimeReasoning
 }
 
 /** Immutable snapshot of every routable virtual provider at one instant. */
@@ -71,7 +74,11 @@ export class VirtualModelAdapter extends LlmAdapter {
     return route.models.map((model) => ({ provider: route.providerId, id: model, name: model }))
   }
 
-  override async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmModelInfo> {
+  override async resolveModel(
+    provider: string,
+    model: string,
+    _signal?: AbortSignal,
+  ): Promise<LlmResolvedModelInfo> {
     const route = this.routeOf(provider)
     if (route === undefined || !route.models.includes(model)) {
       throw new LlmError(
@@ -79,7 +86,22 @@ export class VirtualModelAdapter extends LlmAdapter {
         'NO_ADAPTER',
       )
     }
-    return { provider, id: model, name: model }
+    if (route.reasoning === undefined) return { provider, id: model, name: model }
+    return {
+      provider,
+      id: model,
+      name: model,
+      reasoning: {
+        efforts: route.reasoning.efforts.map((effort) => ({
+          id: ReasoningEffortId(effort.id),
+          name: effort.name,
+          ...(effort.description === undefined ? {} : { description: effort.description }),
+        })),
+        ...(route.reasoning.defaultEffort === undefined
+          ? {}
+          : { defaultEffort: ReasoningEffortId(route.reasoning.defaultEffort) }),
+      },
+    }
   }
 
   /**
