@@ -1,15 +1,18 @@
 /**
  * Unit coverage for the pure chat-view helpers in `src/client/view-utils.ts`:
- * execute-call terminal extraction and reasoning preview selection.
+ * tool input/output extraction, execute-call terminal extraction, and
+ * reasoning preview selection.
  */
 
 import { describe, expect, it } from 'vitest'
 import type { ObservedToolCall } from '../src/client/wire.ts'
 import {
   firstLine,
+  formatToolInput,
   latestCompletedParagraphFirstLine,
   reasoningSummary,
   terminalExecutionOf,
+  toolOutputText,
 } from '../src/client/view-utils.ts'
 
 const call = (over: Partial<ObservedToolCall> = {}): ObservedToolCall => ({
@@ -21,6 +24,77 @@ const call = (over: Partial<ObservedToolCall> = {}): ObservedToolCall => ({
   content: [],
   locations: [],
   ...over,
+})
+
+describe('formatToolInput', () => {
+  it('formats a flat object one key per line in insertion order', () => {
+    expect(formatToolInput({ file_path: 'src/a.ts', offset: 12, limit: 30, exact: false, extra: null })).toBe(
+      'file_path: src/a.ts\noffset: 12\nlimit: 30\nexact: false\nextra: null',
+    )
+  })
+
+  it('puts a multiline string on indented lines after its key', () => {
+    expect(formatToolInput({ command: 'alpha\nbeta', cwd: '/work' })).toBe(
+      'command:\n  alpha\n  beta\ncwd: /work',
+    )
+  })
+
+  it('keeps nested objects and arrays as compact inline JSON', () => {
+    expect(formatToolInput({ range: { start: 1, end: 2 }, flags: [true, null] })).toBe(
+      'range: {"start":1,"end":2}\nflags: [true,null]',
+    )
+  })
+
+  it('pretty-prints array input', () => {
+    expect(formatToolInput(['a', { b: 2 }])).toBe('[\n  "a",\n  {\n    "b": 2\n  }\n]')
+  })
+
+  it('keeps a primitive string verbatim and JSON-formats other primitives', () => {
+    expect(formatToolInput('raw text\nverbatim')).toBe('raw text\nverbatim')
+    expect(formatToolInput(42)).toBe('42')
+    expect(formatToolInput(false)).toBe('false')
+    expect(formatToolInput(null)).toBe('null')
+  })
+
+  it('treats an empty object as absent', () => {
+    expect(formatToolInput({})).toBeUndefined()
+    expect(formatToolInput(undefined)).toBeUndefined()
+  })
+})
+
+describe('toolOutputText', () => {
+  it('concatenates text content and does not duplicate the raw fallback', () => {
+    expect(
+      toolOutputText(
+        call({
+          content: [
+            { type: 'content', content: { type: 'text', text: 'one\n' } },
+            { type: 'diff', path: 'src/a.ts', newText: 'x' },
+            { type: 'content', content: { type: 'text', text: 'two\n' } },
+          ],
+          rawOutput: { output: 'raw duplicate' },
+        }),
+      ),
+    ).toBe('one\ntwo\n')
+  })
+
+  it('uses raw output spellings only when no text content exists', () => {
+    expect(toolOutputText(call({ rawOutput: 'plain' }))).toBe('plain')
+    expect(toolOutputText(call({ rawOutput: { output: 'object output' } }))).toBe('object output')
+    expect(toolOutputText(call({ rawOutput: { stdout: 'out', stderr: 'err' } }))).toBe('outerr')
+    expect(toolOutputText(call({ rawOutput: { changed: true } }))).toBeUndefined()
+  })
+
+  it('preserves an explicitly empty text result as present output', () => {
+    expect(
+      toolOutputText(
+        call({
+          content: [{ type: 'content', content: { type: 'text', text: '' } }],
+          rawOutput: 'fallback',
+        }),
+      ),
+    ).toBe('')
+  })
 })
 
 describe('terminalExecutionOf', () => {

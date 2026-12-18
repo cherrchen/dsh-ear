@@ -49,6 +49,44 @@ function rawOutputText(rawOutput: unknown): string | undefined {
 }
 
 /**
+ * User-readable output text reported for one tool call. Text content items
+ * are the authoritative rendering when present (and concatenate in order);
+ * the raw-output spellings are only the fallback.
+ */
+export function toolOutputText(call: ObservedToolCall): string | undefined {
+  return contentOutput(call) ?? rawOutputText(call.rawOutput)
+}
+
+/**
+ * Compact input text for the native IN/OUT card. Object inputs become one
+ * line per own key; multiline strings own the following indented lines,
+ * while nested values stay as compact JSON. An empty object carries no
+ * information and therefore formats to undefined. Array and primitive inputs
+ * use their JSON form, except strings which stay verbatim.
+ */
+export function formatToolInput(rawInput: unknown): string | undefined {
+  if (rawInput === undefined) return undefined
+  if (typeof rawInput === 'string') return rawInput
+  if (!isRecord(rawInput)) return JSON.stringify(rawInput, null, 2)
+  const lines: string[] = []
+  for (const key of Object.keys(rawInput)) {
+    const value = rawInput[key]
+    if (typeof value === 'string') {
+      if (/\r?\n/.test(value)) {
+        lines.push(`${key}:`, ...value.split(/\r?\n/).map((line) => `  ${line}`))
+      } else {
+        lines.push(`${key}: ${value}`)
+      }
+    } else if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
+      lines.push(`${key}: ${String(value)}`)
+    } else {
+      lines.push(`${key}: ${JSON.stringify(value)}`)
+    }
+  }
+  return lines.length === 0 ? undefined : lines.join('\n')
+}
+
+/**
  * Extract the terminal card model from an execute-shaped tool call. ACP does
  * not standardize execute payloads, so this reads only the interoperable
  * spellings harnesses already use (`command`/`cmd`, `cwd`/`workdir`, text
@@ -60,7 +98,7 @@ export function terminalExecutionOf(call: ObservedToolCall): TerminalExecution |
   const command = commandText(call.rawInput['command'] ?? call.rawInput['cmd'])
   if (command === undefined) return undefined
   const cwd = asString(call.rawInput['cwd']) ?? asString(call.rawInput['workdir'])
-  const output = contentOutput(call) ?? rawOutputText(call.rawOutput)
+  const output = toolOutputText(call)
   const exitCode = isRecord(call.rawOutput)
     ? (asNumber(call.rawOutput['exit_code']) ?? asNumber(call.rawOutput['exitCode']))
     : undefined

@@ -4,8 +4,9 @@
  * `react-dom/server` runs every component body — hooks included — without a
  * DOM, and the primitives stub renders inspectable HTML, so these specs
  * assert the real emitted markup: native-shaped titles and summaries,
- * execute-row terminal extraction, tool-call content variants (diff /
- * terminal / raw JSON), plan rows, and turn/runtime notices. Interaction
+ * execute-row terminal extraction, the bounded IN/OUT card, tool-call
+ * content variants (diff / terminal / rich content), plan rows, and
+ * turn/runtime notices. Interaction
  * paths (disclosure toggles, selection) belong to the browser E2E lane.
  */
 
@@ -199,11 +200,11 @@ describe('ExternalToolView', () => {
     expect(html).toContain('data-max-lines="Infinity"')
     expect(html).toContain('data-run-state-dot="false"')
     expect(html).not.toContain('data-terminal-ref="term-9"')
-    expect(html).not.toContain(zh['node.tool.rawInput'])
-    expect(html).not.toContain(zh['node.tool.rawOutput'])
+    expect(html).not.toContain('inputOutputCard')
+    expect(html).not.toContain('data-stub="JsonTree"')
   })
 
-  it('keeps non-execute details: locations, content blocks, terminal refs, and raw payloads', () => {
+  it('keeps non-execute details and renders input/output in the bounded card', () => {
     const call = toolCall({
       locations: [{ path: 'src/a.ts', line: 12 }],
       content: [
@@ -218,8 +219,16 @@ describe('ExternalToolView', () => {
     expect(html).toContain('src/a.ts:12')
     expect(html).toContain('data-diff-path="src/a.ts"')
     expect(html).toContain('data-terminal-ref="term-9"')
-    expect(html).toContain(zh['node.tool.rawInput'])
-    expect(html).toContain(zh['node.tool.rawOutput'])
+    expect(html).toContain('inputOutputCard')
+    expect(html).toContain('inputOutputDivider')
+    expect(html).toContain(zh['node.tool.input'])
+    expect(html).toContain(zh['node.tool.output'])
+    expect(html).toContain('cmd: ls')
+    expect(html).toContain('done')
+    expect(html).not.toContain('<details')
+    expect(html).not.toContain('data-stub="JsonTree"')
+    expect(html).not.toContain('原始输入')
+    expect(html).not.toContain('原始输出')
   })
 
   it('renders the empty-content hint when there is no extracted terminal or detail', () => {
@@ -255,9 +264,59 @@ describe('ExternalToolView', () => {
     expect(html).toContain('resource · res://2')
   })
 
-  it('wraps primitive raw values for JsonTree', () => {
-    const html = render(ExternalToolView, viewProps(data(toolCall({ rawOutput: 42 }))))
-    expect(html).toContain('&quot;value&quot;:42')
+  it('does not duplicate text content below the OUT card and keeps non-text content', () => {
+    const call = toolCall({
+      rawInput: { file_path: 'src/a.ts' },
+      content: [
+        { type: 'content', content: { type: 'text', text: 'read output' } },
+        { type: 'diff', path: 'src/a.ts', oldText: 'a', newText: 'b' },
+        { type: 'content', content: { type: 'resource-link', uri: 'https://example.com', name: 'Example' } },
+      ],
+    })
+    const html = render(ExternalToolView, viewProps(data(call)))
+    expect(html).toContain('file_path: src/a.ts')
+    expect(html).toContain('read output')
+    expect(html.split('read output').length - 1).toBe(1)
+    expect(html).toContain('inputOutputCard')
+    expect(html).toContain('data-diff-path="src/a.ts"')
+    expect(html).toContain('>Example</a>')
+    expect(html).not.toContain('data-stub="MarkdownText"')
+  })
+
+  it('marks failed OUT text with data-error', () => {
+    const html = render(
+      ExternalToolView,
+      viewProps(data(toolCall({ status: 'failed', rawOutput: 'permission denied' }))),
+    )
+    expect(html).toContain('inputOutputCard')
+    expect(html).toContain('data-error')
+    expect(html).toContain('permission denied')
+  })
+
+  it('shows the IN/OUT card for execute rows without terminal extraction', () => {
+    const call = toolCall({
+      kind: 'execute',
+      rawInput: { script: 'echo hi' },
+      rawOutput: { output: 'execution failed' },
+    })
+    const html = render(ExternalToolView, viewProps(data(call)))
+    expect(html).not.toContain('data-stub="TerminalBlock"')
+    expect(html).toContain('inputOutputCard')
+    expect(html).toContain('script: echo hi')
+    expect(html).toContain('execution failed')
+  })
+
+  it('formats primitive input in the card and does not resurrect unextractable raw output', () => {
+    const primitiveInput = render(ExternalToolView, viewProps(data(toolCall({ rawInput: 42 }))))
+    expect(primitiveInput).toContain('inputOutputCard')
+    expect(primitiveInput).toContain(zh['node.tool.input'])
+    expect(primitiveInput).toContain('>42<')
+
+    const hiddenOutput = render(ExternalToolView, viewProps(data(toolCall({ rawOutput: 42 }))))
+    expect(hiddenOutput).not.toContain('inputOutputCard')
+    expect(hiddenOutput).not.toContain('>42<')
+    expect(hiddenOutput).toContain(zh['node.tool.noContent'])
+    expect(hiddenOutput).not.toContain('data-stub="JsonTree"')
   })
 })
 

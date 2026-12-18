@@ -4,9 +4,10 @@
  * One component per `external-*` kind declared through the `ChatNodeDataMap`
  * merge in `./nodes.ts`. The rows follow the native process-row language:
  * localized action-word titles, compact summaries, shimmer while running,
- * terminal-shaped execute output, and no provenance capsules. Replay and
- * live records render identically: both arrive as the same folded node data,
- * and reconnect rides the native event window — no client cache.
+ * terminal-shaped execute output, bounded IN/OUT details, and no provenance
+ * capsules. Replay and live records render identically: both arrive as the
+ * same folded node data, and reconnect rides the native event window — no
+ * client cache.
  *
  * @module dsh-ear/client/views
  */
@@ -38,13 +39,11 @@ import {
   IconThinkOutlineRegular,
   IconTrashOutlineRegular,
   IconWarningTriangleOutlineRegular,
-  JsonTree,
   MarkdownText,
   TerminalBlock,
   TextShimmer,
   type DiffBlockLabels,
   type IconProps,
-  type JsonTreeLabels,
   type MarkdownLabels,
   type TerminalBlockLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -56,7 +55,6 @@ import type {
   ExternalToolChatData,
 } from './nodes.ts'
 import type { ExternalAgentKey } from './locales.ts'
-import { isRecord } from './wire.ts'
 import type {
   ObservedToolCall,
   ObservedToolKind,
@@ -66,7 +64,7 @@ import type {
   ToolCallContent,
   TurnOutcome,
 } from './wire.ts'
-import { reasoningSummary, terminalExecutionOf } from './view-utils.ts'
+import { formatToolInput, reasoningSummary, terminalExecutionOf, toolOutputText } from './view-utils.ts'
 import css from './views.module.css'
 
 /** Translate function of this plugin's locale namespace. */
@@ -128,44 +126,6 @@ function useDiffLabels(t: T): DiffBlockLabels {
       expand: (hidden: number) => t('diff.expand', { count: hidden }),
     }),
     [t, copy, copied, collapseAria, collapse, codeLabel, wrap, unwrap],
-  )
-}
-
-function useJsonLabels(t: T): JsonTreeLabels {
-  const copyValue = t('json.copyValue')
-  const copyJson = t('json.copyJson')
-  const copyPath = t('json.copyPath')
-  const copyPrettyJson = t('json.copyPrettyJson')
-  const copyCompactJson = t('json.copyCompactJson')
-  const copied = t('json.copied')
-  const copyFailed = t('json.copyFailed')
-  const collapseNode = t('json.collapseNode')
-  const expandNode = t('json.expandNode')
-  return useMemo(
-    () => ({
-      copyValue,
-      copyJson,
-      copyPath,
-      copyPrettyJson,
-      copyCompactJson,
-      copied,
-      copyFailed,
-      collapseNode,
-      expandNode,
-      copyButtonTitle: (action: string) => t('json.copyButtonTitle', { action }),
-    }),
-    [
-      t,
-      copyValue,
-      copyJson,
-      copyPath,
-      copyPrettyJson,
-      copyCompactJson,
-      copied,
-      copyFailed,
-      collapseNode,
-      expandNode,
-    ],
   )
 }
 
@@ -399,11 +359,6 @@ function ToolContentView({
   }
 }
 
-/** JsonTree accepts objects/arrays; wrap primitives so raw values still render. */
-function jsonTreeData(value: unknown): object | unknown[] {
-  return isRecord(value) || Array.isArray(value) ? value : { value }
-}
-
 /** Observed tool call in the native action-word + summary disclosure shape. */
 export const ExternalToolView = memo(function ExternalToolView({
   node,
@@ -415,7 +370,6 @@ export const ExternalToolView = memo(function ExternalToolView({
   const KindIcon = TOOL_KIND_ICON[call.kind] ?? IconApiOutlineRegular
   const markdownLabels = useMarkdownLabels(t)
   const diffLabels = useDiffLabels(t)
-  const jsonLabels = useJsonLabels(t)
   const terminalLabels = useTerminalLabels(t)
   const { expanded, toggle } = useDisclosure()
   const terminal = call.kind === 'execute' ? terminalExecutionOf(call) : undefined
@@ -423,18 +377,21 @@ export const ExternalToolView = memo(function ExternalToolView({
   const summary = commandFirstLine !== undefined && commandFirstLine !== '' ? commandFirstLine : call.title
   const running = call.status === 'pending' || call.status === 'in-progress'
   const failed = call.status === 'failed'
-  const visibleContent =
-    terminal === undefined
-      ? call.content
-      : call.content.filter(
-          (item) => item.type !== 'terminal' && !(item.type === 'content' && item.content.type === 'text'),
-        )
+  const inputText = terminal === undefined ? formatToolInput(call.rawInput) : undefined
+  const outputText = terminal === undefined ? toolOutputText(call) : undefined
+  const hasTextContent = call.content.some((item) => item.type === 'content' && item.content.type === 'text')
+  const textItemsConsumed = terminal !== undefined || (outputText !== undefined && hasTextContent)
+  const visibleContent = call.content.filter((item) => {
+    if (terminal !== undefined && item.type === 'terminal') return false
+    if (textItemsConsumed && item.type === 'content' && item.content.type === 'text') return false
+    return true
+  })
   const hasDetails =
     terminal !== undefined ||
-    visibleContent.length > 0 ||
     call.locations.length > 0 ||
-    call.rawInput !== undefined ||
-    call.rawOutput !== undefined
+    inputText !== undefined ||
+    outputText !== undefined ||
+    visibleContent.length > 0
   return (
     <NodeFrame>
       <DisclosureRow
@@ -473,9 +430,28 @@ export const ExternalToolView = memo(function ExternalToolView({
               ))}
             </div>
           )}
-          {visibleContent.length === 0 && call.rawOutput === undefined && terminal === undefined && (
-            <span className={css.hint}>{t('node.tool.noContent')}</span>
+          {(inputText !== undefined || outputText !== undefined) && (
+            <div className={css.inputOutputCard}>
+              {inputText !== undefined && (
+                <div className={css.inputOutputSection}>
+                  <span className={css.inputOutputLabel}>{t('node.tool.input')}</span>
+                  <span className={css.inputOutputText}>{inputText}</span>
+                </div>
+              )}
+              {inputText !== undefined && outputText !== undefined && (
+                <span className={css.inputOutputDivider} aria-hidden />
+              )}
+              {outputText !== undefined && (
+                <div className={css.inputOutputSection}>
+                  <span className={css.inputOutputLabel}>{t('node.tool.output')}</span>
+                  <span className={css.inputOutputText} data-error={failed || undefined}>
+                    {outputText}
+                  </span>
+                </div>
+              )}
+            </div>
           )}
+          {!hasDetails && <span className={css.hint}>{t('node.tool.noContent')}</span>}
           {visibleContent.map((item, index) => (
             <ToolContentView
               key={index}
@@ -485,26 +461,6 @@ export const ExternalToolView = memo(function ExternalToolView({
               t={t}
             />
           ))}
-          {terminal === undefined && call.rawInput !== undefined && (
-            <details className={css.raw}>
-              <summary>{t('node.tool.rawInput')}</summary>
-              <JsonTree
-                data={jsonTreeData(call.rawInput)}
-                label={t('node.tool.rawInput')}
-                labels={jsonLabels}
-              />
-            </details>
-          )}
-          {terminal === undefined && call.rawOutput !== undefined && (
-            <details className={css.raw}>
-              <summary>{t('node.tool.rawOutput')}</summary>
-              <JsonTree
-                data={jsonTreeData(call.rawOutput)}
-                label={t('node.tool.rawOutput')}
-                labels={jsonLabels}
-              />
-            </details>
-          )}
         </div>
       </DisclosureRow>
     </NodeFrame>

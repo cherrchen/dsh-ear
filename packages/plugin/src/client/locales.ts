@@ -24,8 +24,6 @@ export type ExternalAgentKey =
   | 'node.tool.kind.other'
   | 'node.tool.input'
   | 'node.tool.output'
-  | 'node.tool.rawInput'
-  | 'node.tool.rawOutput'
   | 'node.tool.terminal'
   | 'node.tool.noContent'
   | 'node.plan.title'
@@ -35,7 +33,7 @@ export type ExternalAgentKey =
   | 'node.notice.turn.maxTurnRequests'
   | 'node.notice.turn.failed'
   | 'node.notice.runtime.failed'
-  /* Markdown / diff / JSON-tree chrome (primitive label contracts). */
+  /* Markdown / diff chrome (primitive label contracts). */
   | 'md.copy'
   | 'md.copied'
   | 'md.footnotes'
@@ -48,16 +46,6 @@ export type ExternalAgentKey =
   | 'diff.expandAria'
   | 'diff.collapse'
   | 'diff.expand'
-  | 'json.copyValue'
-  | 'json.copyJson'
-  | 'json.copyPath'
-  | 'json.copyPrettyJson'
-  | 'json.copyCompactJson'
-  | 'json.copied'
-  | 'json.copyFailed'
-  | 'json.collapseNode'
-  | 'json.expandNode'
-  | 'json.copyButtonTitle'
   /* TerminalBlock chrome (primitive label contract). */
   | 'terminal.commandLine'
   | 'terminal.signal'
@@ -195,8 +183,6 @@ export const zh: Record<ExternalAgentKey, string> = {
   'node.tool.kind.other': '工具调用',
   'node.tool.input': '输入',
   'node.tool.output': '输出',
-  'node.tool.rawInput': '原始输入',
-  'node.tool.rawOutput': '原始输出',
   'node.tool.terminal': '终端 {id}——其输出位于外部 Harness 的终端中',
   'node.tool.noContent': '未报告内容',
   'node.plan.title': '计划',
@@ -218,16 +204,6 @@ export const zh: Record<ExternalAgentKey, string> = {
   'diff.expandAria': '展开其余 {count} 行差异',
   'diff.collapse': '收起',
   'diff.expand': '展开其余 {count} 行',
-  'json.copyValue': '复制值',
-  'json.copyJson': '复制为 JSON',
-  'json.copyPath': '复制属性路径',
-  'json.copyPrettyJson': '复制为格式化 JSON',
-  'json.copyCompactJson': '复制为紧凑 JSON',
-  'json.copied': '已复制',
-  'json.copyFailed': '复制失败',
-  'json.collapseNode': '收起节点',
-  'json.expandNode': '展开节点',
-  'json.copyButtonTitle': '复制{action}',
   'terminal.commandLine': '命令第 {line} 行',
   'terminal.signal': '信号 {signal}',
   'terminal.exitCode': '退出码 {exitCode}',
@@ -355,8 +331,6 @@ export const en: Record<ExternalAgentKey, string> = {
   'node.tool.kind.other': 'Tool call',
   'node.tool.input': 'Input',
   'node.tool.output': 'Output',
-  'node.tool.rawInput': 'Raw input',
-  'node.tool.rawOutput': 'Raw output',
   'node.tool.terminal': 'Terminal {id} — its output lives in the harness terminal',
   'node.tool.noContent': 'No content reported',
   'node.plan.title': 'Plan',
@@ -378,16 +352,6 @@ export const en: Record<ExternalAgentKey, string> = {
   'diff.expandAria': 'Expand {count} more diff lines',
   'diff.collapse': 'Collapse',
   'diff.expand': 'Expand {count} more lines',
-  'json.copyValue': 'Copy value',
-  'json.copyJson': 'Copy as JSON',
-  'json.copyPath': 'Copy property path',
-  'json.copyPrettyJson': 'Copy as pretty JSON',
-  'json.copyCompactJson': 'Copy as compact JSON',
-  'json.copied': 'Copied',
-  'json.copyFailed': 'Copy failed',
-  'json.collapseNode': 'Collapse node',
-  'json.expandNode': 'Expand node',
-  'json.copyButtonTitle': 'Copy {action}',
   'terminal.commandLine': 'Command line {line}',
   'terminal.signal': 'Signal {signal}',
   'terminal.exitCode': 'Exit code {exitCode}',

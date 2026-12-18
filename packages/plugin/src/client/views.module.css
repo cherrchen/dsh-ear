@@ -164,13 +164,63 @@
   width: fit-content;
 }
 
-.raw {
-  font-size: 12px;
+/* Expanded input/output card in the native shape: the code-block surface
+   and radius of the TerminalBlock family. The card itself is the gutter-label
+   grid; each section spans it with a subgrid so the divider can cross the
+   full card width and each section can scroll independently. */
+.inputOutputCard {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 14px;
+  margin: 4px 0 4px 4px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-markdown-code-block);
+  font: var(--dsw-font-markdown-code-block-small);
 }
 
-.raw > summary {
-  cursor: pointer;
-  color: var(--dsw-alias-label-tertiary, #888);
+.inputOutputSection {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  padding: 12px 16px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.inputOutputSection::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.inputOutputSection::-webkit-scrollbar-track {
+  margin: 6px 0;
+}
+
+.inputOutputLabel {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  color: var(--dsw-alias-label-caption);
+}
+
+.inputOutputDivider {
+  grid-column: 1 / -1;
+  height: 0.5px;
+  background: var(--dsw-alias-border-l2);
+}
+
+.inputOutputText {
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.inputOutputText[data-error] {
+  color: var(--dsw-alias-state-error-primary);
 }
 
 .planList {

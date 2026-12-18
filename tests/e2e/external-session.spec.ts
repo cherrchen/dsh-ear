@@ -388,6 +388,51 @@ test('rich turn renders every external node kind', async ({ page }) => {
   expect(await executeBody.locator('[data-terminal-ref="term-fixture-execute"]').count()).toBe(0)
   await elementShot(execute, 'e2e-04-execute-terminal')
   await shot(page, 'e2e-04-tool-card')
+
+  // Expand the read card: non-terminal calls use the native IN/OUT card,
+  // with no raw-JSON details disclosure underneath.
+  await longRead.locator('[data-disclosure-row]').click()
+  const readBody = page.locator('[data-tool-call="tc-long-read"]')
+  await expect(readBody).toBeVisible({ timeout: 10_000 })
+  const inputOutputCard = readBody.locator('[class*="inputOutputCard"]').first()
+  await expect(inputOutputCard).toBeVisible()
+  await expect(inputOutputCard).toContainText('file_path: src/client/styles.ts')
+  await expect(inputOutputCard).toContainText('offset: 1590')
+  await expect(inputOutputCard).toContainText('display: grid')
+  await expect(inputOutputCard.locator('[class*="inputOutputLabel"]').nth(0)).toHaveText('Input')
+  await expect(inputOutputCard.locator('[class*="inputOutputLabel"]').nth(1)).toHaveText('Output')
+  await expect(readBody).not.toContainText('Raw input')
+  await expect(readBody).not.toContainText('Raw output')
+  await expect(readBody).not.toContainText('原始输入')
+  await expect(readBody).not.toContainText('原始输出')
+  expect(await readBody.locator('details').count()).toBe(0)
+  const ioProbe = await inputOutputCard.evaluate((card) => {
+    const section = card.querySelector('[class*="inputOutputSection"]')
+    const label = card.querySelector('[class*="inputOutputLabel"]')
+    if (
+      !(card instanceof HTMLElement) ||
+      !(section instanceof HTMLElement) ||
+      !(label instanceof HTMLElement)
+    ) {
+      throw new Error('expected the io card, section, and gutter label to be elements')
+    }
+    const sectionStyle = getComputedStyle(section)
+    return {
+      cardDisplay: getComputedStyle(card).display,
+      sectionMaxHeight: sectionStyle.maxHeight,
+      sectionOverflowY: sectionStyle.overflowY,
+      labelPosition: getComputedStyle(label).position,
+    }
+  })
+  expect(ioProbe).toEqual({
+    cardDisplay: 'grid',
+    sectionMaxHeight: '150px',
+    sectionOverflowY: 'auto',
+    labelPosition: 'sticky',
+  })
+  await elementShot(longRead, 'e2e-05-io-card')
+  await elementShot(inputOutputCard, 'e2e-05-io-card-crop')
+  await shot(page, 'e2e-05-io-card-page')
   console.log('=== console errors/warnings ===')
   console.log(consoleLines.slice(0, 40).join('\n') || '(none)')
 })

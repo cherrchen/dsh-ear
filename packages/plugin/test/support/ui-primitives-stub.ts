@@ -311,26 +311,6 @@ export function SettingsForm(props: StubProps) {
   )
 }
 
-/** JsonTree → echoes its label and serialized data. */
-export function JsonTree(props: StubProps) {
-  const labels = props.labels as { copyButtonTitle?: (action: string) => string } | undefined
-  return createElement(
-    'div',
-    {
-      'data-stub': 'JsonTree',
-      'data-label': props.label,
-      'data-copy-button-title': labels?.copyButtonTitle?.('copy'),
-    },
-    (() => {
-      try {
-        return JSON.stringify(props.data)
-      } catch {
-        return String(props.data)
-      }
-    })(),
-  )
-}
-
 /** DisclosureRow → collapsedContent while closed, children while open. */
 export function DisclosureRow(props: StubProps) {
   const open = props.open === true

@@ -54,7 +54,7 @@
 - **时间线节点**（按原生 process row 语言呈现，无 `External` 来源标记或状态胶囊）：
   - `external-message`：Harness 回报的助手/用户文本，像普通助手回复一样只做 Markdown 渲染；
   - `external-reasoning`：Harness 自报的思考内容，标题为「思考」，折叠行摘要取首行，展开后显示完整 Markdown；
-  - `external-tool`：观察到的工具调用行——标题是本地化动作词（运行命令 / 读取 / 编辑等），摘要是命令或调用标题。execute 调用若能从 `rawInput`/`rawOutput` 提取命令、cwd、输出和退出码，展开后是终端卡片；其它细节（位置、diff、terminal 引用、原始输入输出）保留在展开区。DSH 没有执行它；
+  - `external-tool`：观察到的工具调用行——标题是本地化动作词（运行命令 / 读取 / 编辑等），摘要是命令或调用标题。execute 调用若能从 `rawInput`/`rawOutput` 提取命令、cwd、输出和退出码，展开后是终端卡片；其余调用（以及无法提取终端的 execute）展开后使用原生风格的 IN/OUT 卡：输入参数按键逐行展示、输出提取为文本，两个 section 各自最多 150px 并独立滚动。diff、图片、链接和 terminal 引用等非文本内容仍显示在卡片下方；原来的原始 JSON details 已移除。DSH 没有执行它；
   - `external-plan`：Harness 发布的计划快照，保留每项状态图标；
   - `external-notice`：非 completed 的 turn 结局（cancelled / failed / refused 等）与 runtime 级失败。
 - **会话头部徽标**：显示 **Harness 显示名**（来自注册表；解析失败时回退 agent id）、表示运行状态的有色状态点（绿：running/idle；黄：starting/closing；灰：detached/closed；红：failed）与配置齿轮。原生模式标签对未注册的会话 preset 原样展示，因此外部会话只显示插件裸名 `dsh-ear`，对话开始后由该徽标展示实际 Harness 名称。注意：**空白会话期**（首个 turn 开始前）原生会隐藏整个会话头部 chrome，徽标与齿轮暂时不可见。

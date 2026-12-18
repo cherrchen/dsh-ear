@@ -36,6 +36,7 @@
  *                    with legacy `modes` to cover both shapes at once)
  *   rich-ui        – extends `rich` with an execute terminal call (command /
  *                    cwd / output / exit code) and a very long read-call title
+ *                    whose raw input/output exercise the IN/OUT card
  *   permission-full – like `permission` but offers allow_always /
  *                    reject_always too, and echoes the selected optionId
  *   mcp            – act as an MCP client for the session's mcpServers: a
@@ -683,7 +684,16 @@ app
           kind: 'read',
           status: 'completed',
           locations: [{ path: '/work/src/client/styles.ts', line: 1590 }],
-          content: [{ type: 'content', content: { type: 'text', text: 'long read body' } }],
+          rawInput: { file_path: 'src/client/styles.ts', offset: 1590, limit: 76 },
+          content: [
+            {
+              type: 'content',
+              content: {
+                type: 'text',
+                text: '1590  .ioCard {\n1591    display: grid;\n1592    grid-template-columns: max-content minmax(0, 1fr);\n',
+              },
+            },
+          ],
         })
       }
       for (const text of ['Updated ', 'src/app.ts', ' and verified ', 'the suite stays green', '.']) {
