@@ -191,8 +191,32 @@ function useTerminalLabels(t: T): TerminalBlockLabels {
   )
 }
 
-/** Native process-row summary: a round separator plus shimmering text. */
-function RowSummary({ summary, error = false }: { summary: string; error?: boolean }) {
+/**
+ * Native process-row summary: a round separator plus shimmering text. The
+ * default wraps onto following lines; `truncate` keeps the native one-line
+ * row and ends overflowing text with an ellipsis (the collapsed Think row).
+ */
+function RowSummary({
+  summary,
+  error = false,
+  truncate = false,
+}: {
+  summary: string
+  error?: boolean
+  truncate?: boolean
+}) {
+  if (truncate) {
+    return (
+      <>
+        <span className={css.sepInline} data-shimmer-decoration aria-hidden />
+        <span className={css.summaryTruncate}>
+          <span className={css.summaryTruncateText}>
+            <TextShimmer>{summary}</TextShimmer>
+          </span>
+        </span>
+      </>
+    )
+  }
   return (
     <>
       <span className={css.sep} data-shimmer-decoration aria-hidden />
@@ -245,7 +269,6 @@ export const ExternalReasoningView = memo(function ExternalReasoningView({
   return (
     <NodeFrame>
       <DisclosureRow
-        {...WRAPPING_ROW_PROPS}
         icon={<IconThinkOutlineRegular size={16} />}
         title={t('node.reasoning')}
         open={expanded}
@@ -253,7 +276,7 @@ export const ExternalReasoningView = memo(function ExternalReasoningView({
         onToggle={toggle}
         running={data.streaming}
         expandOnRowClick
-        collapsedContent={summary === '' ? undefined : <RowSummary summary={summary} />}
+        collapsedContent={summary === '' ? undefined : <RowSummary summary={summary} truncate />}
       >
         <div className={css.thinkBody}>
           <MarkdownText text={data.text} streaming={data.streaming} labels={labels} variant="compact" />

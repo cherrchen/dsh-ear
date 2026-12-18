@@ -289,8 +289,65 @@ test('rich turn renders every external node kind', async ({ page }) => {
   await expect(reasoning).toContainText('Think')
   await expect(reasoning).toContainText('Inspecting the workspace')
   expect(await reasoning.locator('[data-tone]').count()).toBe(0)
-  await reasoning.locator('[data-disclosure-row]').click()
-  await expect(reasoning).toContainText('Inspecting the workspace')
+
+  // The collapsed Think row keeps the native one-line ellipsized shape even
+  // though the fixture's first reasoning sentence is deliberately far wider
+  // than the row.
+  const reasoningRow = reasoning.locator('[data-disclosure-row]').first()
+  const reasoningProbe = await reasoningRow.evaluate((row) => {
+    const summary = row.querySelector('[class*="summaryTruncateText"]')
+    const box = row.getBoundingClientRect()
+    if (!(summary instanceof HTMLElement)) {
+      return { height: box.height, textOverflow: null, scrollWidth: 0, clientWidth: 1 }
+    }
+    const style = getComputedStyle(summary)
+    return {
+      height: box.height,
+      textOverflow: style.textOverflow,
+      scrollWidth: summary.scrollWidth,
+      clientWidth: summary.clientWidth,
+    }
+  })
+  expect(reasoningProbe.height).toBeLessThanOrEqual(26)
+  expect(reasoningProbe.textOverflow).toBe('ellipsis')
+  expect(reasoningProbe.scrollWidth).toBeGreaterThan(reasoningProbe.clientWidth)
+
+  const longRead = page
+    .locator('[data-chat-flow-kind="external-tool"]')
+    .filter({ hasText: 'Read lines 1590-1675' })
+    .first()
+  await expect(longRead).toBeVisible()
+  await expect(longRead).toContainText('Read')
+  const longRow = longRead.locator('[data-disclosure-row]').first()
+  const wrapProbe = await longRow.evaluate((row) => {
+    const box = row.getBoundingClientRect()
+    return { height: box.height, scrollWidth: row.scrollWidth, clientWidth: row.clientWidth }
+  })
+  expect(wrapProbe.height).toBeGreaterThan(24)
+  expect(wrapProbe.scrollWidth).toBeLessThanOrEqual(wrapProbe.clientWidth + 1)
+  await elementShot(longRead, 'e2e-03-long-tool-wrap')
+  const reasoningBox = await reasoningRow.boundingBox()
+  const longReadBox = await longRow.boundingBox()
+  if (reasoningBox === null || longReadBox === null) {
+    throw new Error('expected collapsed Think and wrapped tool rows to have layout boxes')
+  }
+  const clipX = Math.floor(Math.min(reasoningBox.x, longReadBox.x))
+  const clipY = Math.floor(Math.min(reasoningBox.y, longReadBox.y))
+  const clipRight = Math.ceil(
+    Math.max(reasoningBox.x + reasoningBox.width, longReadBox.x + longReadBox.width),
+  )
+  const clipBottom = Math.ceil(
+    Math.max(reasoningBox.y + reasoningBox.height, longReadBox.y + longReadBox.height),
+  )
+  await page.screenshot({
+    path: join(artifactDir(), 'e2e-03-think-truncate-tool-wrap.png'),
+    clip: { x: clipX, y: clipY, width: clipRight - clipX, height: clipBottom - clipY },
+  })
+  await shot(page, 'e2e-03-process-open')
+
+  await reasoningRow.click()
+  const reasoningBody = reasoning.locator('[class*="thinkBody"]').first()
+  await expect(reasoningBody).toContainText('detailed body is expanded')
 
   const plan = page.locator('[data-chat-flow-kind="external-plan"]').first()
   await expect(plan).toBeVisible()
@@ -313,22 +370,6 @@ test('rich turn renders every external node kind', async ({ page }) => {
   await expect(execute).toBeVisible()
   await expect(execute).toContainText('Run command')
   await expect(execute).toContainText('pnpm vitest run packages/plugin')
-
-  const longRead = page
-    .locator('[data-chat-flow-kind="external-tool"]')
-    .filter({ hasText: 'Read lines 1590-1675' })
-    .first()
-  await expect(longRead).toBeVisible()
-  await expect(longRead).toContainText('Read')
-  const longRow = longRead.locator('[data-disclosure-row]').first()
-  const wrapProbe = await longRow.evaluate((row) => {
-    const box = row.getBoundingClientRect()
-    return { height: box.height, scrollWidth: row.scrollWidth, clientWidth: row.clientWidth }
-  })
-  expect(wrapProbe.height).toBeGreaterThan(24)
-  expect(wrapProbe.scrollWidth).toBeLessThanOrEqual(wrapProbe.clientWidth + 1)
-  await elementShot(longRead, 'e2e-03-long-tool-wrap')
-  await shot(page, 'e2e-03-process-open')
 
   // Expand the edit card itself: diff + terminal reference + captured output.
   await tool.locator('[data-disclosure-row]').click()

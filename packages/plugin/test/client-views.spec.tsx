@@ -118,6 +118,10 @@ describe('ExternalReasoningView', () => {
     expect(html).toContain(`data-title="${zh['node.reasoning']}"`)
     expect(html).toContain('first line')
     expect(html).not.toContain('second line')
+    expect(html).toContain('sepInline')
+    expect(html).toContain('summaryTruncate')
+    expect(html).toContain('summaryTruncateText')
+    expect(html).not.toContain('wrapRow')
     expect(html).not.toContain('data-tone')
   })
 

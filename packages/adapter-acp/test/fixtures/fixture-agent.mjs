@@ -600,7 +600,7 @@ app
       // reference + captured text output, then a streamed reply. The sleeps
       // keep the turn open long enough for clients to observe streaming.
       for (const text of [
-        'Inspecting the workspace… ',
+        'Inspecting the workspace and tracing every external harness seam through the composer, the session projection, the process rows, and the reload path while checking that this deliberately long first reasoning sentence keeps moving far beyond the collapsed row width so the native one-line ellipsis behavior is exercised before the detailed body is expanded ',
         'Found 3 call sites… ',
         'Planning the minimal edit… ',
       ]) {

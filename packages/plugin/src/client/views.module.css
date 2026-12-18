@@ -44,6 +44,32 @@
   overflow-wrap: anywhere;
 }
 
+/* Collapsed Think row: the native one-line shape — the summary takes the
+   remaining row width and ends in an ellipsis instead of wrapping. */
+.sepInline {
+  flex: none;
+  width: 2px;
+  height: 2px;
+  margin: 0 8px;
+  border-radius: 1px;
+  background: var(--dsw-alias-label-caption);
+}
+
+.summaryTruncate {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  white-space: nowrap;
+}
+
+.summaryTruncateText {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .errorSummary {
   color: var(--dsw-alias-state-error-primary);
 }
