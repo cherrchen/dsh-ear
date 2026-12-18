@@ -96,7 +96,7 @@ G4 期间新确认的 permission 事实：Devin 与 OpenCode 在调用 MCP 工�
 
 ## 4. Native UI 与 Browser E2E（G5，2026-12-12，macOS arm64）
 
-方法：`pnpm test:e2e`（opt-in，Playwright + 缓存 Chromium）在真实 `web` profile 上验证完整浏览器交互。E2E 使用 **ACP fixture agent**（`tests/e2e/external-session.spec.ts`，7 场景全绿）：经 UI 创建外部会话 → 原生 composer 提示 → 流式 assistant 消息 + harness 报告的 reasoning + plan + 工具卡片（diff + terminal 引用）渲染 → 原生 ApprovalPanel 应答（approve→`allow_once`，reject→`reject_once`）→ 停止慢回合 → cancelled 通知 → 原生会话共存 → 页面重载历史重放一致节点 → host 重启后重开续聊。另覆盖：dock Settings 入口的配置弹窗往返（fixture 持久化存储为准）、原生模型选择器在外部会话下为空、设置页注册/获取模型/编辑/删除（`external-harness-settings.spec.ts`，含 150 个模型的大目录往返）。截图与 trace 在 `artifacts/e2e/<date>/`（gitignored）。
+方法：`pnpm test:e2e`（opt-in，Playwright + 缓存 Chromium）在真实 `web` profile 上验证完整浏览器交互。E2E 使用 **ACP fixture agent**（`tests/e2e/external-session.spec.ts`，8 场景全绿）：经原生新建会话与虚拟模型创建外部会话 → 原生 composer 提示 → 流式 assistant Markdown + Harness reasoning 的 Think row + plan + 动作词工具 rows（diff/terminal 引用、execute 终端卡片、长标题换行）渲染 → 原生 ApprovalPanel 应答（approve→`allow_once`，reject→`reject_once`）→ 停止慢回合 → cancelled 通知 → 原生会话共存 → 页面重载历史重放一致节点 → host 重启后重开续聊。另覆盖：header 齿轮的配置弹窗往返（fixture 持久化存储为准）、composer mode chip 与原生 permission chip 隐藏、状态点徽标、设置页注册/获取模型/编辑/删除（`external-harness-settings.spec.ts`，含 150 个模型的大目录往返）。截图与 trace 在 `artifacts/e2e/<date>/`（gitignored）。
 
 | Agent                                              | Browser UI（M5/G5）                    | 状态                    | 备注                                                                                   |
 | -------------------------------------------------- | -------------------------------------- | ----------------------- | -------------------------------------------------------------------------------------- |

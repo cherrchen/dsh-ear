@@ -79,5 +79,9 @@ describe('client entry face', () => {
         (entry) => entry.name === 'settings.section.icon' && entry.id === 'external-runtimes',
       ),
     ).toBe(true)
+    const mode = registrations.find(
+      (entry) => entry.name === 'conversation.input.left' && entry.id === 'external-agent-mode',
+    )
+    expect(mode).toMatchObject({ order: -1000, locale: 'external-agent' })
   })
 })

@@ -8,7 +8,7 @@
 
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ConfigOption, SessionState } from './wire.ts'
 import type { ExternalAgentKey } from './locales.ts'
 import { ExternalAgentRpcError } from './rpc.ts'
@@ -20,22 +20,33 @@ export function describeError(error: unknown): string {
   return String(error)
 }
 
-/** Runtime-state → tag tone for the header badge. */
-export function stateTone(state: SessionState): TagTone {
+/** Runtime-state → StateDot semantic for the header badge. */
+export function stateDot(state: SessionState): StateDotState {
   switch (state) {
     case 'running':
-      return 'success'
+    case 'idle':
+      return 'done'
     case 'starting':
-      return 'info'
-    case 'detached':
     case 'closing':
       return 'warning'
     case 'failed':
-      return 'danger'
-    case 'idle':
+      return 'error'
+    case 'detached':
     case 'closed':
-      return 'neutral'
+      return 'idle'
   }
+}
+
+/**
+ * Mode-category options for the composer picker. A harness that reports both
+ * a real mode option and legacy ACP modes must not show two Mode rows: the
+ * synthetic `acp.mode` is only the fallback when nothing real exists.
+ */
+export function modeConfigOptions(options: readonly ConfigOption[]): readonly ConfigOption[] {
+  const modes = options.filter((option) => configCategoryKey(option.category) === 'config.category.mode')
+  return modes.some((option) => option.id !== 'acp.mode')
+    ? modes.filter((option) => option.id !== 'acp.mode')
+    : modes
 }
 
 /** Locale key of one harness-reported config category. */

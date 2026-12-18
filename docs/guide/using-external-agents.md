@@ -50,14 +50,14 @@
 
 ## 3. 对话体验
 
-- **Composer**：原生提交、排队、停止全部可用。停止会把 runtime turn 取消，时间线出现「turn cancelled」通知。
-- **时间线节点**（全部带 `External` 来源标记）：
-  - `external-message`：Harness 回报的助手/用户文本（Markdown 渲染）；
-  - `external-reasoning`：Harness 自报的思考内容（折叠，标注「Reported by the harness」）；
-  - `external-tool`：观察到的工具调用卡片——标题、状态、输入、输出（含 diff 与 terminal 引用），标注「Executed by the harness」。DSH 没有执行它；
-  - `external-plan`：Harness 发布的计划快照；
+- **Composer**：原生提交、排队、停止全部可用。停止会把 runtime turn 取消，时间线出现「turn cancelled」通知。Harness 报告的 mode config option 渲染为 composer 左下的模式 chip；外部会话里无意义的原生 permission/plan chips 会在该 chip 存在时隐藏。composer 不再有常驻说明条，只有跨边界承接失败时出现一行错误。
+- **时间线节点**（按原生 process row 语言呈现，无 `External` 来源标记或状态胶囊）：
+  - `external-message`：Harness 回报的助手/用户文本，像普通助手回复一样只做 Markdown 渲染；
+  - `external-reasoning`：Harness 自报的思考内容，标题为「思考」，折叠行摘要取首行，展开后显示完整 Markdown；
+  - `external-tool`：观察到的工具调用行——标题是本地化动作词（运行命令 / 读取 / 编辑等），摘要是命令或调用标题。execute 调用若能从 `rawInput`/`rawOutput` 提取命令、cwd、输出和退出码，展开后是终端卡片；其它细节（位置、diff、terminal 引用、原始输入输出）保留在展开区。DSH 没有执行它；
+  - `external-plan`：Harness 发布的计划快照，保留每项状态图标；
   - `external-notice`：非 completed 的 turn 结局（cancelled / failed / refused 等）与 runtime 级失败。
-- **会话头部徽标**：显示 `External` 标签、**Harness 显示名**（来自注册表；解析失败时回退 agent id）与运行状态（starting/running/idle/detached/closed/failed），齿轮打开配置弹窗。原生模式标签对未注册的会话 preset 原样展示，因此外部会话只显示插件裸名 `dsh-ear`，对话开始后由该徽标展示实际 Harness 名称。注意：**空白会话期**（首个 turn 开始前）原生会隐藏整个会话头部 chrome，徽标与齿轮暂时不可见——此时用 composer 上方的提示条入口（见 §5）。
+- **会话头部徽标**：显示 **Harness 显示名**（来自注册表；解析失败时回退 agent id）、表示运行状态的有色状态点（绿：running/idle；黄：starting/closing；灰：detached/closed；红：failed）与配置齿轮。原生模式标签对未注册的会话 preset 原样展示，因此外部会话只显示插件裸名 `dsh-ear`，对话开始后由该徽标展示实际 Harness 名称。注意：**空白会话期**（首个 turn 开始前）原生会隐藏整个会话头部 chrome，徽标与齿轮暂时不可见。
 - **重连与历史**：刷新页面或重启宿主后，会话从侧边栏重开，历史按原生事件窗口回放出**相同的节点序列**；宿主重启后的恢复走 lazy attach——你发消息前不会重新拉起 Harness 进程。
 
 ## 4. 权限审批
@@ -72,8 +72,8 @@ Harness 发起 `session/request_permission` 时，请求经宿主审批桥进入
 
 配置权威属于外部 Runtime：Harness 自己通告的 config options（ACP `configOptions`，如 model / mode / thought_level）按类别分组显示在配置弹窗里。
 
-- **入口**：composer 上方提示条的 **Settings** 按钮（任何时候可用），或会话头部徽标的齿轮（非空白会话）。
-- **生效方式**：选择即经 Remote → runtime → ACP `session/set_config_option` 下发；Harness 回报 `config.updated` 后界面自动刷新。
+- **入口**：会话头部徽标的齿轮打开完整配置弹窗（首个 turn 前头部 chrome 被原生隐藏，因此完整弹窗在非空白会话可用）；Harness 的 mode 选项同时直接出现在 composer 的模式 chip 中。
+- **生效方式**：chip 或弹窗选择即经 Remote → runtime → ACP `session/set_config_option` 下发；Harness 回报 `config.updated` 后界面自动刷新。
 - **原生模型选择器**：外部会话的 picker 显示当前 `<runtime>/<model>` 与其推理等级。**同一 Runtime 内**换模型/推理等级会映射到 Harness 自己的 `model`/`thought_level` config option（投影随 `config.updated` 刷新）；选择其他 Runtime 的模型或普通模型会承接一个新会话并导航（见 §2 语义边界），不会原地改写当前会话的驱动。外部 Runtime 对其内部模型/模式的权威不被覆盖。
 - **虚拟模型只作路由标识**：它们永远不进行推理；所选 Runtime/Harness 负责真实模型调用。若 Harness 只用 CLI 参数（而非 config option）控制模型，请把模型值声明为该 Runtime 的虚拟模型，并在启动参数里固定；同 Runtime 换模型将不可用（`UNSUPPORTED`）。
 
@@ -95,6 +95,6 @@ Harness 发起 `session/request_permission` 时，请求经宿主审批桥进入
 
 - **模型选择器里看不到外部 Harness**：Harness 未启用、尚未「获取模型」、provider id 与真实 LLM provider 冲突，或插件未加载。到 Settings「外部 Harness」检查状态并按「编辑 → 获取模型」刷新；`agents[]` 部署方式可 `dsh --profile web --dump-config` 核对 `models`/`reasoning`。
 - **选了虚拟模型但会话没有切换**：确认目标是**空白**原生会话（已聊过的会话不会提升，选择会被回退）；查看 Host 日志中的 `promotion … failed` 告警（常见原因：没有 cwd、Runtime 启动失败）。
-- **会话没有 External 徽标**：该会话不是外部会话（原生会话本就不显示）；空白期徽标被原生 chrome 隐藏，发首条消息后出现。
+- **会话没有 Harness 徽标**：该会话不是外部会话（原生会话本就不显示）；空白期徽标被原生 chrome 隐藏，发首条消息后出现。
 - **权限请求显示 cancelled**：审批策略拒绝、turn 已关闭、或 Harness 未提供 `allow-once`/`reject-once` 选项——查 host 日志中 `approval ask … failed closed` 告警。
-- **模型选项改了不生效**：确认改的是同一 Runtime 的模型/推理等级（跨 Harness 的选择会承接新会话）；Harness 未实现该 config option 或未声明/发现该模型时以其回报为准；配置弹窗（Settings 齿轮/提示条）始终是运行时权威面。
+- **模型选项改了不生效**：确认改的是同一 Runtime 的模型/推理等级（跨 Harness 的选择会承接新会话）；Harness 未实现该 config option 或未声明/发现该模型时以其回报为准；配置弹窗（header 齿轮）与非 model/effort 选项始终是运行时权威面。

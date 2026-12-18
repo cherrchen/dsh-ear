@@ -32,6 +32,10 @@
  *   config-many    – like config-categories but the model option advertises
  *                    150 values, covering large real-harness catalogs (Devin
  *                    reports 185) through discovery and save validation
+ *   config-mode    – adds a real category-tagged mode config option (pair
+ *                    with legacy `modes` to cover both shapes at once)
+ *   rich-ui        – extends `rich` with an execute terminal call (command /
+ *                    cwd / output / exit code) and a very long read-call title
  *   permission-full – like `permission` but offers allow_always /
  *                    reject_always too, and echoes the selected optionId
  *   mcp            – act as an MCP client for the session's mcpServers: a
@@ -188,6 +192,22 @@ function sessionConfig() {
         ],
       },
       { id: 'verbose', name: 'Verbose', type: 'boolean', currentValue: false },
+    ]
+  }
+  if (has('config-mode')) {
+    out.configOptions = [
+      ...(out.configOptions ?? []),
+      {
+        id: 'mode',
+        name: 'Mode',
+        type: 'select',
+        category: 'mode',
+        currentValue: 'agent',
+        options: [
+          { value: 'agent', name: 'Agent' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
     ]
   }
   return out
@@ -630,6 +650,42 @@ app
         ],
         rawOutput: { changed: true },
       })
+      if (has('rich-ui')) {
+        // Terminal-shaped execute data plus a sentence-length non-execute
+        // title exercise the native-style row extraction and wrapping.
+        await send({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-execute',
+          title: 'Run fixture verification command',
+          kind: 'execute',
+          status: 'in_progress',
+          rawInput: { command: 'pnpm vitest run packages/plugin', cwd: '/work/repo' },
+        })
+        await sleep(120)
+        await send({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-execute',
+          status: 'completed',
+          content: [
+            {
+              type: 'content',
+              content: { type: 'text', text: 'Test Files  3 passed (3)\n      Tests  11 passed (11)\n' },
+            },
+            { type: 'terminal', terminalId: 'term-fixture-execute' },
+          ],
+          rawOutput: { exit_code: 0 },
+        })
+        await send({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-long-read',
+          title:
+            'Read lines 1590-1675 in ./src/client/styles.ts, lines 1778-1805 in ./src/client/views.tsx, and lines 42-118 in ./src/client/surfaces.tsx while checking the wrapping behavior of a very long external harness tool title',
+          kind: 'read',
+          status: 'completed',
+          locations: [{ path: '/work/src/client/styles.ts', line: 1590 }],
+          content: [{ type: 'content', content: { type: 'text', text: 'long read body' } }],
+        })
+      }
       for (const text of ['Updated ', 'src/app.ts', ' and verified ', 'the suite stays green', '.']) {
         await send({
           sessionUpdate: 'agent_message_chunk',

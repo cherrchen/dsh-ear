@@ -1,6 +1,6 @@
 /**
  * Unit coverage for the pure helpers in `src/client/surface-utils.ts`:
- * error text, runtime-state tone/keys, config-option grouping, and the
+ * error text, runtime-state dot/keys, mode-option selection, config-option grouping, and the
  * default-cwd heuristic behind the create dialog. The `ISessions` face is
  * faked at the snapshot boundary — nothing here touches React or cordis.
  */
@@ -14,7 +14,8 @@ import {
   defaultCwdOf,
   describeError,
   groupConfigOptions,
-  stateTone,
+  modeConfigOptions,
+  stateDot,
 } from '../src/client/surface-utils.ts'
 import { ExternalAgentRpcError } from '../src/client/rpc.ts'
 import { runtimeStateKey } from '../src/client/projection.ts'
@@ -42,20 +43,44 @@ describe('describeError', () => {
   })
 })
 
-describe('stateTone / runtimeStateKey', () => {
+describe('stateDot / runtimeStateKey', () => {
   const cases: readonly [SessionState, string, string][] = [
-    ['running', 'success', 'status.running'],
-    ['starting', 'info', 'status.starting'],
-    ['detached', 'warning', 'status.detached'],
+    ['running', 'done', 'status.running'],
+    ['idle', 'done', 'status.idle'],
+    ['starting', 'warning', 'status.starting'],
     ['closing', 'warning', 'status.closing'],
-    ['failed', 'danger', 'status.failed'],
-    ['idle', 'neutral', 'status.idle'],
-    ['closed', 'neutral', 'status.closed'],
+    ['detached', 'idle', 'status.detached'],
+    ['closed', 'idle', 'status.closed'],
+    ['failed', 'error', 'status.failed'],
   ]
 
-  it.each(cases)('%s maps to %s tone and %s key', (state, tone, key) => {
-    expect(stateTone(state)).toBe(tone)
+  it.each(cases)('%s maps to %s dot and %s key', (state, dot, key) => {
+    expect(stateDot(state)).toBe(dot)
     expect(runtimeStateKey(state)).toBe(key)
+  })
+})
+
+describe('modeConfigOptions', () => {
+  const mode = (id: string): ConfigOption => ({
+    id,
+    name: id,
+    category: 'mode',
+    currentValue: 'v',
+    values: [{ value: 'v', name: 'v' }],
+  })
+
+  it('keeps only mode-category options', () => {
+    expect(modeConfigOptions([option('model', 'model'), mode('mode')]).map((entry) => entry.id)).toEqual([
+      'mode',
+    ])
+  })
+
+  it('drops the synthetic acp.mode fallback when a real mode option exists', () => {
+    expect(modeConfigOptions([mode('acp.mode'), mode('mode')]).map((entry) => entry.id)).toEqual(['mode'])
+  })
+
+  it('keeps acp.mode when it is the only harness mode surface', () => {
+    expect(modeConfigOptions([mode('acp.mode')]).map((entry) => entry.id)).toEqual(['acp.mode'])
   })
 })
 

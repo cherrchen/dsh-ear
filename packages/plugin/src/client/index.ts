@@ -9,12 +9,12 @@
  *   History replay and live updates share the same definitions, so a
  *   reconnected client rebuilds the identical timeline with no custom cache.
  * - **Slot surfaces** — the header badge + runtime config modal, the
- *   composer dock (config entry for external sessions, promotion navigation
- *   for native sessions that selected a virtual external-runtime model), and
- *   the Settings "External runtimes" section (register/edit/delete/enable/
- *   probe/discover). Every entry injects the same registrant face: the typed
- *   Remote client, the workspace navigation capability (soft — absent
- *   compositions degrade honestly), and the Session Controller.
+ *   composer mode picker for harness-owned modes, the ordinarily invisible
+ *   composer dock (promotion/handoff navigation and compact handoff errors),
+ *   and the Settings "External runtimes" section (register/edit/delete/
+ *   enable/probe/discover). Every entry injects the same registrant face:
+ *   the typed Remote client, the workspace navigation capability (soft —
+ *   absent compositions degrade honestly), and the Session Controller.
  *
  * External sessions are created through the NATIVE "New chat" flow and the
  * native model picker: selecting `<runtime>/<model>` promotes the blank
@@ -23,13 +23,12 @@
  * - **Locale** — one `external-agent` namespace (zh canonical, en mirror)
  *   registered for the lifetime of the plugin fiber.
  *
- * The native model picker is deliberately untouched: it stays visible for
- * external sessions (no hide seam exists) but cannot select — the runtime
- * owns config authority, surfaced through the badge modal instead. (The
- * `conversation.input.model.options` menu child was tried and removed:
- * `ModelSelect` opens straight into its `model` pane whenever the session
- * has no current native choice — always true for external sessions — and
- * offers no path back to the root pane that renders this slot.)
+ * The native model picker is deliberately untouched: virtual
+ * `<runtime>/<model>` routes and reasoning effort already ride its native
+ * seat. Harness-owned modes have no native equivalent, so they occupy
+ * `conversation.input.left`; while that chip exists the permission/plan
+ * modes element is hidden by structure-dependent CSS documented in
+ * `docs/reference/dsh-client-ui-seams.md`.
  *
  * @module dsh-ear/client
  */
@@ -65,7 +64,7 @@ import {
   ExternalReasoningView,
   ExternalToolView,
 } from './views.tsx'
-import { ExternalRuntimeDock, ExternalSessionBadge } from './surfaces.tsx'
+import { ExternalModeSelect, ExternalRuntimeDock, ExternalSessionBadge } from './surfaces.tsx'
 import { RuntimeSectionIcon, RuntimeSettingsSection } from './runtime-settings.tsx'
 
 export { CHANNEL } from '../contract.ts'
@@ -156,7 +155,22 @@ export function apply(ctx: ClientContext): void {
     ),
   )
 
-  /* Composer dock notice: the native model picker does not apply. */
+  /* Composer mode picker: harness-owned modes replace the native-only
+   * permission/plan chips for external sessions. */
+  ctx.slots.inject('conversation.input.left', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.input.left',
+        id: 'external-agent-mode',
+        order: -1000,
+        locale: NS,
+        inject: () => face,
+      },
+      ExternalModeSelect,
+    ),
+  )
+
+  /* Composer dock: navigation effects plus compact handoff errors. */
   ctx.slots.inject('conversation.input.dock', () =>
     ctx.slots.register(
       {

@@ -12,6 +12,7 @@
     "test/client-records.spec.ts",
     "test/client-rpc.spec.ts",
     "test/client-surface-utils.spec.ts",
+    "test/client-view-utils.spec.ts",
     "test/client-surfaces.dom.spec.tsx",
     "test/client-surfaces.spec.tsx",
     "test/client-views.spec.tsx",

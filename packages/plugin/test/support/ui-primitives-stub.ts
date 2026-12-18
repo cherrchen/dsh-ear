@@ -54,6 +54,98 @@ export function Input(props: StubProps) {
   })
 }
 
+/** StateDot → inspectable aria-hidden state mark. */
+export function StateDot(props: StubProps) {
+  return createElement('span', {
+    'data-stub': 'StateDot',
+    'data-state': props.state,
+    className: props.className,
+    'aria-hidden': true,
+  })
+}
+
+/** TextShimmer → transparent text wrapper preserving the active flag. */
+export function TextShimmer(props: StubProps) {
+  return createElement(
+    'span',
+    { 'data-stub': 'TextShimmer', 'data-active': props.active === true, className: props.className },
+    props.children,
+  )
+}
+
+/** CommandText → inline command text. */
+export function CommandText(props: StubProps) {
+  return createElement(
+    'span',
+    { 'data-stub': 'CommandText', className: props.className },
+    props.text as ReactNode,
+  )
+}
+
+/** TerminalBlock → inspectable terminal-card model plus readable text. */
+export function TerminalBlock(props: StubProps) {
+  const labels = props.labels as
+    | {
+        commandLine?: (line: number) => string
+        signal?: (signal: string) => string
+        exitCode?: (exitCode: number) => string
+        expandAria?: (hidden: number) => string
+        expand?: (hidden: number) => string
+      }
+    | undefined
+  return createElement(
+    'div',
+    {
+      'data-stub': 'TerminalBlock',
+      'data-command': props.command,
+      'data-cwd': props.cwd,
+      'data-output': props.output,
+      'data-exit-code': props.exitCode,
+      'data-running': props.running === true,
+      'data-max-lines': props.maxLines,
+      'data-run-state-dot': props.runStateDot !== false,
+      'data-command-line-label': labels?.commandLine?.(1),
+      'data-signal-label': labels?.signal?.('SIGTERM'),
+      'data-exit-code-label': labels?.exitCode?.(1),
+      'data-expand-aria-label': labels?.expandAria?.(2),
+      'data-expand-label': labels?.expand?.(2),
+      className: props.className,
+    },
+    props.command as ReactNode,
+    typeof props.output === 'string' ? props.output : null,
+  )
+}
+
+/** Menu → anchor plus selectable rows while open. */
+export function Menu(props: StubProps) {
+  const items = Array.isArray(props.items) ? props.items : []
+  const rows = items.filter((entry) => typeof entry === 'object' && entry !== null && !('type' in entry))
+  return createElement(
+    'span',
+    { 'data-stub': 'Menu', className: props.className, 'data-open': props.open === true },
+    props.anchor as ReactNode,
+    props.open === true
+      ? rows.map((entry) => {
+          const item = entry as { id: string; label?: ReactNode }
+          return createElement(
+            'button',
+            {
+              key: item.id,
+              type: 'button',
+              role: 'menuitem',
+              'data-menu-item': item.id,
+              'aria-checked': props.selectedId === item.id,
+              onClick: () => {
+                ;(props.onSelect as (id: string) => void)(item.id)
+              },
+            },
+            item.label,
+          )
+        })
+      : null,
+  )
+}
+
 /** Modal → renders title + body + footer only while open, like the real one. */
 export function Modal(props: StubProps) {
   if (props.open !== true) return null
@@ -80,10 +172,20 @@ export function MarkdownText(props: StubProps) {
 
 /** DiffBlock → lists the diff paths it was asked to render. */
 export function DiffBlock(props: StubProps) {
+  const labels = props.labels as
+    | {
+        expandAria?: (hidden: number) => string
+        expand?: (hidden: number) => string
+      }
+    | undefined
   const diffs = Array.isArray(props.diffs) ? props.diffs : []
   return createElement(
     'div',
-    { 'data-stub': 'DiffBlock' },
+    {
+      'data-stub': 'DiffBlock',
+      'data-expand-aria-label': labels?.expandAria?.(2),
+      'data-expand-label': labels?.expand?.(2),
+    },
     diffs.map((diff, index) =>
       createElement(
         'span',
@@ -211,9 +313,14 @@ export function SettingsForm(props: StubProps) {
 
 /** JsonTree → echoes its label and serialized data. */
 export function JsonTree(props: StubProps) {
+  const labels = props.labels as { copyButtonTitle?: (action: string) => string } | undefined
   return createElement(
     'div',
-    { 'data-stub': 'JsonTree', 'data-label': props.label },
+    {
+      'data-stub': 'JsonTree',
+      'data-label': props.label,
+      'data-copy-button-title': labels?.copyButtonTitle?.('copy'),
+    },
     (() => {
       try {
         return JSON.stringify(props.data)
@@ -258,6 +365,7 @@ export const IconApiOutlineRegular = icon('api')
 export const IconBranchOutlineRegular = icon('branch')
 export const IconCheckCircleFillRegular = icon('check-circle')
 export const IconCheckOutlineRegular = icon('check')
+export const IconChevronDownOutlineRegular = icon('chevron-down')
 export const IconCodeOutlineRegular = icon('code')
 export const IconEditOutlineRegular = icon('edit')
 export const IconEyeOutlineRegular = icon('eye')

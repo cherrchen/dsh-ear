@@ -1,8 +1,8 @@
 /**
  * DOM interaction tests for the slot surfaces (`src/client/surfaces.tsx`)
  * under jsdom + @testing-library/react — the paths server-render cannot
- * reach: the config modal's apply flow, failure reporting, and the Phase B
- * promotion redirect (a native Session whose projection carries the external
+ * reach: the config modal and composer mode apply flows, failure reporting,
+ * and the promotion/handoff redirects (a native Session whose projection carries the external
  * session id navigates there and archives itself).
  */
 // @vitest-environment jsdom
@@ -12,8 +12,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
-import { ExternalRuntimeDock, ExternalSessionBadge } from '../src/client/surfaces.tsx'
-import type { ExternalRuntimeDockProps, ExternalSessionBadgeProps } from '../src/client/surfaces.tsx'
+import { ExternalModeSelect, ExternalRuntimeDock, ExternalSessionBadge } from '../src/client/surfaces.tsx'
+import type {
+  ExternalModeSelectProps,
+  ExternalRuntimeDockProps,
+  ExternalSessionBadgeProps,
+} from '../src/client/surfaces.tsx'
 import type { ExternalAgentRuntimeClient } from '../src/client/rpc.ts'
 import { zh } from '../src/client/locales.ts'
 import type { ConfigOption, ExternalAgentRuntimeProjection } from '../src/client/wire.ts'
@@ -41,6 +45,25 @@ const modelOption: ConfigOption = {
     { value: 'm1', name: 'Model One' },
     { value: 'm2', name: 'Model Two' },
   ],
+}
+
+const modeOption: ConfigOption = {
+  id: 'mode',
+  name: 'Mode',
+  category: 'mode',
+  currentValue: 'agent',
+  values: [
+    { value: 'agent', name: 'Agent' },
+    { value: 'plan', name: 'Plan' },
+  ],
+}
+
+const legacyModeOption: ConfigOption = {
+  id: 'acp.mode',
+  name: 'Mode',
+  category: 'mode',
+  currentValue: 'legacy',
+  values: [{ value: 'legacy', name: 'Legacy mode' }],
 }
 
 const externalProjection = (
@@ -164,6 +187,59 @@ describe('ExternalSessionBadge config modal', () => {
   })
 })
 
+describe('ExternalModeSelect interactions', () => {
+  function modeProps(fail?: Error) {
+    const mock = clientMock(fail === undefined ? {} : { setConfig: fail })
+    return {
+      props: {
+        sessionId: sid('s-1'),
+        client: mock.client,
+        workspace: undefined,
+        sessions,
+        useProjection: projectionProp(externalProjection({ configOptions: [modeOption, legacyModeOption] })),
+        t,
+      } as unknown as ExternalModeSelectProps,
+      calls: mock.calls,
+    }
+  }
+
+  it('applies a harness mode through setConfigOption without touching model options', async () => {
+    const { props, calls } = modeProps()
+    render(<ExternalModeSelect {...props} />)
+
+    fireEvent.click(screen.getByRole('button', { name: zh['mode.aria'].replace('{name}', 'Agent') }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Plan' }))
+    await waitFor(() => {
+      expect(calls.setConfigOption).toEqual([{ sessionId: 's-1', optionId: 'mode', value: 'plan' }])
+    })
+    expect(screen.queryByText('Legacy mode')).toBeNull()
+  })
+
+  it('does not re-apply the already selected value', async () => {
+    const { props, calls } = modeProps()
+    render(<ExternalModeSelect {...props} />)
+
+    fireEvent.click(screen.getByRole('button', { name: zh['mode.aria'].replace('{name}', 'Agent') }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Agent' }))
+    await waitFor(() => {
+      expect(calls.setConfigOption).toEqual([])
+    })
+  })
+
+  it('reports an apply failure on the trigger without opening the config modal', async () => {
+    const { props } = modeProps(new Error('mode refused'))
+    render(<ExternalModeSelect {...props} />)
+
+    fireEvent.click(screen.getByRole('button', { name: zh['mode.aria'].replace('{name}', 'Agent') }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Plan' }))
+    await waitFor(() => {
+      const trigger = screen.getByRole('button', { name: zh['mode.aria'].replace('{name}', 'Agent') })
+      expect(trigger.hasAttribute('data-error')).toBe(true)
+      expect(trigger.getAttribute('title')).toContain('mode refused')
+    })
+  })
+})
+
 describe('ExternalRuntimeDock promotion redirect', () => {
   function dockProps(projection: unknown) {
     const mock = clientMock()
@@ -197,10 +273,10 @@ describe('ExternalRuntimeDock promotion redirect', () => {
     expect(workspace.openSession).not.toHaveBeenCalled()
   })
 
-  it('renders the runtime notice for external sessions instead', () => {
+  it('renders no composer dock chrome for a healthy external session', () => {
     const { props } = dockProps(externalProjection())
-    render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
-    expect(screen.getByText(zh['dock.settings'])).toBeTruthy()
+    const { container } = render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
+    expect(container.innerHTML).toBe('')
   })
 })
 
@@ -235,7 +311,7 @@ describe('ExternalRuntimeDock handoff redirect', () => {
     vi.mocked(workspace.openSession).mockClear()
     const { props } = dockProps(externalProjection({ handoffError: 'harness spawn failed' }))
     render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
-    expect(screen.getByText('harness spawn failed')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toBe('harness spawn failed')
     expect(workspace.openSession).not.toHaveBeenCalled()
   })
 

@@ -3,10 +3,10 @@
  *
  * `react-dom/server` runs every component body — hooks included — without a
  * DOM, and the primitives stub renders inspectable HTML, so these specs
- * assert the real emitted markup: provenance tags, streaming hints,
- * tool-call content variants (diff / terminal / raw JSON), plan rows, and
- * turn/runtime notices. Interaction paths (disclosure toggles, selection)
- * belong to the browser E2E lane.
+ * assert the real emitted markup: native-shaped titles and summaries,
+ * execute-row terminal extraction, tool-call content variants (diff /
+ * terminal / raw JSON), plan rows, and turn/runtime notices. Interaction
+ * paths (disclosure toggles, selection) belong to the browser E2E lane.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -23,6 +23,7 @@ import { zh } from '../src/client/locales.ts'
 import type { ExternalAgentKey } from '../src/client/locales.ts'
 import type {
   ObservedToolCall,
+  ObservedToolKind,
   OutputContent,
   PlanEntry,
   ToolCallContent,
@@ -94,40 +95,46 @@ const planEntry = (over: Partial<PlanEntry> = {}): PlanEntry => ({
 })
 
 describe('ExternalMessageView', () => {
-  it('renders provenance, role, streaming hint, and markdown source', () => {
+  it('renders only the Markdown body, with no provenance or streaming chrome', () => {
     const html = render(ExternalMessageView, viewProps(messageData({ streaming: true })))
     expect(html).toContain('Hello **world**')
-    expect(html).toContain('data-tone="info"') // External tag
-    expect(html).toContain(zh['node.role.assistant'])
-    expect(html).toContain(zh['node.streaming'])
     expect(html).toContain('data-streaming="true"')
-  })
-
-  it('renders the user role without the streaming hint', () => {
-    const html = render(ExternalMessageView, viewProps(messageData({ role: 'user' })))
-    expect(html).toContain(zh['node.role.user'])
-    expect(html).not.toContain(zh['node.streaming'])
+    expect(html).not.toContain('data-tone')
+    expect(html).not.toContain('助手')
+    expect(html).not.toContain('生成中')
   })
 })
 
 describe('ExternalReasoningView', () => {
   const data = (over: Partial<ExternalReasoningChatData> = {}): ExternalReasoningChatData => ({
-    text: 'thinking…',
+    text: '**first** line\nsecond line',
     streaming: false,
     time: 1,
     ...over,
   })
 
-  it('renders the labelled reasoning row while collapsed', () => {
+  it('renders the Think title with a first-line summary while collapsed', () => {
     const html = render(ExternalReasoningView, viewProps(data(), { expanded: false }))
     expect(html).toContain(`data-title="${zh['node.reasoning']}"`)
-    expect(html).toContain(zh['node.reasoning.hint'])
-    expect(html).not.toContain('thinking…')
+    expect(html).toContain('first line')
+    expect(html).not.toContain('second line')
+    expect(html).not.toContain('data-tone')
+  })
+
+  it('summarizes the latest completed paragraph while streaming', () => {
+    const streaming = data({
+      text: 'alpha one\nalpha rest\n\n**beta one**\nbeta rest still streaming',
+      streaming: true,
+    })
+    const html = render(ExternalReasoningView, viewProps(streaming, { expanded: false }))
+    expect(html).toContain('beta one')
+    expect(html).not.toContain('alpha one')
   })
 
   it('renders the reasoning body while expanded and returns null when empty', () => {
     const html = render(ExternalReasoningView, viewProps(data(), { expanded: true }))
-    expect(html).toContain('thinking…')
+    expect(html).toContain('**first** line')
+    expect(html).toContain('second line')
     expect(render(ExternalReasoningView, viewProps(data({ text: '   ' })))).toBe('')
   })
 })
@@ -135,7 +142,64 @@ describe('ExternalReasoningView', () => {
 describe('ExternalToolView', () => {
   const data = (call: ObservedToolCall): ExternalToolChatData => ({ call, time: 1 })
 
-  it('renders title, status, harness attribution, locations, and content', () => {
+  it('renders the localized action title and title summary without status capsules', () => {
+    const html = render(ExternalToolView, viewProps(data(toolCall()), { expanded: false }))
+    expect(html).toContain(`data-title="${zh['node.tool.kind.edit']}"`)
+    expect(html).toContain('Edit src/a.ts')
+    expect(html).not.toContain('已完成')
+    expect(html).not.toContain('由 devin 执行')
+    expect(html).not.toContain('data-tone')
+  })
+
+  it('uses the native action word for every tool kind', () => {
+    const cases: [ObservedToolKind, string][] = [
+      ['execute', zh['node.tool.kind.execute']],
+      ['read', zh['node.tool.kind.read']],
+      ['edit', zh['node.tool.kind.edit']],
+      ['delete', zh['node.tool.kind.delete']],
+      ['move', zh['node.tool.kind.move']],
+      ['search', zh['node.tool.kind.search']],
+      ['fetch', zh['node.tool.kind.fetch']],
+      ['think', zh['node.tool.kind.think']],
+      ['switch-mode', zh['node.tool.kind.switch-mode']],
+      ['other', zh['node.tool.kind.other']],
+    ]
+    for (const [kind, title] of cases) {
+      const html = render(ExternalToolView, viewProps(data(toolCall({ kind })), { expanded: false }))
+      expect(html).toContain(`data-title="${title}"`)
+    }
+  })
+
+  it('renders an extracted execute call as TerminalBlock and skips terminal/text duplicates', () => {
+    const call = toolCall({
+      kind: 'execute',
+      title: 'fixture title fallback',
+      status: 'completed',
+      rawInput: { command: 'pnpm test\n--reporter=dot', cwd: '/work/repo' },
+      content: [
+        { type: 'content', content: { type: 'text', text: 'tests passed\n' } },
+        { type: 'terminal', terminalId: 'term-9' },
+      ],
+      rawOutput: { exit_code: 2 },
+    })
+    const collapsed = render(ExternalToolView, viewProps(data(call), { expanded: false }))
+    expect(collapsed).toContain(`data-title="${zh['node.tool.kind.execute']}"`)
+    expect(collapsed).toContain('pnpm test')
+    expect(collapsed).not.toContain('--reporter=dot')
+
+    const html = render(ExternalToolView, viewProps(data(call)))
+    expect(html).toContain('data-stub="TerminalBlock"')
+    expect(html).toContain('data-cwd="/work/repo"')
+    expect(html).toContain('data-output="tests passed\n"')
+    expect(html).toContain('data-exit-code="2"')
+    expect(html).toContain('data-max-lines="Infinity"')
+    expect(html).toContain('data-run-state-dot="false"')
+    expect(html).not.toContain('data-terminal-ref="term-9"')
+    expect(html).not.toContain(zh['node.tool.rawInput'])
+    expect(html).not.toContain(zh['node.tool.rawOutput'])
+  })
+
+  it('keeps non-execute details: locations, content blocks, terminal refs, and raw payloads', () => {
     const call = toolCall({
       locations: [{ path: 'src/a.ts', line: 12 }],
       content: [
@@ -145,19 +209,7 @@ describe('ExternalToolView', () => {
       rawInput: { cmd: 'ls' },
       rawOutput: 'done',
     })
-    // Collapsed: the meta row carries status + harness attribution.
-    const collapsed = render(
-      ExternalToolView,
-      viewProps(data(call), { expanded: false, projection: { agentDefinitionId: 'agent-x' } }),
-    )
-    expect(collapsed).toContain('Edit src/a.ts')
-    expect(collapsed).toContain(zh['node.tool.status.completed'])
-    expect(collapsed).toContain(zh['node.tool.byHarness'].replace('{agent}', 'agent-x'))
-    // Expanded: call id marker, locations, content blocks, and raw payloads.
-    const html = render(
-      ExternalToolView,
-      viewProps(data(call), { projection: { agentDefinitionId: 'agent-x' } }),
-    )
+    const html = render(ExternalToolView, viewProps(data(call)))
     expect(html).toContain('data-tool-call="call-1"')
     expect(html).toContain('src/a.ts:12')
     expect(html).toContain('data-diff-path="src/a.ts"')
@@ -166,16 +218,10 @@ describe('ExternalToolView', () => {
     expect(html).toContain(zh['node.tool.rawOutput'])
   })
 
-  it('renders contributed-tool origin and the empty-content hint', () => {
-    const call = toolCall({
-      origin: 'contributed-tool',
-      status: 'failed',
-    })
-    const collapsed = render(ExternalToolView, viewProps(data(call), { expanded: false }))
-    expect(collapsed).toContain(zh['node.tool.contributed'])
-    expect(collapsed).toContain(zh['node.tool.status.failed'])
-    const html = render(ExternalToolView, viewProps(data(call)))
+  it('renders the empty-content hint when there is no extracted terminal or detail', () => {
+    const html = render(ExternalToolView, viewProps(data(toolCall({ status: 'failed' }))))
     expect(html).toContain(zh['node.tool.noContent'])
+    expect(html).not.toContain('失败')
   })
 
   it('renders every output content variant', () => {
@@ -214,7 +260,7 @@ describe('ExternalToolView', () => {
 describe('ExternalPlanView', () => {
   const data = (entries: readonly PlanEntry[]): ExternalPlanChatData => ({ entries, time: 1, turnId: 't1' })
 
-  it('renders the plan title, progress, and every status/priority row', () => {
+  it('renders the plan title, progress, and status-icon rows without capsules', () => {
     const entries = [
       planEntry({ status: 'completed', priority: 'low', content: 'done item' }),
       planEntry({ status: 'in-progress', priority: 'medium', content: 'active item' }),
@@ -226,10 +272,10 @@ describe('ExternalPlanView', () => {
     const html = render(ExternalPlanView, viewProps(data(entries)))
     expect(html).toContain('data-plan-entries="3"')
     for (const content of ['done item', 'active item', 'todo item']) expect(html).toContain(content)
-    expect(html).toContain(zh['node.plan.status.completed'])
-    expect(html).toContain(zh['node.plan.status.in-progress'])
-    expect(html).toContain(zh['node.plan.status.pending'])
-    expect(html).toContain(zh['node.plan.priority.high'])
+    expect(html).toContain('data-plan-status="completed"')
+    expect(html).toContain('data-plan-status="in-progress"')
+    expect(html).toContain('data-plan-status="pending"')
+    expect(html).not.toContain('data-tone')
   })
 
   it('renders an empty plan without entries', () => {
@@ -265,7 +311,7 @@ describe('ExternalNoticeView', () => {
     )
   })
 
-  it('renders failed turn and runtime notices with failure codes', () => {
+  it('renders failed turn and runtime notices with failure codes and no provenance capsule', () => {
     const failedTurn = render(
       ExternalNoticeView,
       viewProps(
@@ -278,6 +324,7 @@ describe('ExternalNoticeView', () => {
     expect(failedTurn).toContain(zh['node.notice.turn.failed'])
     expect(failedTurn).toContain('boom')
     expect(failedTurn).toContain('RUNTIME_FAILED')
+    expect(failedTurn).not.toContain('data-tone')
 
     const runtime: ExternalNoticeChatData = {
       kind: 'runtime',

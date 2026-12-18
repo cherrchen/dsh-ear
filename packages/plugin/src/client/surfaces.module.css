@@ -1,6 +1,6 @@
-/* External-agent slot surfaces: header badge + config modal, composer dock
- * notice, and create dialog. Token-only styling, matching the density of
- * the native chrome without copying class names. */
+/* External-agent slot surfaces: header badge + config modal and the composer
+ * mode picker. Token-only styling, matching the density of the native chrome
+ * without copying class names. */
 
 .muted {
   color: var(--dsw-alias-label-tertiary, #888);
@@ -20,10 +20,6 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-}
-
-.tag {
-  flex: none;
 }
 
 .agentId {
@@ -75,29 +71,92 @@
   max-width: 16rem;
 }
 
-/* --- Composer dock notice ------------------------------------------------- */
+/* --- Composer mode picker ------------------------------------------------- */
 
-.dockNotice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border: 1px solid var(--dsw-alias-border-l1, #ddd);
-  border-radius: 6px;
-  color: var(--dsw-alias-label-secondary, #666);
-  font-size: 12px;
+/* The native permission + plan chips occupy the element immediately before
+   the input.left slot anchor. They are meaningless for an external harness,
+   so hide that element only while our mode chip exists inside the slot. This
+   is structure-dependent CSS: if the upstream composer ever stops rendering
+   the slot anchor as the modes element's next sibling, both controls simply
+   become visible instead of breaking either session kind. */
+*:has(+ [data-slot='conversation.input.left'] .modeSelect) {
+  display: none !important;
 }
 
-.dockText {
+.modeSelectHost {
+  display: contents;
+}
+
+.modeTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 220px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .modeTrigger:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.modeTrigger:focus-visible {
+  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+.modeTrigger:disabled {
+  color: var(--dsw-alias-label-dimmed);
+  cursor: default;
+}
+
+.modeTrigger[data-error] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.modeTriggerIcon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.modeTriggerIcon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.modeTriggerLabel {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.dockSettings {
-  flex: none;
-  margin-left: auto;
+.modeChevron {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-caption);
+  transition: transform 120ms ease;
+}
+
+@container (max-width: 460px) {
+  .modeTrigger:has(.modeTriggerIcon) .modeTriggerLabel {
+    display: none;
+  }
+}
+
+.modeChevronOpen {
+  transform: rotate(180deg);
 }
 
 /* --- Create dialog -------------------------------------------------------- */

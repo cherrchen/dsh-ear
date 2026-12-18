@@ -8,23 +8,6 @@
   min-width: 0;
 }
 
-.meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--dsw-alias-label-tertiary, #888);
-  font-size: 12px;
-}
-
-.tag {
-  flex: none;
-}
-
-.streaming {
-  color: var(--dsw-alias-label-tertiary, #888);
-  font-style: italic;
-}
-
 .body {
   display: flex;
   flex-direction: column;
@@ -38,10 +21,86 @@
   font-size: 12px;
 }
 
-.toolMeta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+/* Native process-row separator: a 2px round dot aligned with the first text
+   line even when the summary wraps below it. */
+.sep {
+  flex: none;
+  align-self: flex-start;
+  width: 2px;
+  height: 2px;
+  border-radius: 1px;
+  margin: 11px 8px 0;
+  background: var(--dsw-alias-label-caption);
+}
+
+.summary {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.errorSummary {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* DisclosureRow's fixed 24px row is right for one-line native rows. External
+   harnesses report sentence-length titles and command previews, so the same
+   row keeps that height as its minimum but lets its text flow onto following
+   lines. Doubled class names intentionally outspecify the primitive's own
+   single-class layout rules without touching upstream hashes. */
+.wrapRow.wrapRow {
+  height: auto;
+  min-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  align-items: flex-start;
+  overflow: visible;
+}
+
+.wrapLeading.wrapLeading {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+
+.wrapContent.wrapContent {
+  flex: 1 1 auto;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.wrapContentLayout.wrapContentLayout {
+  align-items: flex-start;
+  width: 100%;
+  min-width: 0;
+}
+
+.wrapTitle.wrapTitle {
+  flex: none;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Reasoning body indented under the title, as in the native Think row. */
+.thinkBody {
+  padding: 4px 0 4px 22px;
+  min-width: 0;
+}
+
+/* Expanded terminal card, matching the native Bash row: command lines wrap,
+   the output owns the 224px vertical cap, and the flow margin replaces the
+   primitive's standalone margin. */
+.terminal {
+  --dsl-terminal-font: var(--dsw-font-markdown-code-block-small);
+  --dsl-terminal-line-height: 18px;
+  --dsl-terminal-output-max-height: 224px;
+  --dsl-terminal-command-whitespace: pre-wrap;
+  margin: 4px 0 4px 4px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
 }
 
 .locations {
@@ -107,6 +166,7 @@
 .planContent {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .planDone {

@@ -11,20 +11,20 @@ Runtime 事件词表的真源是 `packages/contracts/src/events.ts`。DSH 侧的
 
 ## 2. RuntimeEvent → DSH 投影
 
-| RuntimeEvent                          | DSH 投影                                                        | UI                                                                              |
-| ------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `turn.started`                        | `turn/start`                                                    | 原生轮次结构                                                                    |
-| （被接纳的输入）                      | `user/message`                                                  | 原生用户消息                                                                    |
-| `turn.ended`                          | `turn/end`（`completed` / `aborted` / `error` …） + `turn` 记录 | 原生状态 + 非 completed 结局的 `external-notice` 节点                           |
-| `message.delta`（assistant）          | `output` 记录（delta 合并，带 `stream` id）                     | `external-message` 节点（复用原生 `MarkdownText`）                              |
-| `reasoning.delta`                     | `output` 记录                                                   | `external-reasoning` 节点（折叠，标注「Harness 报告」）                         |
-| `tool.observed`                       | `output` 记录（按 `ObservedToolCallId` 合并快照）               | `external-tool` 卡片，标注「Executed by \<harness\>」，含 diff 与 terminal 引用 |
-| `plan.updated`                        | `output` 记录（全量快照）                                       | `external-plan` 卡片                                                            |
-| `permission.requested` / `resolved`   | `permission` 记录 + `ctx.approval` 原生审批桥                   | 原生 ApprovalPanel（见 [dsh-integration.md](./dsh-integration.md)）             |
-| `config.updated` / `commands.updated` | `session` 记录 + `externalAgentRuntime` 投影                    | 插件配置弹窗（模型 / 模式 / 推理强度，权威归 Runtime）                          |
-| `usage.reported`                      | `session` 记录 + 投影 `usage` 字段                              | 投影字段（标明来源为 Harness 报告）                                             |
-| `session.state`                       | `status` 记录 + 投影 `runtimeState`/`runtimeFailure`            | 徽标运行状态；`failed`/failure 时 `external-notice` 节点                        |
-| `extension`                           | `session` 记录（未知 namespace 仅保留）                         | 通用扩展渲染（当前无专用节点）                                                  |
+| RuntimeEvent                          | DSH 投影                                                        | UI                                                                            |
+| ------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `turn.started`                        | `turn/start`                                                    | 原生轮次结构                                                                  |
+| （被接纳的输入）                      | `user/message`                                                  | 原生用户消息                                                                  |
+| `turn.ended`                          | `turn/end`（`completed` / `aborted` / `error` …） + `turn` 记录 | 原生状态 + 非 completed 结局的 `external-notice` 节点                         |
+| `message.delta`（assistant）          | `output` 记录（delta 合并，带 `stream` id）                     | `external-message` 节点（复用原生 `MarkdownText`）                            |
+| `reasoning.delta`                     | `output` 记录                                                   | `external-reasoning` 节点（Think 动作标题 + 首行摘要 + 展开 Markdown）        |
+| `tool.observed`                       | `output` 记录（按 `ObservedToolCallId` 合并快照）               | `external-tool` process row（动作标题 + 命令/标题摘要；execute 展开终端卡片） |
+| `plan.updated`                        | `output` 记录（全量快照）                                       | `external-plan` 卡片                                                          |
+| `permission.requested` / `resolved`   | `permission` 记录 + `ctx.approval` 原生审批桥                   | 原生 ApprovalPanel（见 [dsh-integration.md](./dsh-integration.md)）           |
+| `config.updated` / `commands.updated` | `session` 记录 + `externalAgentRuntime` 投影                    | 原生模型 picker、composer 模式 chip 与 header 配置弹窗（权威归 Runtime）      |
+| `usage.reported`                      | `session` 记录 + 投影 `usage` 字段                              | 投影字段（标明来源为 Harness 报告）                                           |
+| `session.state`                       | `status` 记录 + 投影 `runtimeState`/`runtimeFailure`            | 徽标运行状态点；`failed`/failure 时 `external-notice` 节点                    |
+| `extension`                           | `session` 记录（未知 namespace 仅保留）                         | 通用扩展渲染（当前无专用节点）                                                |
 
 明确不使用：`step/start` / `step/end`、`request/header`、`request/context`、`system/message`、`assistant/message`、`assistant/attempt`、`tool/call` / `tool/result`、`model/selection`。
 

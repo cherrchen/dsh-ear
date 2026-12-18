@@ -7,11 +7,10 @@
  *    and assert the streamed turn renders every plugin node kind —
  *    assistant message, harness-reported reasoning, plan card, tool card
  *    with diff + terminal reference — inside the native conversation UI;
- * 2. change a runtime config option through the dock notice's Settings
- *    entry (the header badge shares the same modal once the Session is
- *    non-blank) and prove it reached the harness (fixture session store)
- *    and came back through the projection; the native model picker stays
- *    visible but offers no selectable model for an external session;
+ * 2. change a runtime config option through the header badge's Settings
+ *    entry and prove it reached the harness (fixture session store) and came
+ *    back through the projection; the composer mode chip drives harness modes
+ *    while the native permission chip is hidden;
  * 3. reload the page and prove history replays the identical chat nodes;
  * 4. route a harness permission request through the native ApprovalPanel —
  *    approve maps to the offered `allow_once` option, reject to
@@ -26,9 +25,10 @@
 
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   agentYaml,
+  artifactDir,
   bootWebHost,
   buildOverlay,
   createWorkspace,
@@ -64,14 +64,20 @@ async function chatNodeSnapshot(page: Page): Promise<{ kind: string | null; key:
   )
 }
 
+/** Persist one element screenshot into the dated artifact dir. */
+async function elementShot(locator: Locator, name: string): Promise<void> {
+  await locator.screenshot({ path: join(artifactDir(), `${name}.png`) })
+}
+
 /**
  * Create an external session through the NATIVE entry (Phase B):
  * New session → native model picker → virtual `<runtime>/<model>`.
  *
  * The Host promotes the blank native Session to an ExternalAgent session and
- * the client navigates on the session projection; the composer-dock notice is
- * the creation-complete signal (the header badge only mounts once the Session
- * is non-blank).
+ * the client navigates on the session projection; the hero's bare `dsh-ear`
+ * preset label is the universal creation-complete signal (the header badge
+ * only mounts once the Session is non-blank; a mode chip exists only when the
+ * harness advertises modes).
  */
 async function createExternalViaNativeUi(page: Page, runtimeId: string, modelId: string): Promise<void> {
   await dismissBlockingDialogs(page, 12)
@@ -93,10 +99,7 @@ async function createExternalViaNativeUi(page: Page, runtimeId: string, modelId:
   await row.click()
 
   try {
-    await page
-      .locator('[data-external-runtime-notice]')
-      .first()
-      .waitFor({ state: 'visible', timeout: 30_000 })
+    await page.getByText('dsh-ear', { exact: true }).first().waitFor({ state: 'visible', timeout: 30_000 })
   } catch (error) {
     console.log('=== native-flow creation failed; page state ===')
     console.log((await page.locator('body').innerText()).slice(0, 3000))
@@ -177,7 +180,7 @@ test.beforeAll(async () => {
         home,
         fixtureAgent,
         'e2e-main',
-        'rich,resume,config-categories,modes',
+        'rich,rich-ui,resume,config-categories,config-mode,modes',
         'e2e-main',
         ['fast', 'smart'],
         // Deliberately different from the id: the header badge must render the
@@ -213,16 +216,43 @@ test('rich turn renders every external node kind', async ({ page }) => {
   await createExternalViaNativeUi(page, 'e2e-main', 'fast')
   await shot(page, 'e2e-01-created')
 
-  // Composer-dock notice renders immediately; the header badge only mounts
-  // once the first turn clears the Session's native blank state.
-  await expect(page.locator('[data-external-runtime-notice]').first()).toBeVisible()
+  // The composer mode chip renders immediately; no dock notice exists. The
+  // header badge only mounts once the first turn clears the native blank state.
+  const modeChip = page.locator('[data-external-mode-select]').first()
+  await expect(modeChip.locator('button').first()).toBeVisible()
+  await expect(page.locator('[data-external-runtime-notice]')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'External harness mode: Agent' }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Access mode/ }).first()).toBeHidden()
+  const composerProbe = await page.evaluate(() => {
+    const chip = document.querySelector('[data-external-mode-select]')
+    const slot = chip?.closest('[data-slot="conversation.input.left"]')
+    const previous = slot?.previousElementSibling
+    return {
+      hasChip: chip instanceof HTMLElement,
+      inInputLeftSlot: slot !== null,
+      hasImmediateModesSibling: previous instanceof HTMLElement,
+      modesDisplay: previous instanceof HTMLElement ? getComputedStyle(previous).display : null,
+    }
+  })
+  expect(composerProbe).toEqual({
+    hasChip: true,
+    inInputLeftSlot: true,
+    hasImmediateModesSibling: true,
+    modesDisplay: 'none',
+  })
+  await elementShot(modeChip.locator('button').first(), 'e2e-01-composer-mode')
 
   await sendPrompt(page, 'run the rich scenario')
   // The final streamed chunk proves the turn completed end-to-end.
   await expect(
     page.locator('[data-chat-flow-kind="external-message"]').filter({ hasText: 'stays green' }).first(),
   ).toBeVisible({ timeout: 30_000 })
-  await expect(page.locator('[data-external-session-badge]').first()).toBeVisible({ timeout: 15_000 })
+  const badge = page.locator('[data-external-session-badge]').first()
+  await expect(badge).toBeVisible({ timeout: 15_000 })
+  await expect(badge.locator('[data-runtime-state]')).toBeVisible()
+  expect(await badge.innerText()).not.toMatch(/\bExternal\b/)
+  expect(await badge.locator('[data-tone]').count()).toBe(0)
+  await elementShot(badge, 'e2e-02-header-badge')
   // The native mode label renders the plugin's bare sentinel (not a
   // subpackage-like id); the harness display name resolves into our badge.
   await expect(page.getByText('dsh-ear', { exact: true }).first()).toBeVisible({ timeout: 15_000 })
@@ -253,10 +283,12 @@ test('rich turn renders every external node kind', async ({ page }) => {
     })
     console.log('=== hidden ancestor chain ===\n' + chain)
   }
-  // Each external node is a DisclosureRow collapsed by default: the header
-  // (title + provenance hint) shows first, the body mounts on row click.
+  // Each external process node is a DisclosureRow collapsed by default: the
+  // action title plus first-line summary shows first, the body mounts on click.
   await expect(reasoning).toBeVisible()
-  await expect(reasoning).toContainText('Reported by the harness')
+  await expect(reasoning).toContainText('Think')
+  await expect(reasoning).toContainText('Inspecting the workspace')
+  expect(await reasoning.locator('[data-tone]').count()).toBe(0)
   await reasoning.locator('[data-disclosure-row]').click()
   await expect(reasoning).toContainText('Inspecting the workspace')
 
@@ -265,19 +297,55 @@ test('rich turn renders every external node kind', async ({ page }) => {
   await plan.locator('[data-disclosure-row]').click()
   await expect(plan.locator('[data-plan-entries]')).toHaveAttribute('data-plan-entries', '3')
 
-  const tool = page.locator('[data-chat-flow-kind="external-tool"]').first()
+  const tool = page
+    .locator('[data-chat-flow-kind="external-tool"]')
+    .filter({ hasText: 'Edit src/app.ts' })
+    .first()
   await expect(tool).toBeVisible()
-  await expect(tool).toContainText('Edit src/app.ts')
-  await expect(tool).toContainText('Executed by e2e-main')
+  await expect(tool).toContainText('Edit')
+  expect(await tool.innerText()).not.toContain('Executed by')
+  expect(await tool.locator('[data-tone]').count()).toBe(0)
+
+  const execute = page
+    .locator('[data-chat-flow-kind="external-tool"]')
+    .filter({ hasText: 'pnpm vitest run packages/plugin' })
+    .first()
+  await expect(execute).toBeVisible()
+  await expect(execute).toContainText('Run command')
+  await expect(execute).toContainText('pnpm vitest run packages/plugin')
+
+  const longRead = page
+    .locator('[data-chat-flow-kind="external-tool"]')
+    .filter({ hasText: 'Read lines 1590-1675' })
+    .first()
+  await expect(longRead).toBeVisible()
+  await expect(longRead).toContainText('Read')
+  const longRow = longRead.locator('[data-disclosure-row]').first()
+  const wrapProbe = await longRow.evaluate((row) => {
+    const box = row.getBoundingClientRect()
+    return { height: box.height, scrollWidth: row.scrollWidth, clientWidth: row.clientWidth }
+  })
+  expect(wrapProbe.height).toBeGreaterThan(24)
+  expect(wrapProbe.scrollWidth).toBeLessThanOrEqual(wrapProbe.clientWidth + 1)
+  await elementShot(longRead, 'e2e-03-long-tool-wrap')
   await shot(page, 'e2e-03-process-open')
 
-  // Expand the tool card itself: diff + terminal reference + captured output.
+  // Expand the edit card itself: diff + terminal reference + captured output.
   await tool.locator('[data-disclosure-row]').click()
   const toolBody = page.locator('[data-tool-call="tc-edit"]')
   await expect(toolBody).toBeVisible({ timeout: 10_000 })
   await expect(toolBody).toContainText('console.log(x)')
   await expect(toolBody.locator('[data-terminal-ref="term-fixture-1"]')).toBeVisible()
   await expect(toolBody).toContainText('Test Files')
+
+  // Expand the execute card: the extracted command becomes a TerminalBlock.
+  await execute.locator('[data-disclosure-row]').click()
+  const executeBody = page.locator('[data-tool-call="tc-execute"]')
+  await expect(executeBody).toBeVisible({ timeout: 10_000 })
+  await expect(executeBody).toContainText('pnpm vitest run packages/plugin')
+  await expect(executeBody).toContainText('Test Files  3 passed (3)')
+  expect(await executeBody.locator('[data-terminal-ref="term-fixture-execute"]').count()).toBe(0)
+  await elementShot(execute, 'e2e-04-execute-terminal')
   await shot(page, 'e2e-04-tool-card')
   console.log('=== console errors/warnings ===')
   console.log(consoleLines.slice(0, 40).join('\n') || '(none)')
@@ -288,12 +356,11 @@ test('config modal round-trips a runtime option to the harness', async ({ page }
   await openApp(page, host!)
   await dismissFirstRun(page)
   // Each test gets a fresh browser context: reopen the rich e2e-main session
-  // from the sidebar, then use the dock Settings entry — the always-available
-  // config surface (the header badge shares the same modal once non-blank).
+  // from the sidebar, then use the header gear — the only config-modal entry.
   await openSessionFromSidebar(page, 'run the rich scenario')
-  await expect(page.locator('[data-external-runtime-notice]').first()).toBeVisible({ timeout: 20_000 })
+  await expect(page.locator('[data-external-session-badge]').first()).toBeVisible({ timeout: 20_000 })
   const gear = page
-    .locator('[data-external-runtime-notice]')
+    .locator('[data-external-session-badge]')
     .getByRole('button', { name: 'Open external harness settings' })
     .first()
   await expect(gear).toBeVisible({ timeout: 15_000 })
@@ -465,7 +532,7 @@ test('a blank external session is declined by the native New Session probe', asy
   // decline through `agent-preset/locked` and mint a fresh native session —
   // never surface the raw dsh-scope "already bound to a parent" error.
   await createExternalViaNativeUi(page, 'e2e-main', 'fast')
-  await expect(page.locator('[data-external-runtime-notice]').first()).toBeVisible()
+  await expect(page.locator('[data-external-mode-select] button').first()).toBeVisible()
 
   await page
     .getByRole('button', { name: /new session/i })

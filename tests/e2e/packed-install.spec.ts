@@ -71,7 +71,10 @@ async function createExternalViaNativeUi(page: Page, runtimeId: string, modelId:
     .first()
   await row.waitFor({ state: 'visible', timeout: 15_000 })
   await row.click()
-  await page.locator('[data-external-runtime-notice]').first().waitFor({ state: 'visible', timeout: 30_000 })
+  await page
+    .locator('[data-external-mode-select] button')
+    .first()
+    .waitFor({ state: 'visible', timeout: 30_000 })
   await page.waitForTimeout(800)
 }
 
@@ -183,7 +186,8 @@ test('packed install: client bundle creates an external session and renders the 
   await expect(page.locator('[data-chat-flow-kind="external-plan"]').first()).toBeVisible()
   const tool = page.locator('[data-chat-flow-kind="external-tool"]').first()
   await expect(tool).toBeVisible()
-  await expect(tool).toContainText('Executed by packed-main')
+  await expect(tool).toContainText('Edit src/app.ts')
+  expect(await tool.innerText()).not.toContain('Executed by')
   await shot(page, 'packed-03-nodes')
   console.log('=== console errors/warnings ===')
   console.log(consoleLines.slice(0, 40).join('\n') || '(none)')

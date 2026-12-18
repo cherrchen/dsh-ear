@@ -5,22 +5,22 @@
  * fabricated native state:
  *
  * - `ExternalSessionBadge` (`conversation.session.header.actions`): the
- *   `External` provenance tag, the harness display name (resolved from the
- *   runtime registry once the session has started; the id is the fallback),
- *   the runtime state, and the gear that opens the runtime config modal.
- *   Renders nothing for native sessions.
- * - `ExternalConfigModal`: the runtime-owned config options (model/mode/
- *   effort as the harness reports them) grouped by category. Values come
- *   from the `externalAgentRuntime` session projection; writes go through
- *   the `externalAgentRuntime` Remote namespace.
- * - `ExternalRuntimeDock` (`conversation.input.dock`): for external sessions
- *   the inline notice that the native model picker maps onto the runtime's
- *   own configuration, plus the Settings button for the config modal. For a
- *   NATIVE session that just selected a virtual external-runtime model, the
- *   dock performs the promotion navigation: the host created the external
- *   session and recorded its id in the projection, so the client opens it and
- *   archives the promoted blank native session. Native sessions with no
- *   promotion render nothing.
+ *   harness display name (resolved from the runtime registry once the
+ *   session has started; the id is the fallback), a runtime-state dot, and
+ *   the gear that opens the runtime config modal. Renders nothing for
+ *   native sessions.
+ * - `ExternalConfigModal`: the runtime-owned config options grouped by
+ *   category. Values come from the `externalAgentRuntime` session
+ *   projection; writes go through the `externalAgentRuntime` Remote
+ *   namespace. The header gear is its only composer-visible entry.
+ * - `ExternalModeSelect` (`conversation.input.left`): the harness-owned mode
+ *   picker for external sessions. Native permission/plan chips are hidden
+ *   only while this element exists; native sessions render neither.
+ * - `ExternalRuntimeDock` (`conversation.input.dock`): no visible chrome in
+ *   the ordinary path. For a NATIVE session that just selected a virtual
+ *   external-runtime model it performs the promotion navigation; for an
+ *   external session it performs handoff navigation and reports a handoff
+ *   failure inline.
  *
  * The independent "New external session" entries were removed in Phase B:
  * users create external sessions through the native "New chat" flow plus the
@@ -39,14 +39,17 @@ import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepse
 import {
   Button,
   IconApiOutlineRegular,
+  IconChevronDownOutlineRegular,
   IconSettingsOutlineRegular,
+  Menu,
   Modal,
-  Tag,
+  StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ExternalAgentRuntimeClient } from './rpc.ts'
 import type { ConfigOption, ExternalAgentRuntimeProjection } from './wire.ts'
 import { externalProjectionOf, runtimeStateKey } from './projection.ts'
-import { describeError, groupConfigOptions, stateTone } from './surface-utils.ts'
+import { describeError, groupConfigOptions, modeConfigOptions, stateDot } from './surface-utils.ts'
 import css from './surfaces.module.css'
 
 /** Translate function of this plugin's locale namespace. */
@@ -151,12 +154,12 @@ export type ExternalSessionBadgeProps = PropsRuntime<'conversation.session.heade
   PropsLocale<'external-agent'>
 
 /**
- * External-session badge for the session header: provenance tag, harness
- * display name, runtime state, and the config gear. The display name comes
- * from the runtime registry (a plain REST read, no side effects) and falls
- * back to the id while loading, after a failure, or in hosts without the
- * registry. Returns null for native sessions — the projection's `isExternal`
- * marker is the only authority.
+ * External-session badge for the session header: harness display name,
+ * runtime-state dot, and the config gear. The display name comes from the
+ * runtime registry (a plain REST read, no side effects) and falls back to
+ * the id while loading, after a failure, or in hosts without the registry.
+ * Returns null for native sessions — the projection's `isExternal` marker is
+ * the only authority.
  */
 export function ExternalSessionBadge({ sessionId, useProjection, client, t }: ExternalSessionBadgeProps) {
   const projection = useProjection('externalAgentRuntime')
@@ -188,20 +191,18 @@ export function ExternalSessionBadge({ sessionId, useProjection, client, t }: Ex
   const state = external.runtimeState
   const displayName =
     harnessName !== undefined && harnessName !== '' ? harnessName : external.agentDefinitionId
+  const stateText = state === undefined ? undefined : t(runtimeStateKey(state))
   return (
     <span className={css.badge} data-external-session-badge>
-      <Tag tone="info" className={css.tag}>
-        {t('node.external')}
-      </Tag>
       {displayName !== undefined && displayName !== '' && (
         <span className={css.agentId} data-external-agent-name={displayName}>
           {displayName}
         </span>
       )}
-      {state !== undefined && (
-        <Tag tone={stateTone(state)} className={css.tag}>
-          {t(runtimeStateKey(state))}
-        </Tag>
+      {state !== undefined && stateText !== undefined && (
+        <span role="img" aria-label={stateText} title={stateText} data-runtime-state={state}>
+          <StateDot state={stateDot(state)} />
+        </span>
       )}
       <Button
         variant="ghost"
@@ -224,6 +225,112 @@ export function ExternalSessionBadge({ sessionId, useProjection, client, t }: Ex
         t={t}
       />
     </span>
+  )
+}
+
+/* ------------------------------------------------------------------------ */
+/* ExternalModeSelect — harness-owned mode chips in the composer.             */
+/* ------------------------------------------------------------------------ */
+
+export type ExternalModeSelectProps = PropsRuntime<'conversation.input.left'> &
+  InjectFace<ExternalAgentInjected> &
+  PropsLocale<'external-agent'>
+
+interface ExternalModeChipProps {
+  readonly sessionId: SessionId
+  readonly option: ConfigOption
+  readonly client: ExternalAgentRuntimeClient
+  readonly t: T
+}
+
+/** One harness mode option as a compact composer chip. */
+function ExternalModeChip({ sessionId, option, client, t }: ExternalModeChipProps) {
+  const [open, setOpen] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const current = option.values.find((value) => value.value === option.currentValue)
+  const currentLabel = current?.name ?? option.currentValue
+  const items: readonly MenuEntry[] = useMemo(
+    () =>
+      option.values.map((value) => ({
+        id: value.value,
+        label: value.name,
+      })),
+    [option.values],
+  )
+
+  const choose = (value: string): void => {
+    setOpen(false)
+    if (value === option.currentValue || pending) return
+    setPending(true)
+    setError(undefined)
+    void client
+      .setConfigOption(sessionId, option.id, value)
+      .catch((cause) => {
+        setError(t('config.applyError', { message: describeError(cause) }))
+      })
+      .finally(() => {
+        setPending(false)
+      })
+  }
+
+  return (
+    <span className={css.modeSelectHost} data-external-mode-select>
+      <Menu
+        className={css.modeSelect}
+        open={open}
+        items={items}
+        selectedId={option.currentValue}
+        onSelect={choose}
+        onClose={() => {
+          setOpen(false)
+        }}
+        side="top"
+        portal
+        anchor={
+          <button
+            type="button"
+            className={css.modeTrigger}
+            aria-label={t('mode.aria', { name: currentLabel })}
+            title={error ?? (option.description === '' ? undefined : option.description)}
+            data-error={error === undefined ? undefined : ''}
+            disabled={pending}
+            onClick={() => {
+              setOpen((value) => !value)
+            }}
+          >
+            <span className={css.modeTriggerIcon} aria-hidden>
+              <IconApiOutlineRegular size={14} />
+            </span>
+            <span className={css.modeTriggerLabel}>{currentLabel}</span>
+            <span className={`${css.modeChevron}${open ? ` ${css.modeChevronOpen}` : ''}`} aria-hidden>
+              <IconChevronDownOutlineRegular />
+            </span>
+          </button>
+        }
+      />
+    </span>
+  )
+}
+
+/**
+ * Harness-owned mode picker for external sessions. Legacy ACP modes appear
+ * only when the harness does not also report a real mode-category config
+ * option; model and reasoning effort stay in their native/model-picker and
+ * header-modal surfaces. Returns null for native sessions.
+ */
+export function ExternalModeSelect({ sessionId, useProjection, client, t }: ExternalModeSelectProps) {
+  const projection = useProjection('externalAgentRuntime')
+  const external = externalProjectionOf(projection)
+  if (external === undefined) return null
+  const options = modeConfigOptions(external.configOptions)
+  if (options.length === 0) return null
+  return (
+    <>
+      {options.map((option) => (
+        <ExternalModeChip key={option.id} sessionId={sessionId} option={option} client={client} t={t} />
+      ))}
+    </>
   )
 }
 
@@ -285,7 +392,7 @@ function useHandoffRedirect(
 }
 
 /* ------------------------------------------------------------------------ */
-/* ExternalRuntimeDock — composer dock notice / promotion redirect.           */
+/* ExternalRuntimeDock — redirects plus the compact handoff failure line.     */
 /* ------------------------------------------------------------------------ */
 
 export type ExternalRuntimeDockProps = PropsRuntime<'conversation.input.dock'> &
@@ -293,54 +400,19 @@ export type ExternalRuntimeDockProps = PropsRuntime<'conversation.input.dock'> &
   PropsLocale<'external-agent'>
 
 /**
- * Dock entry that stays reachable in every Session state. For external
- * Sessions it is the runtime config entry (the header badge hides while a
- * Session is blank, so this is the always-available control). For native
- * Sessions it performs the promotion navigation when the projection reports
- * a promoted external session; otherwise it renders nothing.
+ * Ordinarily invisible dock entry. It stays registered in every Session
+ * state because promotion and handoff navigation are effects owned here;
+ * the only visible output is a compact handoff failure line.
  */
-export function ExternalRuntimeDock({
-  sessionId,
-  useProjection,
-  client,
-  workspace,
-  t,
-}: ExternalRuntimeDockProps) {
+export function ExternalRuntimeDock({ sessionId, useProjection, workspace }: ExternalRuntimeDockProps) {
   const projection = useProjection('externalAgentRuntime')
   const external = externalProjectionOf(projection)
-  const [configOpen, setConfigOpen] = useState(false)
   usePromotionRedirect(projection, sessionId, workspace)
   useHandoffRedirect(projection, workspace)
-  if (external === undefined) return null
-  const agent = external.agentDefinitionId ?? ''
+  if (external?.handoffError === undefined) return null
   return (
-    <div className={css.dockNotice} data-external-runtime-notice>
-      <IconApiOutlineRegular size={14} />
-      <span className={css.dockText}>{t('dock.notice', { agent })}</span>
-      {external.handoffError !== undefined && <span className={css.error}>{external.handoffError}</span>}
-      <Button
-        variant="ghost"
-        size="sm"
-        className={css.dockSettings}
-        icon={<IconSettingsOutlineRegular size={14} />}
-        aria-label={t('header.openConfig')}
-        title={t('header.config')}
-        onClick={() => {
-          setConfigOpen(true)
-        }}
-      >
-        {t('dock.settings')}
-      </Button>
-      <ExternalConfigModal
-        open={configOpen}
-        onClose={() => {
-          setConfigOpen(false)
-        }}
-        sessionId={sessionId}
-        options={external.configOptions}
-        client={client}
-        t={t}
-      />
+    <div className={css.error} role="alert" data-external-runtime-error>
+      {external.handoffError}
     </div>
   )
 }

@@ -2,8 +2,7 @@
  * Locale dictionaries for the external-agent client surface.
  *
  * One namespace (`external-agent`) covers every string the plugin's chat
- * nodes, header badge, create dialog, config modal, and composer notice
- * render. `zh` is canonical; `en` mirrors it key-for-key — a missing key on
+ * nodes, header badge, config modal, and composer mode picker render. `zh` is canonical; `en` mirrors it key-for-key — a missing key on
  * either side is a type error through {@link ExternalAgentKey}.
  *
  * @module dsh-ear/client/locales
@@ -12,18 +11,17 @@
 /** Dictionary keys owned by this plugin's locale namespace. */
 export type ExternalAgentKey =
   /* Chat-node chrome. */
-  | 'node.external'
-  | 'node.role.user'
-  | 'node.role.assistant'
   | 'node.reasoning'
-  | 'node.reasoning.hint'
-  | 'node.streaming'
-  | 'node.tool.status.pending'
-  | 'node.tool.status.in-progress'
-  | 'node.tool.status.completed'
-  | 'node.tool.status.failed'
-  | 'node.tool.byHarness'
-  | 'node.tool.contributed'
+  | 'node.tool.kind.execute'
+  | 'node.tool.kind.read'
+  | 'node.tool.kind.edit'
+  | 'node.tool.kind.delete'
+  | 'node.tool.kind.move'
+  | 'node.tool.kind.search'
+  | 'node.tool.kind.fetch'
+  | 'node.tool.kind.think'
+  | 'node.tool.kind.switch-mode'
+  | 'node.tool.kind.other'
   | 'node.tool.input'
   | 'node.tool.output'
   | 'node.tool.rawInput'
@@ -31,12 +29,6 @@ export type ExternalAgentKey =
   | 'node.tool.terminal'
   | 'node.tool.noContent'
   | 'node.plan.title'
-  | 'node.plan.priority.high'
-  | 'node.plan.priority.medium'
-  | 'node.plan.priority.low'
-  | 'node.plan.status.pending'
-  | 'node.plan.status.in-progress'
-  | 'node.plan.status.completed'
   | 'node.notice.turn.cancelled'
   | 'node.notice.turn.refused'
   | 'node.notice.turn.maxTokens'
@@ -66,6 +58,21 @@ export type ExternalAgentKey =
   | 'json.collapseNode'
   | 'json.expandNode'
   | 'json.copyButtonTitle'
+  /* TerminalBlock chrome (primitive label contract). */
+  | 'terminal.commandLine'
+  | 'terminal.signal'
+  | 'terminal.exitCode'
+  | 'terminal.noExitCode'
+  | 'terminal.running'
+  | 'terminal.failed'
+  | 'terminal.done'
+  | 'terminal.copy'
+  | 'terminal.copied'
+  | 'terminal.noOutput'
+  | 'terminal.collapseAria'
+  | 'terminal.collapse'
+  | 'terminal.expandAria'
+  | 'terminal.expand'
   /* Session creation entry + dialog. */
   | 'action.newExternal'
   | 'create.title'
@@ -90,6 +97,7 @@ export type ExternalAgentKey =
   | 'config.category.mode'
   | 'config.category.effort'
   | 'config.category.other'
+  | 'mode.aria'
   | 'status.starting'
   | 'status.idle'
   | 'status.running'
@@ -97,9 +105,6 @@ export type ExternalAgentKey =
   | 'status.closing'
   | 'status.closed'
   | 'status.failed'
-  /* Composer dock notice. */
-  | 'dock.notice'
-  | 'dock.settings'
   /* External runtime management settings section. */
   | 'runtimes.nav'
   | 'runtimes.title'
@@ -177,18 +182,17 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Chinese dictionary (canonical). */
 export const zh: Record<ExternalAgentKey, string> = {
-  'node.external': '外部',
-  'node.role.user': '你',
-  'node.role.assistant': '助手',
-  'node.reasoning': '推理',
-  'node.reasoning.hint': '由外部 Harness 报告',
-  'node.streaming': '流式输出…',
-  'node.tool.status.pending': '等待中',
-  'node.tool.status.in-progress': '进行中',
-  'node.tool.status.completed': '已完成',
-  'node.tool.status.failed': '失败',
-  'node.tool.byHarness': '由 {agent} 执行',
-  'node.tool.contributed': '贡献工具',
+  'node.reasoning': '思考',
+  'node.tool.kind.execute': '运行命令',
+  'node.tool.kind.read': '读取',
+  'node.tool.kind.edit': '编辑',
+  'node.tool.kind.delete': '删除',
+  'node.tool.kind.move': '移动',
+  'node.tool.kind.search': '搜索',
+  'node.tool.kind.fetch': '网页获取',
+  'node.tool.kind.think': '思考',
+  'node.tool.kind.switch-mode': '切换模式',
+  'node.tool.kind.other': '工具调用',
   'node.tool.input': '输入',
   'node.tool.output': '输出',
   'node.tool.rawInput': '原始输入',
@@ -196,12 +200,6 @@ export const zh: Record<ExternalAgentKey, string> = {
   'node.tool.terminal': '终端 {id}——其输出位于外部 Harness 的终端中',
   'node.tool.noContent': '未报告内容',
   'node.plan.title': '计划',
-  'node.plan.priority.high': '高',
-  'node.plan.priority.medium': '中',
-  'node.plan.priority.low': '低',
-  'node.plan.status.pending': '待处理',
-  'node.plan.status.in-progress': '进行中',
-  'node.plan.status.completed': '已完成',
   'node.notice.turn.cancelled': '轮次已取消',
   'node.notice.turn.refused': '轮次被拒绝',
   'node.notice.turn.maxTokens': '轮次达到 token 上限',
@@ -230,6 +228,20 @@ export const zh: Record<ExternalAgentKey, string> = {
   'json.collapseNode': '收起节点',
   'json.expandNode': '展开节点',
   'json.copyButtonTitle': '复制{action}',
+  'terminal.commandLine': '命令第 {line} 行',
+  'terminal.signal': '信号 {signal}',
+  'terminal.exitCode': '退出码 {exitCode}',
+  'terminal.noExitCode': '无退出码',
+  'terminal.running': '运行中',
+  'terminal.failed': '失败',
+  'terminal.done': '已完成',
+  'terminal.copy': '复制',
+  'terminal.copied': '已复制',
+  'terminal.noOutput': '无输出',
+  'terminal.collapseAria': '收起输出',
+  'terminal.collapse': '收起',
+  'terminal.expandAria': '展开其余 {count} 行输出',
+  'terminal.expand': '展开其余 {count} 行',
   'action.newExternal': '新建外部会话',
   'create.title': '新建外部会话',
   'create.agent': '代理',
@@ -252,6 +264,7 @@ export const zh: Record<ExternalAgentKey, string> = {
   'config.category.mode': '模式',
   'config.category.effort': '推理强度',
   'config.category.other': '其他',
+  'mode.aria': '外部 Harness 模式:{name}',
   'status.starting': '启动中',
   'status.idle': '空闲',
   'status.running': '运行中',
@@ -259,9 +272,6 @@ export const zh: Record<ExternalAgentKey, string> = {
   'status.closing': '关闭中',
   'status.closed': '已关闭',
   'status.failed': '失败',
-  'dock.notice':
-    '外部代理 {agent}——模型与配置由外部 Harness 管理;在原生模型选择器中选择 <Harness>/<模型> 即可新建外部会话。',
-  'dock.settings': '设置',
   'runtimes.nav': '外部 Harness',
   'runtimes.title': '外部 Harness',
   'runtimes.description': '注册外部 Harness;启用后其模型出现在原生模型选择器中。',
@@ -332,18 +342,17 @@ export const zh: Record<ExternalAgentKey, string> = {
 
 /** English dictionary. */
 export const en: Record<ExternalAgentKey, string> = {
-  'node.external': 'External',
-  'node.role.user': 'You',
-  'node.role.assistant': 'Assistant',
-  'node.reasoning': 'Reasoning',
-  'node.reasoning.hint': 'Reported by the harness',
-  'node.streaming': 'Streaming…',
-  'node.tool.status.pending': 'Pending',
-  'node.tool.status.in-progress': 'Running',
-  'node.tool.status.completed': 'Completed',
-  'node.tool.status.failed': 'Failed',
-  'node.tool.byHarness': 'Executed by {agent}',
-  'node.tool.contributed': 'Contributed tool',
+  'node.reasoning': 'Think',
+  'node.tool.kind.execute': 'Run command',
+  'node.tool.kind.read': 'Read',
+  'node.tool.kind.edit': 'Edit',
+  'node.tool.kind.delete': 'Delete',
+  'node.tool.kind.move': 'Move',
+  'node.tool.kind.search': 'Search',
+  'node.tool.kind.fetch': 'Fetch',
+  'node.tool.kind.think': 'Think',
+  'node.tool.kind.switch-mode': 'Switch mode',
+  'node.tool.kind.other': 'Tool call',
   'node.tool.input': 'Input',
   'node.tool.output': 'Output',
   'node.tool.rawInput': 'Raw input',
@@ -351,12 +360,6 @@ export const en: Record<ExternalAgentKey, string> = {
   'node.tool.terminal': 'Terminal {id} — its output lives in the harness terminal',
   'node.tool.noContent': 'No content reported',
   'node.plan.title': 'Plan',
-  'node.plan.priority.high': 'High',
-  'node.plan.priority.medium': 'Medium',
-  'node.plan.priority.low': 'Low',
-  'node.plan.status.pending': 'Pending',
-  'node.plan.status.in-progress': 'In progress',
-  'node.plan.status.completed': 'Completed',
   'node.notice.turn.cancelled': 'Turn cancelled',
   'node.notice.turn.refused': 'Turn refused',
   'node.notice.turn.maxTokens': 'Turn stopped at the token limit',
@@ -385,6 +388,20 @@ export const en: Record<ExternalAgentKey, string> = {
   'json.collapseNode': 'Collapse node',
   'json.expandNode': 'Expand node',
   'json.copyButtonTitle': 'Copy {action}',
+  'terminal.commandLine': 'Command line {line}',
+  'terminal.signal': 'Signal {signal}',
+  'terminal.exitCode': 'Exit code {exitCode}',
+  'terminal.noExitCode': 'No exit code',
+  'terminal.running': 'Running',
+  'terminal.failed': 'Failed',
+  'terminal.done': 'Done',
+  'terminal.copy': 'Copy',
+  'terminal.copied': 'Copied',
+  'terminal.noOutput': 'No output',
+  'terminal.collapseAria': 'Collapse output',
+  'terminal.collapse': 'Collapse',
+  'terminal.expandAria': 'Expand {count} more output lines',
+  'terminal.expand': 'Expand {count} more lines',
   'action.newExternal': 'New external session',
   'create.title': 'New external session',
   'create.agent': 'Agent',
@@ -407,6 +424,7 @@ export const en: Record<ExternalAgentKey, string> = {
   'config.category.mode': 'Mode',
   'config.category.effort': 'Reasoning effort',
   'config.category.other': 'Other',
+  'mode.aria': 'External harness mode: {name}',
   'status.starting': 'Starting',
   'status.idle': 'Idle',
   'status.running': 'Running',
@@ -414,9 +432,6 @@ export const en: Record<ExternalAgentKey, string> = {
   'status.closing': 'Closing',
   'status.closed': 'Closed',
   'status.failed': 'Failed',
-  'dock.notice':
-    'External agent {agent} — models and configuration are owned by the external harness; pick <harness>/<model> in the native model picker to start a new external session.',
-  'dock.settings': 'Settings',
   'runtimes.nav': 'Harnesses',
   'runtimes.title': 'External harnesses',
   'runtimes.description': 'Register external harnesses; enabled ones appear in the native model picker.',

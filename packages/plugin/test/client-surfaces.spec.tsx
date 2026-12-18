@@ -1,11 +1,9 @@
 /**
  * Server-render smoke tests for the slot surfaces (`src/client/surfaces.tsx`).
  *
- * `react-dom/server` executes every component body — including the config
- * modal's group mapping — without a DOM; the primitives stub renders
- * inspectable HTML. These specs assert the emitted markup for external vs
- * native sessions. Effect-driven paths (config apply, promotion navigation)
- * belong to the DOM spec.
+ * `react-dom/server` executes every component body without a DOM; the
+ * primitives stub renders inspectable HTML. Effect-driven paths (config
+ * apply, mode selection, promotion navigation) belong to the DOM spec.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -14,7 +12,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
-import { ExternalRuntimeDock, ExternalSessionBadge } from '../src/client/surfaces.tsx'
+import { ExternalModeSelect, ExternalRuntimeDock, ExternalSessionBadge } from '../src/client/surfaces.tsx'
 import type { ExternalAgentRuntimeClient } from '../src/client/rpc.ts'
 import { zh } from '../src/client/locales.ts'
 import type { ConfigOption, ExternalAgentRuntimeProjection } from '../src/client/wire.ts'
@@ -40,6 +38,25 @@ const modelOption: ConfigOption = {
     { value: 'm1', name: 'Model One' },
     { value: 'm2', name: 'Model Two' },
   ],
+}
+
+const modeOption: ConfigOption = {
+  id: 'mode',
+  name: 'Mode',
+  category: 'mode',
+  currentValue: 'agent',
+  values: [
+    { value: 'agent', name: 'Agent' },
+    { value: 'plan', name: 'Plan' },
+  ],
+}
+
+const legacyModeOption: ConfigOption = {
+  id: 'acp.mode',
+  name: 'Mode',
+  category: 'mode',
+  currentValue: 'legacy',
+  values: [{ value: 'legacy', name: 'Legacy mode' }],
 }
 
 const externalProjection = (
@@ -89,12 +106,18 @@ const render = (component: unknown, props: SurfaceProps): string =>
   renderToStaticMarkup(createElement(component as never, props as never))
 
 describe('ExternalRuntimeDock', () => {
-  it('renders the runtime notice and settings entry for external sessions', () => {
-    const html = render(ExternalRuntimeDock, surfaceProps(externalProjection()))
-    expect(html).toContain('data-external-runtime-notice')
-    expect(html).toContain(zh['dock.notice'].replace('{agent}', 'def-1').slice(0, 12))
-    expect(html).toContain(zh['dock.settings'])
-    expect(html).toContain(zh['header.openConfig'])
+  it('renders nothing for a healthy external session', () => {
+    expect(render(ExternalRuntimeDock, surfaceProps(externalProjection()))).toBe('')
+  })
+
+  it('renders only the compact handoff error when one exists', () => {
+    const html = render(
+      ExternalRuntimeDock,
+      surfaceProps(externalProjection({ handoffError: 'spawn failed' })),
+    )
+    expect(html).toContain('role="alert"')
+    expect(html).toContain('spawn failed')
+    expect(html).not.toContain('data-external-runtime-notice')
   })
 
   it('renders nothing for native sessions or absent projections', () => {
@@ -108,15 +131,51 @@ describe('ExternalRuntimeDock', () => {
 })
 
 describe('ExternalSessionBadge', () => {
-  it('renders agent id, runtime state, and the config entry for external sessions', () => {
+  it('renders the agent name fallback, accessible state dot, and config entry', () => {
     const html = render(ExternalSessionBadge, surfaceProps(externalProjection()))
     expect(html).toContain('data-external-session-badge')
     expect(html).toContain('def-1')
-    expect(html).toContain(zh['status.running'])
+    expect(html).toContain('data-runtime-state="running"')
+    expect(html).toContain('data-state="done"')
+    expect(html).toContain(`aria-label="${zh['status.running']}"`)
     expect(html).toContain(zh['header.openConfig'])
+    expect(html).not.toContain('>外部</span>')
+    expect(html).not.toContain('data-tone')
+  })
+
+  it('maps warning, idle, and error runtime states to their dot states', () => {
+    for (const [state, dot] of [
+      ['starting', 'warning'],
+      ['detached', 'idle'],
+      ['failed', 'error'],
+    ] as const) {
+      const html = render(ExternalSessionBadge, surfaceProps(externalProjection({ runtimeState: state })))
+      expect(html).toContain(`data-state="${dot}"`)
+    }
   })
 
   it('renders nothing for native sessions', () => {
     expect(render(ExternalSessionBadge, surfaceProps(undefined))).toBe('')
+  })
+})
+
+describe('ExternalModeSelect', () => {
+  it('renders the harness mode chip and drops the synthetic acp.mode duplicate', () => {
+    const html = render(
+      ExternalModeSelect,
+      surfaceProps(externalProjection({ configOptions: [modeOption, legacyModeOption] })),
+    )
+    expect(html).toContain('data-stub="Menu"')
+    expect(html).toContain('modeSelect')
+    expect(html).toContain('Agent')
+    expect(html).toContain(`aria-label="${zh['mode.aria'].replace('{name}', 'Agent')}"`)
+    expect(html).not.toContain('Legacy mode')
+  })
+
+  it('renders nothing for native sessions or when no mode option exists', () => {
+    expect(render(ExternalModeSelect, surfaceProps({ isExternal: false, configOptions: [modeOption] }))).toBe(
+      '',
+    )
+    expect(render(ExternalModeSelect, surfaceProps(externalProjection()))).toBe('')
   })
 })

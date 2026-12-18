@@ -2,15 +2,11 @@
  * Chat-node renderers for external-agent records.
  *
  * One component per `external-*` kind declared through the `ChatNodeDataMap`
- * merge in `./nodes.ts`. Every renderer is deliberately honest about
- * provenance: harness-reported text carries the `External` tag, reasoning is
- * labelled as harness-reported, tool cards say the call was executed by the
- * external harness (never by DSH), and terminal content renders as a
- * reference card because the wire carries only a terminal id — no output is
- * fabricated.
- *
- * Replay and live records render identically: both arrive as the same folded
- * node data, and reconnect rides the native event window — no client cache.
+ * merge in `./nodes.ts`. The rows follow the native process-row language:
+ * localized action-word titles, compact summaries, shimmer while running,
+ * terminal-shaped execute output, and no provenance capsules. Replay and
+ * live records render identically: both arrive as the same folded node data,
+ * and reconnect rides the native event window — no client cache.
  *
  * @module dsh-ear/client/views
  */
@@ -44,12 +40,13 @@ import {
   IconWarningTriangleOutlineRegular,
   JsonTree,
   MarkdownText,
-  Tag,
+  TerminalBlock,
+  TextShimmer,
   type DiffBlockLabels,
   type IconProps,
   type JsonTreeLabels,
   type MarkdownLabels,
-  type TagTone,
+  type TerminalBlockLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   ExternalMessageChatData,
@@ -63,13 +60,13 @@ import { isRecord } from './wire.ts'
 import type {
   ObservedToolCall,
   ObservedToolKind,
-  ObservedToolStatus,
   OutputContent,
   PlanEntry,
   RuntimeFailure,
   ToolCallContent,
   TurnOutcome,
 } from './wire.ts'
+import { reasoningSummary, terminalExecutionOf } from './view-utils.ts'
 import css from './views.module.css'
 
 /** Translate function of this plugin's locale namespace. */
@@ -85,23 +82,9 @@ type NodeProps<
 /* Shared chrome.                                                            */
 /* ------------------------------------------------------------------------ */
 
-/** The `External` provenance tag every node leads with. */
-function ExternalTag({ t }: { t: T }) {
-  return (
-    <Tag tone="info" className={css.tag}>
-      {t('node.external')}
-    </Tag>
-  )
-}
-
-/** Node column: meta row + body. */
+/** Node column: process row + body. */
 function NodeFrame({ children }: { children: ReactNode }) {
   return <div className={css.node}>{children}</div>
-}
-
-/** Small muted meta row above node bodies. */
-function MetaRow({ children }: { children: ReactNode }) {
-  return <div className={css.meta}>{children}</div>
 }
 
 function useMarkdownLabels(t: T): MarkdownLabels {
@@ -186,26 +169,60 @@ function useJsonLabels(t: T): JsonTreeLabels {
   )
 }
 
+function useTerminalLabels(t: T): TerminalBlockLabels {
+  return useMemo(
+    () => ({
+      commandLine: (line: number) => t('terminal.commandLine', { line }),
+      signal: (signal: string) => t('terminal.signal', { signal }),
+      exitCode: (exitCode: number) => t('terminal.exitCode', { exitCode }),
+      noExitCode: t('terminal.noExitCode'),
+      running: t('terminal.running'),
+      failed: t('terminal.failed'),
+      done: t('terminal.done'),
+      copy: t('terminal.copy'),
+      copied: t('terminal.copied'),
+      noOutput: t('terminal.noOutput'),
+      collapseAria: t('terminal.collapseAria'),
+      collapse: t('terminal.collapse'),
+      expandAria: (hidden: number) => t('terminal.expandAria', { count: hidden }),
+      expand: (hidden: number) => t('terminal.expand', { count: hidden }),
+    }),
+    [t],
+  )
+}
+
+/** Native process-row summary: a round separator plus shimmering text. */
+function RowSummary({ summary, error = false }: { summary: string; error?: boolean }) {
+  return (
+    <>
+      <span className={css.sep} data-shimmer-decoration aria-hidden />
+      <span className={`${css.summary}${error ? ` ${css.errorSummary}` : ''}`}>
+        <TextShimmer>{summary}</TextShimmer>
+      </span>
+    </>
+  )
+}
+
+/** Class overrides that let long row titles/summaries wrap like text. */
+const WRAPPING_ROW_PROPS = {
+  rowClassName: css.wrapRow,
+  contentClassName: css.wrapContent,
+  contentLayoutClassName: css.wrapContentLayout,
+  leadingClassName: css.wrapLeading,
+  titleClassName: css.wrapTitle,
+} as const
+
 /* ------------------------------------------------------------------------ */
 /* external-message                                                          */
 /* ------------------------------------------------------------------------ */
 
 export type ExternalMessageViewProps = NodeProps<'external-message'>
 
-/** Streamed external assistant/user text as Markdown. */
+/** Streamed external assistant/user text as ordinary Markdown. */
 export const ExternalMessageView = memo(function ExternalMessageView({ node, t }: ExternalMessageViewProps) {
   const data: ExternalMessageChatData = node.data
   const labels = useMarkdownLabels(t)
-  return (
-    <NodeFrame>
-      <MetaRow>
-        <ExternalTag t={t} />
-        <Tag tone="quiet">{data.role === 'user' ? t('node.role.user') : t('node.role.assistant')}</Tag>
-        {data.streaming && <span className={css.streaming}>{t('node.streaming')}</span>}
-      </MetaRow>
-      <MarkdownText text={data.text} streaming={data.streaming} labels={labels} />
-    </NodeFrame>
-  )
+  return <MarkdownText text={data.text} streaming={data.streaming} labels={labels} />
 })
 
 /* ------------------------------------------------------------------------ */
@@ -214,7 +231,7 @@ export const ExternalMessageView = memo(function ExternalMessageView({ node, t }
 
 export type ExternalReasoningViewProps = NodeProps<'external-reasoning'>
 
-/** Harness-reported reasoning, collapsed by default and labelled as such. */
+/** Harness-reported reasoning in the native Think disclosure shape. */
 export const ExternalReasoningView = memo(function ExternalReasoningView({
   node,
   t,
@@ -223,10 +240,12 @@ export const ExternalReasoningView = memo(function ExternalReasoningView({
   const data: ExternalReasoningChatData = node.data
   const labels = useMarkdownLabels(t)
   const { expanded, toggle } = useDisclosure()
+  const summary = useMemo(() => reasoningSummary(data.text, data.streaming), [data.text, data.streaming])
   if (data.text.trim() === '') return null
   return (
     <NodeFrame>
       <DisclosureRow
+        {...WRAPPING_ROW_PROPS}
         icon={<IconThinkOutlineRegular size={16} />}
         title={t('node.reasoning')}
         open={expanded}
@@ -234,14 +253,9 @@ export const ExternalReasoningView = memo(function ExternalReasoningView({
         onToggle={toggle}
         running={data.streaming}
         expandOnRowClick
-        collapsedContent={
-          <span className={css.hint}>
-            {t('node.reasoning.hint')}
-            {data.streaming ? ` · ${t('node.streaming')}` : ''}
-          </span>
-        }
+        collapsedContent={summary === '' ? undefined : <RowSummary summary={summary} />}
       >
-        <div className={css.body}>
+        <div className={css.thinkBody}>
           <MarkdownText text={data.text} streaming={data.streaming} labels={labels} variant="compact" />
         </div>
       </DisclosureRow>
@@ -268,29 +282,28 @@ const TOOL_KIND_ICON: Record<ObservedToolKind, (props: IconProps) => React.JSX.E
   other: IconApiOutlineRegular,
 }
 
-function toolStatusKey(status: ObservedToolStatus): ExternalAgentKey {
-  switch (status) {
-    case 'pending':
-      return 'node.tool.status.pending'
-    case 'in-progress':
-      return 'node.tool.status.in-progress'
-    case 'completed':
-      return 'node.tool.status.completed'
-    case 'failed':
-      return 'node.tool.status.failed'
-  }
-}
-
-function statusTone(status: ObservedToolStatus): TagTone {
-  switch (status) {
-    case 'completed':
-      return 'success'
-    case 'failed':
-      return 'danger'
-    case 'in-progress':
-      return 'info'
-    case 'pending':
-      return 'warning'
+function toolKindKey(kind: ObservedToolKind): ExternalAgentKey {
+  switch (kind) {
+    case 'execute':
+      return 'node.tool.kind.execute'
+    case 'read':
+      return 'node.tool.kind.read'
+    case 'edit':
+      return 'node.tool.kind.edit'
+    case 'delete':
+      return 'node.tool.kind.delete'
+    case 'move':
+      return 'node.tool.kind.move'
+    case 'search':
+      return 'node.tool.kind.search'
+    case 'fetch':
+      return 'node.tool.kind.fetch'
+    case 'think':
+      return 'node.tool.kind.think'
+    case 'switch-mode':
+      return 'node.tool.kind.switch-mode'
+    case 'other':
+      return 'node.tool.kind.other'
   }
 }
 
@@ -368,12 +381,11 @@ function jsonTreeData(value: unknown): object | unknown[] {
   return isRecord(value) || Array.isArray(value) ? value : { value }
 }
 
-/** Observed tool call: title/kind/status header plus content, locations, raw payloads. */
+/** Observed tool call in the native action-word + summary disclosure shape. */
 export const ExternalToolView = memo(function ExternalToolView({
   node,
   t,
   useDisclosure,
-  useProjection,
 }: ExternalToolViewProps) {
   const data: ExternalToolChatData = node.data
   const call: ObservedToolCall = data.call
@@ -381,34 +393,53 @@ export const ExternalToolView = memo(function ExternalToolView({
   const markdownLabels = useMarkdownLabels(t)
   const diffLabels = useDiffLabels(t)
   const jsonLabels = useJsonLabels(t)
+  const terminalLabels = useTerminalLabels(t)
   const { expanded, toggle } = useDisclosure()
-  const agent = useProjection('externalAgentRuntime', (projection) => projection?.agentDefinitionId)
+  const terminal = call.kind === 'execute' ? terminalExecutionOf(call) : undefined
+  const commandFirstLine = terminal?.command.split('\n', 1)[0]
+  const summary = commandFirstLine !== undefined && commandFirstLine !== '' ? commandFirstLine : call.title
+  const running = call.status === 'pending' || call.status === 'in-progress'
+  const failed = call.status === 'failed'
+  const visibleContent =
+    terminal === undefined
+      ? call.content
+      : call.content.filter(
+          (item) => item.type !== 'terminal' && !(item.type === 'content' && item.content.type === 'text'),
+        )
   const hasDetails =
-    call.content.length > 0 ||
+    terminal !== undefined ||
+    visibleContent.length > 0 ||
     call.locations.length > 0 ||
     call.rawInput !== undefined ||
     call.rawOutput !== undefined
   return (
     <NodeFrame>
       <DisclosureRow
+        {...WRAPPING_ROW_PROPS}
         icon={<KindIcon size={16} />}
-        title={call.title}
+        title={t(toolKindKey(call.kind))}
         open={expanded}
         expandable={hasDetails}
         onToggle={toggle}
+        running={running}
         expandOnRowClick
-        collapsedContent={
-          <span className={css.toolMeta}>
-            <Tag tone={statusTone(call.status)}>{t(toolStatusKey(call.status))}</Tag>
-            <span className={css.hint}>
-              {call.origin === 'contributed-tool'
-                ? t('node.tool.contributed')
-                : t('node.tool.byHarness', { agent: agent ?? 'external' })}
-            </span>
-          </span>
-        }
+        keepContentWhenOpen
+        collapsedContent={<RowSummary summary={summary} error={failed} />}
       >
         <div className={css.body} data-tool-call={call.id}>
+          {terminal !== undefined && (
+            <TerminalBlock
+              command={terminal.command}
+              cwd={terminal.cwd}
+              output={terminal.output}
+              exitCode={terminal.exitCode}
+              running={running}
+              maxLines={Infinity}
+              runStateDot={false}
+              labels={terminalLabels}
+              className={css.terminal}
+            />
+          )}
           {call.locations.length > 0 && (
             <div className={css.locations}>
               {call.locations.map((location, index) => (
@@ -419,10 +450,10 @@ export const ExternalToolView = memo(function ExternalToolView({
               ))}
             </div>
           )}
-          {call.content.length === 0 && call.rawOutput === undefined && (
+          {visibleContent.length === 0 && call.rawOutput === undefined && terminal === undefined && (
             <span className={css.hint}>{t('node.tool.noContent')}</span>
           )}
-          {call.content.map((item, index) => (
+          {visibleContent.map((item, index) => (
             <ToolContentView
               key={index}
               item={item}
@@ -431,7 +462,7 @@ export const ExternalToolView = memo(function ExternalToolView({
               t={t}
             />
           ))}
-          {call.rawInput !== undefined && (
+          {terminal === undefined && call.rawInput !== undefined && (
             <details className={css.raw}>
               <summary>{t('node.tool.rawInput')}</summary>
               <JsonTree
@@ -441,7 +472,7 @@ export const ExternalToolView = memo(function ExternalToolView({
               />
             </details>
           )}
-          {call.rawOutput !== undefined && (
+          {terminal === undefined && call.rawOutput !== undefined && (
             <details className={css.raw}>
               <summary>{t('node.tool.rawOutput')}</summary>
               <JsonTree
@@ -474,28 +505,6 @@ function planStatusIcon(status: PlanEntry['status']) {
   }
 }
 
-function planStatusKey(status: PlanEntry['status']): ExternalAgentKey {
-  switch (status) {
-    case 'completed':
-      return 'node.plan.status.completed'
-    case 'in-progress':
-      return 'node.plan.status.in-progress'
-    case 'pending':
-      return 'node.plan.status.pending'
-  }
-}
-
-function planPriorityKey(priority: PlanEntry['priority']): ExternalAgentKey {
-  switch (priority) {
-    case 'high':
-      return 'node.plan.priority.high'
-    case 'medium':
-      return 'node.plan.priority.medium'
-    case 'low':
-      return 'node.plan.priority.low'
-  }
-}
-
 /** Latest harness-published plan snapshot. */
 export const ExternalPlanView = memo(function ExternalPlanView({
   node,
@@ -525,8 +534,6 @@ export const ExternalPlanView = memo(function ExternalPlanView({
             <li key={index} className={css.planEntry} data-plan-status={entry.status}>
               {planStatusIcon(entry.status)}
               <span className={css.planContent}>{entry.content}</span>
-              <Tag tone="quiet">{t(planStatusKey(entry.status))}</Tag>
-              <Tag tone="outline">{t(planPriorityKey(entry.priority))}</Tag>
             </li>
           ))}
         </ul>
@@ -592,7 +599,6 @@ export const ExternalNoticeView = memo(function ExternalNoticeView({ node, t }: 
           <IconWarningTriangleOutlineRegular size={14} className={css.noticeWarn} />
         )}
         <span className={css.noticeText}>{text}</span>
-        <ExternalTag t={t} />
         {failure !== undefined && <code className={css.noticeCode}>{failure.code}</code>}
       </div>
     </NodeFrame>

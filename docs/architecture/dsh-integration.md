@@ -92,9 +92,9 @@
 全部走公开接缝，无私有 API、无虚构原生事件：
 
 - **会话节点**：`nodes.ts` 六个 `ConversationNodeDefinition`（message/reasoning/tool/plan/turn-notice/status）经 `ctx.uiConversation.events.register` 注册，`ChatNodeDataMap` 合并声明五个 `external-*` kind，经 `conversation.chat.node` keyed slot 由 `views.tsx` 渲染。折叠逻辑在 `records.ts`（纯函数，无 React/cordis），历史回放与 live 同路径，重连走原生事件窗口。
-- **槽位 UI**：`settings.section`「外部 Harness」设置页（预设注册、获取模型/推理等级、高级环境设置）；`conversation.session.header.actions` 的徽标（External 标签 + Harness 显示名 + 运行状态 + 配置齿轮）；`conversation.input.dock` 的常驻提示条（原生模型选择器映射到 Harness 配置 + Settings 按钮打开同一配置弹窗），同时承载 `promotedSessionId` / `handoffSessionId` 的导航。Phase B 已移除独立的「New external session」入口。
-- **配置权威**：配置项完全来自投影 `configOptions`（harness 自报的 model/mode/effort 分组），写入经 Remote `setConfigOption` → runtime → ACP `session/set_config_option`；`config.updated` 记录折叠回投影后弹窗自动刷新。
-- **blank-header 事实（已实测）**：`conversation.session.header.actions` 位于 `ConversationSessionHeader` 的 `{!hideChrome}` 分支内，`blank` 会话（首个 `turn/start` 前）隐藏全部 header chrome——徽标与齿轮在首轮前不可达。因此 dock 提示条承载常驻配置入口，徽标齿轮在非 blank 后提供同一弹窗；E2E 断言以 `[data-external-runtime-notice]` 为创建后就绪信号。
+- **槽位 UI**：`settings.section`「外部 Harness」设置页（预设注册、获取模型/推理等级、高级环境设置）；`conversation.session.header.actions` 的徽标（Harness 显示名 + 运行状态点 + 配置齿轮）；`conversation.input.left` 的 Harness 模式 chip（mode category config option，首个 left 条目；存在时经结构相关 CSS 隐藏原生 permission/plan chips）；`conversation.input.dock` 仍注册但正常渲染 `null`，只承载 `promotedSessionId` / `handoffSessionId` 导航与 `handoffError` 的一行错误。Phase B 已移除独立的「New external session」入口。
+- **配置权威**：配置项完全来自投影 `configOptions`（harness 自报的 model/mode/effort 分组）。model/effort 走原生模型 picker；mode 走 composer chip；完整分组弹窗由 header 齿轮打开。写入经 Remote `setConfigOption` → runtime → ACP `session/set_config_option`；`config.updated` 记录折叠回投影后界面自动刷新。
+- **blank-header 事实（已实测）**：`conversation.session.header.actions` 位于 `ConversationSessionHeader` 的 `{!hideChrome}` 分支内，`blank` 会话（首个 `turn/start` 前）隐藏全部 header chrome——徽标与齿轮在首轮前不可达。mode chip 已在 composer 可用；完整配置弹窗等首个 turn 后由 header 齿轮打开，E2E 以 `[data-external-mode-select]` 为创建后就绪信号。
 - **模型选择器**：原生 picker 中虚拟模型的模型与推理等级（来自 Harness 发现或 `agents[]` 声明）可选；同 Harness 切换映射到 Harness 的 `model`/`thought_level` config option，跨 Harness 或普通模型的选择由 Host 承接新会话并写入 `plugin:dsh-ear/handoff`（客户端 dock 导航，不归档当前会话），不再返回 `session/model-unavailable`；空白原生会话选择虚拟模型仍走 promotion。外部 Runtime 的配置权威不被覆盖。
 - **Remote 客户端**：`rpc.ts` 直接 `connection.rpc.call('/api','externalAgentRuntime/<m>',{args:{request}})`，无 zod codegen；错误包装为 `ExternalAgentRpcError`（携带宿主 `RemoteError` code/details）。
 
@@ -104,7 +104,7 @@
 - 审批映射单测：`adapter-dsh/test/unit/approvals.spec.ts`（14 例：全 option-kind 组合、abort、fail-closed）。
 - 投影 fold 单测：`adapter-dsh/test/unit/external-runtime-projection.spec.ts`（33 例：各记录 kind、引用稳定性、wire schema）。
 - 客户端 fold/节点单测：`packages/plugin/test/client-{records,nodes,rpc,surface-utils,views,surfaces}.spec.ts(x)`。
-- Browser E2E：`pnpm test:e2e`（opt-in，`playwright.config.ts`）→ `tests/e2e/external-session.spec.ts` 7 场景全绿：富回合渲染全部节点类、配置弹窗往返、reload 重放一致节点、原生 ApprovalPanel 应答 allow_once/reject_once、stop 取消慢回合、原生会话共存、host 重启后重开续聊；`tests/e2e/external-harness-settings.spec.ts` 覆盖设置页：只读配置行、注册自定义命令 Harness、高级设置折叠、获取 150 个模型的目录、保存后编辑回读、绑定会话后删除 Harness。截图/trace 在 `artifacts/e2e/<date>/`（gitignored）。
+- Browser E2E：`pnpm test:e2e`（opt-in，`playwright.config.ts`）→ `tests/e2e/external-session.spec.ts` 8 场景全绿：富回合渲染原生样式节点类、composer 模式 chip 与状态点徽标、配置弹窗往返、reload 重放一致节点、原生 ApprovalPanel 应答 allow_once/reject_once、stop 取消慢回合、原生会话共存、host 重启后重开续聊；`tests/e2e/external-harness-settings.spec.ts` 覆盖设置页：只读配置行、注册自定义命令 Harness、高级设置折叠、获取 150 个模型的目录、保存后编辑回读、绑定会话后删除 Harness。截图/trace 在 `artifacts/e2e/<date>/`（gitignored）。
 
 ## 9. 已知限制
 
@@ -120,7 +120,7 @@
 - 提升标记（`plugin:dsh-ear/promotion`）是浏览器导航信号；极端情况下写入失败只记 warn，外部会话本身可继续使用。
 - 原生 Agent 回归在真实 Host 中只验证到创建/列表/状态（无模型凭据时不能发真实 prompt）。
 - 审批桥只应答 `allow-once`/`reject-once` 对应的 option：原生 `ApprovalOutcome` 无「总是」语义，harness 若只提供 `allow-always` 类选项会得到 `cancelled`；审批服务缺席（非 web profile）同样 fail closed。
-- 会话头部徽标在 blank 会话期被原生 chrome 规则隐藏（§8.3），配置入口由 composer dock 提示条承载——这是上游布局事实，非插件缺陷。
+- 会话头部徽标在 blank 会话期被原生 chrome 规则隐藏（§8.3），完整配置弹窗因此首轮前不可达；mode chip 与原生模型 picker 仍可调整各自类别——这是上游布局事实，非插件缺陷。
 - **启动时 eager 重注册**：插件启动会对每条 `status: 'active'` 且 `host.kind === 'dsh'` 的 binding 执行恢复事务——打开 session 持久化写句柄并读取每份日志、`sessions.prepare`/`enter`/`announce`、`agents.enter`/`announce`；但 runtime 侧保持 `attach: 'lazy'`，**不启动 Harness 进程**。这与原生「无 eager resume」策略不同：binding 数量大时启动开销与持久化读取量随会话数线性增长，是已知的规模化限制；单条失败被隔离并记 warn，该会话保持未注册、由 veto 保护。
 - **重注册窗口内的 `session/writer-held`**：恢复事务从 `persistence.open`（取得写句柄与会话写入权）到 `agents.announce`（agent 对 `ctx.agents.get` 可见）之间存在一个窗口；此窗口内到达的 `session/prompt` 找不到 live agent，原生 resolver 会尝试自己 resume 并以 `SessionAlreadyOwnedError` 失败为 `session/writer-held`（上游 `resumes` 去重只覆盖它自己的恢复路径，不覆盖插件持有的写句柄）。窗口随 announce 完成即关闭，客户端重试即可；`dsh-host-crash.spec.ts` 的 SIGKILL→respawn→prompt 场景实测命中并以重试通过。
 

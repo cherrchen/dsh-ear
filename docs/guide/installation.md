@@ -103,9 +103,9 @@ ZCode / Kimi Code / MiniMax Code / Gemini 未安装未调查——没有可抄�
 ## 4. 安装后验证
 
 1. `dsh --profile web --dump-config` 确认 service 行带 `config.agents`；
-2. 启动 `web` profile，侧边栏底部出现「New external session」；
-3. 对话框里能选到你配置的 Agent → 创建会话 → 发一条短 prompt，时间线上应出现带 `External` 标记的 assistant 消息（OK 类 prompt 可能不触发权限请求——权限链路的实机证据见兼容矩阵 §3/§4）；
-4. 会话头部徽标显示 `External` + agent id + 运行状态；空白期（首个 turn 前）徽标被原生 chrome 隐藏，改用 composer 上方 Settings 入口；
+2. 启动 `web` profile，在 workspace 点原生「新建聊天」，原生模型选择器里应出现 `<harness>/<model>` 虚拟模型；
+3. 选择该虚拟模型后浏览器自动切到外部会话；发一条短 prompt，时间线上应出现 assistant Markdown 消息，会话头部显示 Harness 显示名、运行状态点与配置齿轮（OK 类 prompt 可能不触发权限请求——权限链路的实机证据见兼容矩阵 §3/§4）；
+4. 空白期（首个 turn 前）徽标被原生 chrome 隐藏；Harness mode 选项在 composer 左下的模式 chip 中，完整配置弹窗在首个 turn 后由 header 齿轮打开；
 5. 想确认 Harness 进程真的起来了：新建会话时 runtime 即完成 create+attach，`ps` 里应有对应 `command args` 的子进程；只有宿主重启后的**恢复**是 lazy attach——你发消息前不会重新拉起 Harness 进程。
 
 装好即用的完整交互（审批、配置项、重启恢复、历史回放）见[使用外部 Agent](./using-external-agents.md)。排障见[常见问题排查](../troubleshooting/README.md) 与该指南末尾的排障小节。
