@@ -73,11 +73,14 @@ node scripts/release-notes.mjs v0.1.0   # 本地预览，输出 markdown
    - `npm=publish`（仅 push 且 npm 尚无该版本）：`pnpm install --frozen-lockfile && pnpm build`（`lib/` 不进 git，tarball 必须现构建；client 制品须在 pack 前就绪），`pnpm --filter dsh-ear pack --pack-destination "$GITHUB_WORKSPACE/dist"` 生成唯一 tarball（插件的 prepack 从根目录同步双语 CHANGELOG，自动转换仓库文档链接，生成副本不提交），`node packages/plugin/scripts/check-pack.mjs "$tarball"` 校验包名、版本、必备文件、exports、patch 行和共享 chunk，然后 `npm publish "$TARBALL" --access public --provenance` 用 npm trusted publishing 发布同一文件；
    - `npm=reuse`（npm 已有该版本，push 重跑与 recovery 都走这里）：不再构建、不再发布，从 `registry.npmjs.org` 下载 `dsh-ear-<version>.tgz`，用 `npm view` 读到的注册表 `dist.integrity` 做 SHA-512 校验，再跑同一个 `check-pack.mjs`；
    - `release=create|upload-asset|none`：GitHub Release 缺失则 `gh release create`（附 tarball 与 `scripts/release-notes.mjs` 生成的说明，该脚本读 `git log <上一tag>..<当前tag>` 按 conventional commits 分类），存在但缺 tarball 资产则 `gh release upload`，已完整则跳过。
-   - 计划不可行时直接失败：recovery 模式下 npm 尚无该版本（即从未成功发布过）会报错并提示改走正常 tag 推送。
+   - 计划不可行时直接失败：recovery 模式下 npm 尚无该版本（即从未成功发布过）会报错；此时不要重打或移动 tag，应回到最初 tag push 触发的 release 运行，重新运行失败的 publish job，让 workflow 保持 push 模式完成首次发布。
 
 ## 恢复发布
 
-一次发版在 npm 或 GitHub Release 任一环节中途失败（runner 被取消、Release 创建失败、资产上传中断等）时，用 `workflow_dispatch` 对同一标签重跑，补全剩余制品：
+先按 npm 状态区分两类失败：
+
+- **首次 npm publish 尚未成功**（npm 无该版本；典型如 OIDC 配置、权限或 pack 阶段失败）：不能用 `workflow_dispatch` recovery。回到最初 tag push 触发的 release run，用 GitHub Actions 的 **Re-run failed jobs** 或 `gh run rerun <run-id> --failed` 重新运行失败 job。重跑保留原 push 事件与 push 模式，因此 `release-plan.mjs` 会允许首次发布；不要删除、重打或移动 tag。
+- **npm 已有该版本，但 GitHub Release 或 tarball 资产缺失**（runner 被取消、Release 创建失败、资产上传中断等）：用 `workflow_dispatch` 对同一标签重跑，补全剩余制品：
 
 ```sh
 gh workflow run release.yml -f tag=vX.Y.Z

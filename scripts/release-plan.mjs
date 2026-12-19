@@ -65,7 +65,7 @@ export function planRelease(input) {
     // publish (that is what the tag push is for).
     npm = 'none'
     errors.push(
-      `recovery never makes a first publish: ${PACKAGE_NAME}@${version} is not on npm yet — push the tag instead`,
+      `recovery never makes a first publish: ${PACKAGE_NAME}@${version} is not on npm yet — rerun the failed publish job on the original tag-push workflow run instead`,
     )
   } else {
     npm = 'publish'
