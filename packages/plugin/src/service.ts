@@ -65,8 +65,9 @@ const agentDefinitionSchema = z
     command: z.string().min(1),
     args: z.array(z.string()).optional(),
     /**
-     * Environment variables ADDED to the inherited environment. Values are
-     * user configuration and may be sensitive: they are never logged.
+     * Environment variables added to the launch environment and applied last
+     * over the envPolicy/passEnv result. Values are user configuration and may
+     * be sensitive: they are never logged.
      */
     env: z.record(z.string(), z.string()).optional(),
     /**

@@ -29,9 +29,9 @@ dsh --profile web --dump-config | grep -A4 'dsh-ear'
 
 预期看到三行（`compat` 门禁 / `service` 宿主半部 / `client` 图锚点），见根 README「安装与验证组合」。**只看到一两行或完全没有**：多半是兼容门禁拒绝（版本不符）或 `dsh plugin add` 装到了别的 profile——按上面 §1 核对。
 
-## 3. 配置 agents[]
+## 3. 注册 Harness 与配置 agents[]
 
-首次安装后无需配置即可启用插件。省略 `config`、使用 `config: {}` 或设置 `agents: []` 都会得到空的 Agent 列表。要创建外部会话，需先在 service 行的 cordis config 里声明 Agent。把下面的行合并进你的组合 patch（与 `dsh plugin add` 写入的插件行并存）：
+首次安装后无需配置即可启用插件。省略 `config`、使用 `config: {}` 或设置 `agents: []` 都会得到空的 Agent 列表。要创建外部会话，推荐直接在 Settings →「外部 Harness」注册或自动识别已知 Harness（操作细节见[使用外部 Agent](./using-external-agents.md)）；需要由部署固定声明时，再在 service 行的 cordis config 里声明 `agents[]`。两条路径会合并成同一份 Harness 目录，config 条目在 GUI 中只读。把下面的行合并进你的组合 patch（与 `dsh plugin add` 写入的插件行并存）：
 
 ```yaml
 - id: dsh-ear-service
@@ -45,16 +45,21 @@ dsh --profile web --dump-config | grep -A4 'dsh-ear'
 
 字段语义（完整 schema 见 [public-api](../reference/public-api.md) 与 `packages/plugin/src/service.ts` 的 `Config`）：
 
-| 字段               | 必填 | 说明                                                                                                |
-| ------------------ | ---- | --------------------------------------------------------------------------------------------------- |
-| `id`               | 是   | 稳定标识；创建会话、Remote 调用、日志都用它                                                         |
-| `displayName`      | 否   | UI 显示名，默认同 `id`                                                                              |
-| `command`          | 是   | 可执行名或绝对路径                                                                                  |
-| `args`             | 否   | 启动参数，默认 `[]`                                                                                 |
-| `env`              | 否   | **追加**到继承环境的变量；可能含敏感值，永不进日志/持久化（AD-05）                                  |
-| `flavor`           | 否   | runtime 扩展标记（如 `codex`/`claude-code`），通用路径不依赖它                                      |
-| `hostCapabilities` | 否   | 借用宿主能力的显式 opt-in：`fileSystem`（ACP `fs/*`）、`terminal`（ACP `terminal/*`），默认全 false |
-| `runtimeOptions`   | 否   | JSON 对象，仅由 `runtimeId` 指定的 runtime 解释                                                     |
+| 字段               | 必填 | 说明                                                                                                       |
+| ------------------ | ---- | ---------------------------------------------------------------------------------------------------------- |
+| `id`               | 是   | 稳定标识；创建会话、Remote 调用、日志都用它                                                                |
+| `displayName`      | 否   | UI 显示名，默认同 `id`                                                                                     |
+| `command`          | 是   | 可执行名或绝对路径                                                                                         |
+| `args`             | 否   | 启动参数，默认 `[]`                                                                                        |
+| `env`              | 否   | 追加到启动环境的变量，最后应用并覆盖同名项；可能含敏感值，永不进日志（AD-05）                              |
+| `envPolicy`        | 否   | 环境继承策略，默认 `minimal`：只传系统基础变量 + `passEnv` + `env`；`inherit` 表示显式完整继承 Host 环境   |
+| `passEnv`          | 否   | `minimal` 下按名透传的 Host 变量；只写变量名，值不进浏览器/日志                                            |
+| `flavor`           | 否   | runtime 扩展标记（如 `codex`/`claude-code`），通用路径不依赖它                                             |
+| `hostCapabilities` | 否   | 借用宿主能力的显式 opt-in：`fileSystem`（ACP `fs/*`）、`terminal`（ACP `terminal/*`），默认全 false        |
+| `runtimeOptions`   | 否   | JSON 对象，仅由 runtime 解释                                                                               |
+| `models`           | 否   | 声明虚拟模型 id；非空且启用时出现在原生模型选择器                                                          |
+| `reasoning`        | 否   | 声明 Harness 的推理等级（`efforts`/`defaultEffort`），供原生 Effort 行使用；GUI 条目通常经「获取模型」发现 |
+| `enabled`          | 否   | 是否在原生模型选择器中提供该 Runtime，默认 `true`                                                          |
 
 ### 已验证的配置示例（macOS arm64，2026-12 实测）
 

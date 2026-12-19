@@ -13,7 +13,13 @@ The user-facing guide: the top-level README covers the "how"; this guide fills i
 - [Why the supported matrix is an exact list](#why-the-supported-matrix-is-an-exact-list)
 - [What the composition actually does](#what-the-composition-actually-does)
 - [Differences between install sources](#differences-between-install-sources)
-- [How to turn this into your plugin](#how-to-turn-this-into-your-plugin)
+
+External agent guides:
+
+- [Installation and configuration](./installation.md) (Chinese): `dsh plugin add` install, the version gate, harness registration (GUI or `agents[]`), and post-install verification.
+- [Using external agents](./using-external-agents.md) (Chinese): native session creation, models/reasoning levels, native approvals, runtime config options, limitations and troubleshooting.
+- [Tool contribution guide](./tool-contribution.md): how another cordis plugin offers tools to external agent sessions (register → attach → grant, invoked over MCP).
+- [Plugin developer guide](./plugin-developer.md) (Chinese): consuming `ctx.externalAgentRuntime` / `ctx.externalAgentDsh`, the Tool Contribution API, lifecycle and error-code conventions; runnable example at [`examples/tool-contributor/`](../../examples/tool-contributor/).
 
 ## Why the supported matrix is an exact list
 
@@ -25,23 +31,8 @@ Both halves of this plugin sit on seams upstream makes **no semver promise** for
 
 ## Differences between install sources
 
-- **npm / tarball (once published)**: pre-built artifacts, ready to use.
+- **npm / tarball**: pre-built artifacts, ready to use.
 - **GitHub**: delivers source code, built automatically during `add` by the package's own `prepare` script (a direct bundle of `src/`, no type-checking), so `allowBuilds` has to cover this package itself. With no ref the install tracks the head of `main`; a version ref like `#vX.Y.Z` pins the content.
 - **From source**: pnpm `link:` links the local checkout; dependencies are already installed in this repository and no `allowBuilds` is needed — but `pnpm build` must run first to produce `lib/` (not tracked by Git).
 
 When running DSH from a source checkout, `dsh` is not on PATH — replace `dsh` in the commands with `pnpm dsh`.
-
-## How to turn this into your plugin
-
-This repository is a template. The first step for a derived project is not writing features but completing the rename table in the README ("Turning it into your plugin") and adjusting the package lists in `src/compat/dsh-version.ts`. After that, implement `src/service.ts` and `src/client/index.ts`.
-
-Do not remove any of the three patch rows: the gate row keeps the plugin from starting on an unverified host, and the client anchor row lets the browser discover the `dsh.client` declaration.
-
-## Related guides
-
-External agent guides:
-
-- [Installation and configuration](./installation.md) (Chinese): `dsh plugin add` install, the version gate, `agents[]` config examples (unverified candidates marked), and post-install verification.
-- [Using external agents](./using-external-agents.md) (Chinese): creating external sessions, native approvals, runtime config options, limitations and troubleshooting.
-- [Tool contribution guide](./tool-contribution.md): how another cordis plugin offers tools to external agent sessions (register → attach → grant, invoked over MCP).
-- [Plugin developer guide](./plugin-developer.md) (Chinese): consuming `ctx.externalAgentRuntime` / `ctx.externalAgentDsh`, the Tool Contribution API, lifecycle and error-code conventions; runnable example at [`examples/tool-contributor/`](../../examples/tool-contributor/).

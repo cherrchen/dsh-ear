@@ -88,7 +88,7 @@ dsh --profile web --dump-config | grep -A4 'dsh-ear'
 
 `dsh-ear-compat` 是启动门禁（提供 `externalAgentRuntimeCompat` 服务），`dsh-ear-service` 是宿主服务半部（它 inject 该服务，门禁不过即不启动），`dsh-ear-client` 挂在裸包名上，是 web 客户端图读取 `dsh.client` 声明的唯一锚点。
 
-装好之后还需在 service 行的 `config.agents` 里声明要接入的外部 Agent（`command`/`args`/`env` 等），并在 web 客户端用「New external session」创建会话——完整步骤、各 Agent 的实测配置示例与验证清单见[安装与配置](./docs/guide/installation.md) 与[使用外部 Agent](./docs/guide/using-external-agents.md)。
+装好之后可在 Settings →「外部 Harness」注册或自动识别外部 Harness（也可以在 service 行的 `config.agents` 里由部署固定声明），然后用原生「新建聊天」+ 原生模型选择器选择 `<harness>/<model>` 创建会话——完整步骤、各 Agent 的实测配置示例与验证清单见[安装与配置](./docs/guide/installation.md) 与[使用外部 Agent](./docs/guide/using-external-agents.md)。
 
 > [!TIP]
 > `dsh` 不在 PATH 里时（例如用源码仓库跑 DSH），把命令里的 `dsh` 换成 `pnpm dsh`。

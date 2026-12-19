@@ -6,8 +6,9 @@
  * was created with (or last switched to within the same runtime), exposes it
  * through `current()`, and accepts same-runtime switches by mapping the
  * virtual model onto the harness's own model configuration option. Cross-
- * runtime and native↔external switches stay unsupported: the runtime is the
- * model authority and there is no verified bridge between harnesses.
+ * runtime and native selections are handed off to a new session when the
+ * host integration supplies a handoff hook; without that hook they remain
+ * unsupported because there is no verified bridge between harnesses.
  *
  * `current()` still never fabricates an inference route: the returned
  * provider is one of this plugin's virtual providers, registered through

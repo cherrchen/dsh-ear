@@ -41,16 +41,16 @@ completed/
 
 ## 当前状态
 
-active：
-
-- [2026-12-13-external-harness-settings-and-model-selection.md](./active/2026-12-13-external-harness-settings-and-model-selection.md) — 外部 Harness 设置页重做、模型/推理等级发现与跨边界切换交接（进行中）。
+active：无。
 
 completed：
 
+- [2026-12-13-external-harness-settings-and-model-selection.md](./completed/2026-12-13-external-harness-settings-and-model-selection.md) — 外部 Harness 设置页重做、模型/推理等级发现与跨边界切换交接
+- [2026-12-13-native-session-polish.md](./completed/2026-12-13-native-session-polish.md) — Native Session 体验修复：blank 外部会话与 New Session 冲突、模式标签命名
+- [2026-12-13-native-session-integration.md](./completed/2026-12-13-native-session-integration.md) — EAR 原生会话接入（Phase A 稳定化 → Phase B 原生接入）
 - [2026-12-12-release-review.md](./completed/2026-12-12-release-review.md) — MVP 代码审查与发布演练
 - [2026-12-11-external-agent-runtime-initial.md](./completed/2026-12-11-external-agent-runtime-initial.md) — 运行时初始实现
-
-- [2026-10-20-dsh-plugin-scaffold.md](./completed/2026-10-20-dsh-plugin-scaffold.md) — DSH 插件脚手架初始化实施计划（已完成归档；版本进度、编号口径与发布状态见[路线图](../roadmap/README.md)）。
+- [2026-10-20-dsh-plugin-scaffold.md](./completed/2026-10-20-dsh-plugin-scaffold.md) — DSH 插件脚手架初始化实施计划（版本进度、编号口径与发布状态见[路线图](../roadmap/README.md)）。
 
 ## 推荐命名
 

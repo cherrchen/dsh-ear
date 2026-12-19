@@ -41,16 +41,16 @@ Plans with long-term reference value should not be deleted.
 
 ## Current State
 
-active:
-
-- [2026-12-13-external-harness-settings-and-model-selection.md](./active/2026-12-13-external-harness-settings-and-model-selection.md) — External Harness settings redesign, model/reasoning discovery, and cross-boundary handoff (in progress).
+active: none.
 
 completed:
 
+- [2026-12-13-external-harness-settings-and-model-selection.md](./completed/2026-12-13-external-harness-settings-and-model-selection.md) — External Harness settings redesign, model/reasoning discovery, and cross-boundary handoff
+- [2026-12-13-native-session-polish.md](./completed/2026-12-13-native-session-polish.md) — Native Session experience fixes: blank external session vs New Session conflict and mode-label naming
+- [2026-12-13-native-session-integration.md](./completed/2026-12-13-native-session-integration.md) — EAR native session integration (Phase A stabilization → Phase B native integration)
 - [2026-12-12-release-review.md](./completed/2026-12-12-release-review.md) — MVP code review and release rehearsal
 - [2026-12-11-external-agent-runtime-initial.md](./completed/2026-12-11-external-agent-runtime-initial.md) — Initial runtime implementation
-
-- [2026-10-20-dsh-plugin-scaffold.md](./completed/2026-10-20-dsh-plugin-scaffold.md) — DSH plugin scaffold initialization implementation plan (completed and archived; release status, numbering, and milestones live in the [roadmap](../roadmap/README.md)).
+- [2026-10-20-dsh-plugin-scaffold.md](./completed/2026-10-20-dsh-plugin-scaffold.md) — DSH plugin scaffold initialization implementation plan (release status, numbering, and milestones live in the [roadmap](../roadmap/README.md)).
 
 ## Naming Convention
 

@@ -13,12 +13,11 @@
 - [支持矩阵为什么是精确版本清单](#支持矩阵为什么是精确版本清单)
 - [组合里实际发生了什么](#组合里实际发生了什么)
 - [各安装来源的差异](#各安装来源的差异)
-- [如何把它变成你的插件](#如何把它变成你的插件)
 
 外部 Agent 指南：
 
-- [安装与配置](./installation.md)：`dsh plugin add` 安装、版本门禁、`agents[]` 配置示例（含未验证候选标注）与安装后验证。
-- [使用外部 Agent](./using-external-agents.md)：创建外部会话、原生审批、运行时配置项与已知限制。
+- [安装与配置](./installation.md)：`dsh plugin add` 安装、版本门禁、Harness 注册（GUI 或 `agents[]`）与安装后验证。
+- [使用外部 Agent](./using-external-agents.md)：原生入口创建外部会话、模型/推理等级、原生审批、运行时配置项与已知限制。
 - [工具贡献指南](./tool-contribution.md)：其他 cordis 插件如何向外部 Agent 会话贡献工具（register → attach → grant，经 MCP 端点调用）。
 - [插件开发者指南](./plugin-developer.md)：消费 `ctx.externalAgentRuntime` / `ctx.externalAgentDsh`、Tool Contribution API、生命周期与错误码约定；可运行示例见 [`examples/tool-contributor/`](../../examples/tool-contributor/)。
 
@@ -32,19 +31,8 @@
 
 ## 各安装来源的差异
 
-- **npm / tarball（发布后）**：预构建产物，即装即用。
+- **npm / tarball**：预构建产物，即装即用。
 - **GitHub**：装的是源码，`add` 时由包内 `prepare` 脚本自动构建（直接打包 `src/`，不做类型检查），`allowBuilds` 需含本包；不带 ref 会跟随 `main` 分支的最新提交，写 `#vX.Y.Z` 这样的版本 ref 锁住内容。
 - **从源码安装**：pnpm `link:` 链接本地 checkout，依赖在本仓库已装好，无需 `allowBuilds`；需要先 `pnpm build` 生成 `lib/`（未纳入 Git）。
 
 用源码仓库跑 DSH 时 `dsh` 不在 PATH 里，把命令里的 `dsh` 换成 `pnpm dsh`。
-
-## 如何把它变成你的插件
-
-本仓库是模板。派生项目的第一步不是写功能，而是完成 README「把它变成你的插件」表格里的重命名，并调整 `src/compat/dsh-version.ts` 的包清单。完成后再实现 `src/service.ts` 与 `src/client/index.ts`。
-
-不要删除三行 patch 结构中的任何一行：门禁行保证未验证宿主上插件不启动，client 锚点行保证浏览器能发现 `dsh.client` 声明。
-
-## 相关指南
-
-- [使用外部 Agent](./using-external-agents.md)：面向 DSH 使用者——配置 agents、创建会话、审批与配置语义、限制与排障（中文）。
-- [工具贡献指南](./tool-contribution.md)：其他 cordis 插件如何向外部 Agent 会话贡献工具（register → attach → grant，经 MCP 端点调用）。

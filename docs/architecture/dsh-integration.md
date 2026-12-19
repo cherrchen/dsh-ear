@@ -66,7 +66,12 @@
 
 ## 6. Remote API
 
-`externalAgentRuntime` namespace（typert `@Remote`，`adapter-dsh/src/remote.ts`）：`listAgents`、`probeAgent`、`createExternalSession({ agentId, cwd })`、`getBinding`、`listBindings`、`configOptions`、`setConfigOption`、`respondToPermission`、`closeSession`。所有方法签名统一为 `(request, signal)`——wire 契约由网关按参数名推导，`request`/`signal` 同时保证 `{request}` 载荷形状与真实取消通道。错误映射：`NOT_FOUND`→`external-agent/not-found`、`UNSUPPORTED`→`external-agent/unsupported`、`INVALID_INPUT`→`gateway/bad-request`、其余→`gateway/internal`。真实 `/api` wire 路径由 `tests/integration/dsh-host-api.spec.ts` 覆盖（HTTP RPC 打到 booted web host）。
+`externalAgentRuntime` namespace（typert `@Remote`，`adapter-dsh/src/remote.ts`）的方法分两组：
+
+- 会话面：`listAgents`、`probeAgent`、`createExternalSession({ agentId, cwd })`、`getBinding`、`listBindings`、`configOptions`、`setConfigOption`、`respondToPermission`、`closeSession`；
+- 原生注册表/模型路由面：`listRuntimes`、`detectKnownHarnesses`、`createRuntime`、`updateRuntime`、`deleteRuntime`、`setRuntimeEnabled`、`probeRuntime`、`discoverRuntimeModels`、`discoverDraftModels`、`promoteSession`。
+
+所有方法签名统一为 `(request, signal)`——wire 契约由网关按参数名推导，`request`/`signal` 同时保证 `{request}` 载荷形状与真实取消通道。错误映射：`NOT_FOUND`→`external-agent/not-found`、`UNSUPPORTED`→`external-agent/unsupported`、`INVALID_INPUT`→`gateway/bad-request`、其余→`gateway/internal`。真实 `/api` wire 路径由 `tests/integration/dsh-host-api.spec.ts` 覆盖（HTTP RPC 打到 booted web host）。
 
 ## 7. 真实 Host 验证（G3 证据）
 
@@ -126,7 +131,7 @@
 
 ## 10. 原生会话接入（Phase B，ADR-0009）
 
-Phase B 让用户完全走原生入口创建外部会话：原生「新建聊天」→ 原生模型选择器选择 `<runtime>/<model>` → EAR 调度完整外部 Harness。实现位于 `adapter-dsh/src/native/`（注册表、虚拟模型适配器、原生集成服务）与 `plugin/src/service.ts`（组合根）/ `plugin/src/client/`（设置页、升导导航）。
+Phase B 让用户完全走原生入口创建外部会话：原生「新建聊天」→ 原生模型选择器选择 `<runtime>/<model>` → EAR 调度完整外部 Harness。实现位于 `adapter-dsh/src/native/`（注册表、虚拟模型适配器、原生集成服务）与 `plugin/src/service.ts`（组合根）/ `plugin/src/client/`（设置页、提升/承接导航）。
 
 ### 10.1 虚拟模型路由
 
@@ -152,11 +157,11 @@ Phase B 让用户完全走原生入口创建外部会话：原生「新建聊天
 - 持久化在独立 storage domain `dsh_ear_native`（version 1，表 `runtimes`）；与 `agents[]` 合并为 `AgentDefinitionSource`，配置项只读、GUI 条目可编辑/删除/启停。
 - Remote 只暴露环境变量**键名**；编辑省略 `env` 保留 Host 侧值（浏览器无法回读秘密）。`provider id` 不得与真实 LLM provider 冲突；删除不再被活动绑定拒绝——注册表删除只移除启动定义与虚拟 provider 路由，绑定与历史原样保留（[ADR-0012](../decisions/ADR-0012-deleting-harness-not-blocked-by-sessions.md)）。
 - 环境变量策略（[ADR-0010](../decisions/ADR-0010-harness-environment-inheritance.md)）：Runtime 视图与配置页暴露 `envPolicy`（默认 `minimal`）与 `passEnv` 名称；旧记录解码为 `minimal`；`inherit` 只能显式声明。
-- 连接检测：runtime `probe`；模型发现：一次性 ACP 探针会话读取 `model` config option（无该选项的 harness 提示手动声明）。
+- 连接检测：runtime `probe`；模型发现：一次性 ACP 探针会话读取 `model` 与 `thought_level` config options。无 `model` option 的 harness 只能经 `agents[]` 显式声明模型；无 `thought_level` 时原生 Effort 行隐藏。
 - Settings「Harnesses / 外部 Harness」页（`settings.section` slot）提供全部生命周期操作：页头使用 DSH 原生 `Button` + 图标的「刷新 / 添加」，行启用使用原生 `Switch`；注册/编辑表单使用与 DSH 设置页 token 对齐的输入控件。注册表单的下拉框由 Host 的 PATH 检测（`detectKnownHarnesses`，仅检查可执行文件存在、不执行 Harness）填充已知 Harness 候选。`Remote` 方法见 §6。
 
 ### 10.5 入口收敛与兼容
 
 - 移除「New external session」GUI 入口（hero/sidebar）；`createExternalSession` Remote 保留兼容/自动化。
-- 既有 EAR 会话（无 `model/selection`）行为不变：`model.current()` 为 `undefined`、`model.select()` 仍拒绝跨边界切换；历史、绑定、续聊无需迁移。
-- 验收：`tests/integration/dsh-host-native-model.spec.ts`（真实 Host）覆盖 catalog、提升、默认恢复、原生 prompt/stop、同 Runtime 换模型、跨边界拒绝、重启续聊、旧 Remote 路径；`tests/integration/dsh-host-native-seams.probe.spec.ts` 保存 B0 探针证据。
+- 既有 EAR 会话（无 `model/selection`）保持兼容：`model.current()` 为 `undefined`，历史、绑定、续聊无需迁移；跨边界选择同样按 ADR-0011 走 handoff。
+- 验收：`tests/integration/dsh-host-native-model.spec.ts`（真实 Host）覆盖 catalog、提升、默认恢复、原生 prompt/stop、同 Runtime 换模型、跨边界承接、重启续聊、旧 Remote 路径；`tests/integration/dsh-host-native-seams.probe.spec.ts` 保存 B0 探针证据。

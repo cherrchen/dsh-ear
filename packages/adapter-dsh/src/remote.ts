@@ -279,7 +279,7 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
     }
   }
 
-  /** Delete one registered runtime; sessions bound to it must be closed first. */
+  /** Delete one registered runtime; existing sessions keep their current-run bindings and history. */
   @Remote('deleteRuntime')
   async deleteRuntime(
     request: { readonly id: string; readonly expectedRevision?: number },

@@ -88,7 +88,7 @@ Expected output:
 
 `dsh-ear-compat` is the boot gate (it provides the `externalAgentRuntimeCompat` service), `dsh-ear-service` is the host half (it injects that service, so it never starts when the gate refuses), and `dsh-ear-client` is mounted at the bare package name — the only anchor the web client-module scan reads `dsh.client` declarations from.
 
-After installing you still declare the external agents to host under `config.agents` on the service row (`command`/`args`/`env`, …), then create sessions via "New external session" in the web client — the full steps, per-agent verified config examples, and the verification checklist live in [Installation and configuration](./docs/guide/installation.md) and [Using external agents](./docs/guide/using-external-agents.md).
+After installing, register or auto-detect external harnesses in Settings → "External Harness" (or declare them statically under `config.agents` on the service row), then create sessions through the native "New chat" flow by picking `<harness>/<model>` in the native model picker — the full steps, per-agent verified config examples, and the verification checklist live in [Installation and configuration](./docs/guide/installation.md) and [Using external agents](./docs/guide/using-external-agents.md).
 
 > [!TIP]
 > When `dsh` is not on PATH (for example when running DSH from a source checkout), replace `dsh` with `pnpm dsh`.
