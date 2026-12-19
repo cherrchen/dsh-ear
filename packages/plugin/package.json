@@ -1,7 +1,7 @@
 {
   "name": "dsh-ear",
   "description": "DSH External Agent Runtime: the publishable composition-root package of the dsh-ear workspace — compatibility gate, host service row, browser client anchor, and the build/test/smoke chain",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
