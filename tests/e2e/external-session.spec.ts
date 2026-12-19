@@ -508,12 +508,16 @@ test('config modal round-trips a runtime option to the harness', async ({ page }
   await expect(modal).toBeVisible()
   await shot(page, 'e2e-05-config-modal')
 
-  // The harness-reported options render grouped; the model select starts at 'fast'.
-  const modelRow = modal.locator('label', { hasText: 'Model' }).first()
-  const modelSelect = modelRow.locator('select')
-  await expect(modelSelect).toHaveValue('fast', { timeout: 10_000 })
+  // The harness-reported options render grouped as native menu buttons; the
+  // model control starts at 'Fast'.
+  const modelTrigger = modal.getByRole('button', { name: 'Model Fast' })
+  await expect(modelTrigger).toBeVisible({ timeout: 10_000 })
+  await expect(modelTrigger).toHaveAttribute('aria-haspopup', 'menu')
+  await expect(modal.locator('select')).toHaveCount(0)
 
-  await modelSelect.selectOption('smart')
+  await modelTrigger.click()
+  await shot(page, 'e2e-05-config-menu')
+  await page.getByRole('menuitem', { name: 'Smart' }).click()
   // The write goes Remote → runtime → ACP session/set_config_option; the
   // fixture's persisted session record is the ground truth.
   await expect
@@ -530,7 +534,7 @@ test('config modal round-trips a runtime option to the harness', async ({ page }
     .toBe('smart')
   // …and the projection folded the resulting config.updated record back, so
   // the control itself shows the new value without a manual refresh.
-  await expect(modelSelect).toHaveValue('smart', { timeout: 15_000 })
+  await expect(modal.getByRole('button', { name: 'Model Smart' })).toBeVisible({ timeout: 15_000 })
   await shot(page, 'e2e-06-config-applied')
   await page.keyboard.press('Escape')
 

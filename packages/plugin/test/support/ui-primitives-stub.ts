@@ -13,7 +13,7 @@
  * declarations — this file only shapes runtime output.
  */
 
-import { createElement, type ReactNode } from 'react'
+import { createElement, forwardRef, type ReactNode } from 'react'
 
 type StubProps = Record<string, unknown> & { readonly children?: ReactNode }
 
@@ -23,11 +23,12 @@ export function Tag(props: StubProps) {
 }
 
 /** Button → real button element so aria labels and text stay assertable. */
-export function Button(props: StubProps) {
+export const Button = forwardRef<HTMLButtonElement, StubProps>(function Button(props, ref) {
   const { children, icon, variant, size, ...rest } = props
   return createElement(
     'button',
     {
+      ref,
       'data-stub': 'Button',
       'data-variant': variant,
       'data-size': size,
@@ -37,9 +38,9 @@ export function Button(props: StubProps) {
       ...rest,
     },
     icon as ReactNode,
-    children,
+    children as ReactNode,
   )
-}
+})
 
 /** Input → forwards value/placeholder/onChange so DOM tests can drive it. */
 export function Input(props: StubProps) {
@@ -273,6 +274,7 @@ export function Switch(props: StubProps) {
     role: 'switch',
     'aria-checked': checked === true,
     'aria-label': label as string,
+    className: props.className,
     disabled: disabled === true,
     onClick: () => {
       ;(onChange as (next: boolean) => void)(checked !== true)
@@ -355,6 +357,7 @@ export const IconGlobeOutlineRegular = icon('globe')
 export const IconLoadingOutlineRegular = icon('loading')
 export const IconPlanOutlineRegular = icon('plan')
 export const IconPlusOutlineRegular = icon('plus')
+export const IconRefreshOutlineRegular = icon('refresh')
 export const IconSearchOutlineRegular = icon('search')
 export const IconSettingsOutlineRegular = icon('settings')
 export const IconStopFillRegular = icon('stop')

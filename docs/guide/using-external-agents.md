@@ -10,9 +10,9 @@
 
 有两条路径，最终合并成同一份 Harness 目录：
 
-1. **GUI 设置页**（推荐）：Settings →「外部 Harness」→「注册 Harness」。表单使用 DSH 原生控件：从已安装的已知 Harness 预设中选择（Devin、opencode、Antigravity/agy、Gemini CLI、Claude Code、Codex 的 ACP 入口），预设会自动填好 id、显示名、启动命令与参数，以及该 Harness 的凭据变量（如 Gemini 的 `GEMINI_API_KEY`）；也可以选「自定义命令」手动填写。**模型不再手填**：点「获取模型」从 Harness 的 ACP 配置项读取模型与推理等级（只读展示，保存时一并写入），列表行只保留启用/编辑/删除；环境变量策略、透传变量与 `KEY=VALUE` 收在「高级设置」里。GUI 条目持久化在 Host 的 `$DSH_HOME/storages/` 下，环境变量的**值只保存在 Host**（浏览器只看得到键名，编辑时留空即保留原值；已保存变量按名合并，不会因只改一个变量而丢失其它值）。**删除**只移除该 Harness 的启动定义与虚拟 provider 路由，不会关闭或删除已经生成的会话——它们在本次 Host 运行期间仍可继续，Host 重启后不可再恢复（历史仍可查看）；想保留可恢复性请改用停用（见 [ADR-0012](../decisions/ADR-0012-deleting-harness-not-blocked-by-sessions.md)）。
+1. **GUI 设置页**（推荐）：Settings →「外部 Harness」→「添加」。表单沿用 DSH 设置页的控件样式：从已安装的已知 Harness 预设中选择（Devin、opencode、Antigravity/agy、Gemini CLI、Claude Code、Codex 的 ACP 入口），预设会自动填好 id、显示名、启动命令与参数，以及该 Harness 的凭据变量（如 Gemini 的 `GEMINI_API_KEY`）；也可以选「自定义命令」手动填写。**模型不再手填**：点「获取模型」从 Harness 的 ACP 配置项读取模型与推理等级（只读展示，保存时一并写入），列表行只保留启用/编辑/删除；环境变量策略、透传变量与 `KEY=VALUE` 收在「高级设置」里。GUI 条目持久化在 Host 的 `$DSH_HOME/storages/` 下，环境变量的**值只保存在 Host**（浏览器只看得到键名，编辑时留空即保留原值；已保存变量按名合并，不会因只改一个变量而丢失其它值）。**删除**只移除该 Harness 的启动定义与虚拟 provider 路由，不会关闭或删除已经生成的会话——它们在本次 Host 运行期间仍可继续，Host 重启后不可再恢复（历史仍可查看）；想保留可恢复性请改用停用（见 [ADR-0012](../decisions/ADR-0012-deleting-harness-not-blocked-by-sessions.md)）。
 
-   自动识别只检查可执行文件是否在 Host 的 `PATH` 上，**不执行** Harness、也不验证登录状态；未识别到的 Harness 用「自定义命令」注册即可。「重新识别」会在安装后刷新列表。
+   自动识别只检查可执行文件是否在 Host 的 `PATH` 上，**不执行** Harness、也不验证登录状态；未识别到的 Harness 用「自定义命令」注册即可。「刷新」会在安装后重新识别并刷新列表。
 
 2. **cordis config `agents[]`**（只读）：适合部署时固定声明。每个条目：
 
@@ -73,7 +73,7 @@ Harness 发起 `session/request_permission` 时，请求经宿主审批桥进入
 配置权威属于外部 Runtime：Harness 自己通告的 config options（ACP `configOptions`，如 model / mode / thought_level）按类别分组显示在配置弹窗里。
 
 - **入口**：会话头部徽标的齿轮打开完整配置弹窗（首个 turn 前头部 chrome 被原生隐藏，因此完整弹窗在非空白会话可用）；Harness 的 mode 选项同时直接出现在 composer 的模式 chip 中。
-- **生效方式**：chip 或弹窗选择即经 Remote → runtime → ACP `session/set_config_option` 下发；Harness 回报 `config.updated` 后界面自动刷新。
+- **生效方式**：chip 或弹窗选择即经 Remote → runtime → ACP `session/set_config_option` 下发；Harness 回报 `config.updated` 后界面自动刷新。弹窗中的枚举选项使用 DSH 原生 `Button` + `Menu` 控件，而不是平台原生 `<select>`。
 - **原生模型选择器**：外部会话的 picker 显示当前 `<runtime>/<model>` 与其推理等级。**同一 Runtime 内**换模型/推理等级会映射到 Harness 自己的 `model`/`thought_level` config option（投影随 `config.updated` 刷新）；选择其他 Runtime 的模型或普通模型会承接一个新会话并导航（见 §2 语义边界），不会原地改写当前会话的驱动。外部 Runtime 对其内部模型/模式的权威不被覆盖。
 - **虚拟模型只作路由标识**：它们永远不进行推理；所选 Runtime/Harness 负责真实模型调用。若 Harness 只用 CLI 参数（而非 config option）控制模型，请把模型值声明为该 Runtime 的虚拟模型，并在启动参数里固定；同 Runtime 换模型将不可用（`UNSUPPORTED`）。
 

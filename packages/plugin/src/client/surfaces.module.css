@@ -65,10 +65,34 @@
   font-size: 12px;
 }
 
-.configSelect {
+.configSelectMenu {
   flex: none;
-  min-width: 10rem;
+  display: inline-flex;
+  min-width: 0;
+}
+
+.configSelectTrigger {
+  justify-content: space-between;
+  width: 12rem;
   max-width: 16rem;
+}
+
+.configSelectValue {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.configSelectChevron {
+  flex: none;
+  display: inline-flex;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 120ms ease;
+}
+
+.configSelectChevronOpen {
+  transform: rotate(180deg);
 }
 
 /* --- Composer mode picker ------------------------------------------------- */
@@ -197,9 +221,9 @@
 /* ------------------------------------------------------------------------ */
 /* External runtime management settings section.                             */
 /*                                                                           */
-/* Mirrors the native Models settings page (ui-settings-models): the same     */
-/* card material, inset editor, type scale, and control heights. Every color  */
-/* resolves through a `--dsw-alias-*` token, so the page follows both themes.  */
+/* Mirrors the native settings sections' compact heading and the Models page's */
+/* card material, inset editor, and control heights. Every color resolves      */
+/* through a `--dsw-alias-*` token, so the page follows both themes.           */
 /* ------------------------------------------------------------------------ */
 
 .runtimes {
@@ -234,16 +258,14 @@
 
 .runtimesTitle {
   margin: 0;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 500;
+  font-size: 18px;
+  font-weight: 600;
   color: var(--dsw-alias-label-primary);
 }
 
 .runtimesIntro {
   margin: 0;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 13px;
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -320,6 +342,13 @@
   align-items: center;
   gap: 4px;
   margin-left: auto;
+}
+
+/* The destructive action is text inside 10px of horizontal padding, so its
+   visible separation from Edit is gap + padding. Give the switch the same
+   visible separation instead of letting its track touch Edit's outline. */
+.runtimeEnableSwitch {
+  margin-right: 10px;
 }
 
 /* Red text button for the row's destructive action. */

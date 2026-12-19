@@ -257,6 +257,17 @@ describe('RuntimeSettingsSection', () => {
     expect(calls.detections).toBe(1)
     expect(screen.getByText('Local')).toBeTruthy()
 
+    // Header actions are the compact native buttons with their DSH glyphs.
+    const refresh = screen.getByRole('button', { name: zh['runtimes.detect'] })
+    expect(refresh.getAttribute('data-stub')).toBe('Button')
+    expect(refresh.getAttribute('data-size')).toBe('sm')
+    expect(refresh.querySelector('svg[data-icon="refresh"]')).toBeTruthy()
+    const add = screen.getByRole('button', { name: zh['runtimes.add'] })
+    expect(add.getAttribute('data-stub')).toBe('Button')
+    expect(add.getAttribute('data-size')).toBe('sm')
+    expect(add.getAttribute('data-variant')).toBe('primary')
+    expect(add.querySelector('svg[data-icon="plus"]')).toBeTruthy()
+
     // A config-owned runtime is read-only: source marker and a locked switch,
     // no edit/delete actions.
     const configRow = rowOf('Devin')
@@ -268,7 +279,9 @@ describe('RuntimeSettingsSection', () => {
     // A registry runtime has its switch plus exactly the two row actions; the
     // old launch/models/environment detail lines and GUI-source tag are gone.
     const registryRow = rowOf('Local')
-    expect(within(registryRow).getByRole('switch')).toHaveProperty('disabled', false)
+    const enableSwitch = within(registryRow).getByRole('switch')
+    expect(enableSwitch).toHaveProperty('disabled', false)
+    expect(enableSwitch.className).toContain('runtimeEnableSwitch')
     expect(within(registryRow).getByText(zh['runtimes.edit'])).toBeTruthy()
     expect(within(registryRow).getByText(zh['runtimes.delete'])).toBeTruthy()
     expect(within(registryRow).queryAllByRole('button')).toHaveLength(2)

@@ -119,7 +119,7 @@ test('registers, fetches, edits and deletes an external harness', async ({ page 
   await expect(configRow.getByRole('button', { name: 'Edit' })).toHaveCount(0)
   await expect(configRow.getByRole('button', { name: 'Delete' })).toHaveCount(0)
 
-  await page.getByRole('button', { name: 'Register harness' }).click()
+  await page.locator('[data-runtime-settings]').getByRole('button', { name: 'Add', exact: true }).click()
   const editor = page.locator('[data-runtime-editor]')
   await expect(editor).toBeVisible()
   await shot(page, 'e2e-settings-02-editor-empty')

@@ -29,7 +29,7 @@
  * @module dsh-ear/client/surfaces
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -82,6 +82,95 @@ interface ExternalConfigModalProps {
 }
 
 /**
+ * One config value as a native menu anchored to a native outline button.
+ * ACP options arrive as an enumerated value list, so the control behaves like
+ * a select without exposing the platform's own `<select>` chrome.
+ */
+function ConfigOptionRow({
+  option,
+  disabled,
+  onApply,
+}: {
+  readonly option: ConfigOption
+  readonly disabled: boolean
+  readonly onApply: (value: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const controlId = useId()
+  const shown = open && !disabled
+  const current = option.values.find((value) => value.value === option.currentValue)
+  const currentLabel = current?.name ?? option.currentValue
+  const items: readonly MenuEntry[] = useMemo(
+    () =>
+      option.values.map((value) => ({
+        id: value.value,
+        label: value.name,
+      })),
+    [option.values],
+  )
+  const nameId = `${controlId}-name`
+  const valueId = `${controlId}-value`
+
+  const choose = (value: string): void => {
+    trigger.current?.focus({ preventScroll: true })
+    setOpen(false)
+    onApply(value)
+  }
+
+  return (
+    <div className={css.configRow}>
+      <span className={css.configName}>
+        <span id={nameId}>{option.name}</span>
+        {option.description !== undefined && option.description !== '' && (
+          <span className={css.configHint}>{option.description}</span>
+        )}
+      </span>
+      <Menu
+        className={css.configSelectMenu}
+        open={shown}
+        items={items}
+        selectedId={option.currentValue}
+        onSelect={choose}
+        onClose={() => {
+          setOpen(false)
+        }}
+        align="end"
+        portal
+        autoFocus
+        minWidthFromAnchor
+        returnFocus={() => trigger.current}
+        anchor={
+          <Button
+            ref={trigger}
+            variant="outline"
+            size="sm"
+            className={css.configSelectTrigger}
+            aria-haspopup="menu"
+            aria-expanded={shown}
+            aria-labelledby={`${nameId} ${valueId}`}
+            disabled={disabled}
+            onClick={() => {
+              setOpen((value) => !value)
+            }}
+          >
+            <span id={valueId} className={css.configSelectValue}>
+              {currentLabel}
+            </span>
+            <span
+              className={`${css.configSelectChevron}${shown ? ` ${css.configSelectChevronOpen}` : ''}`}
+              aria-hidden
+            >
+              <IconChevronDownOutlineRegular size={12} />
+            </span>
+          </Button>
+        }
+      />
+    </div>
+  )
+}
+
+/**
  * Runtime config editor. The option list is the session projection's — the
  * host folds `config.updated` records into it, so every successful write
  * re-renders this modal with the harness's own refreshed values.
@@ -111,28 +200,14 @@ function ExternalConfigModal({ open, onClose, sessionId, options, client, t }: E
         <section key={group.key} className={css.configGroup}>
           <h3 className={css.configGroupTitle}>{t(group.key)}</h3>
           {group.options.map((option) => (
-            <label key={option.id} className={css.configRow}>
-              <span className={css.configName}>
-                {option.name}
-                {option.description !== undefined && option.description !== '' && (
-                  <span className={css.configHint}>{option.description}</span>
-                )}
-              </span>
-              <select
-                className={css.configSelect}
-                value={option.currentValue}
-                disabled={pendingId !== undefined}
-                onChange={(event) => {
-                  void apply(option, event.target.value)
-                }}
-              >
-                {option.values.map((value) => (
-                  <option key={value.value} value={value.value}>
-                    {value.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <ConfigOptionRow
+              key={option.id}
+              option={option}
+              disabled={pendingId !== undefined}
+              onApply={(value) => {
+                void apply(option, value)
+              }}
+            />
           ))}
         </section>
       ))}

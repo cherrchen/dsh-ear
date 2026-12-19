@@ -29,7 +29,13 @@ import type { ReactElement } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: pulls the settings shell's SlotMap merge (the 'settings.section' entry).
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import { Button, IconGlobeOutlineMedium, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  Button,
+  IconGlobeOutlineMedium,
+  IconPlusOutlineRegular,
+  IconRefreshOutlineRegular,
+  Switch,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   DetectedHarness,
   HarnessReasoning,
@@ -807,7 +813,8 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
         <div className={css.runtimesHeaderAction}>
           <Button
             variant="outline"
-            size="md"
+            size="sm"
+            icon={<IconRefreshOutlineRegular size={13} />}
             disabled={busy}
             onClick={() => {
               void detect()
@@ -815,7 +822,13 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
           >
             {t('runtimes.detect')}
           </Button>
-          <Button variant="primary" size="md" disabled={busy} onClick={openCreate}>
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<IconPlusOutlineRegular size={13} />}
+            disabled={busy}
+            onClick={openCreate}
+          >
             {t('runtimes.add')}
           </Button>
         </div>
@@ -843,6 +856,7 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
               </span>
               <span className={css.runtimeRowActions}>
                 <Switch
+                  className={css.runtimeEnableSwitch}
                   checked={view.enabled}
                   disabled={busy || !view.editable}
                   label={t('runtimes.toggleEnabled', { name: view.displayName })}

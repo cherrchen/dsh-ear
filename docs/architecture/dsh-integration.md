@@ -93,7 +93,7 @@
 
 - **会话节点**：`nodes.ts` 六个 `ConversationNodeDefinition`（message/reasoning/tool/plan/turn-notice/status）经 `ctx.uiConversation.events.register` 注册，`ChatNodeDataMap` 合并声明五个 `external-*` kind，经 `conversation.chat.node` keyed slot 由 `views.tsx` 渲染。折叠逻辑在 `records.ts`（纯函数，无 React/cordis），历史回放与 live 同路径，重连走原生事件窗口。
 - **槽位 UI**：`settings.section`「外部 Harness」设置页（预设注册、获取模型/推理等级、高级环境设置）；`conversation.session.header.actions` 的徽标（Harness 显示名 + 运行状态点 + 配置齿轮）；`conversation.input.left` 的 Harness 模式 chip（mode category config option，首个 left 条目；存在时经结构相关 CSS 隐藏原生 permission/plan chips）；`conversation.input.dock` 仍注册但正常渲染 `null`，只承载 `promotedSessionId` / `handoffSessionId` 导航与 `handoffError` 的一行错误。Phase B 已移除独立的「New external session」入口。
-- **配置权威**：配置项完全来自投影 `configOptions`（harness 自报的 model/mode/effort 分组）。model/effort 走原生模型 picker；mode 走 composer chip；完整分组弹窗由 header 齿轮打开。写入经 Remote `setConfigOption` → runtime → ACP `session/set_config_option`；`config.updated` 记录折叠回投影后界面自动刷新。
+- **配置权威**：配置项完全来自投影 `configOptions`（harness 自报的 model/mode/effort 分组）。model/effort 走原生模型 picker；mode 走 composer chip；完整分组弹窗由 header 齿轮打开，枚举值用原生 `Button` + `Menu` 呈现。写入经 Remote `setConfigOption` → runtime → ACP `session/set_config_option`；`config.updated` 记录折叠回投影后界面自动刷新。
 - **blank-header 事实（已实测）**：`conversation.session.header.actions` 位于 `ConversationSessionHeader` 的 `{!hideChrome}` 分支内，`blank` 会话（首个 `turn/start` 前）隐藏全部 header chrome——徽标与齿轮在首轮前不可达。mode chip 已在 composer 可用；完整配置弹窗等首个 turn 后由 header 齿轮打开，E2E 以 `[data-external-mode-select]` 为创建后就绪信号。
 - **模型选择器**：原生 picker 中虚拟模型的模型与推理等级（来自 Harness 发现或 `agents[]` 声明）可选；同 Harness 切换映射到 Harness 的 `model`/`thought_level` config option，跨 Harness 或普通模型的选择由 Host 承接新会话并写入 `plugin:dsh-ear/handoff`（客户端 dock 导航，不归档当前会话），不再返回 `session/model-unavailable`；空白原生会话选择虚拟模型仍走 promotion。外部 Runtime 的配置权威不被覆盖。
 - **Remote 客户端**：`rpc.ts` 直接 `connection.rpc.call('/api','externalAgentRuntime/<m>',{args:{request}})`，无 zod codegen；错误包装为 `ExternalAgentRpcError`（携带宿主 `RemoteError` code/details）。
@@ -153,7 +153,7 @@ Phase B 让用户完全走原生入口创建外部会话：原生「新建聊天
 - Remote 只暴露环境变量**键名**；编辑省略 `env` 保留 Host 侧值（浏览器无法回读秘密）。`provider id` 不得与真实 LLM provider 冲突；删除不再被活动绑定拒绝——注册表删除只移除启动定义与虚拟 provider 路由，绑定与历史原样保留（[ADR-0012](../decisions/ADR-0012-deleting-harness-not-blocked-by-sessions.md)）。
 - 环境变量策略（[ADR-0010](../decisions/ADR-0010-harness-environment-inheritance.md)）：Runtime 视图与配置页暴露 `envPolicy`（默认 `minimal`）与 `passEnv` 名称；旧记录解码为 `minimal`；`inherit` 只能显式声明。
 - 连接检测：runtime `probe`；模型发现：一次性 ACP 探针会话读取 `model` config option（无该选项的 harness 提示手动声明）。
-- Settings「Harnesses / 外部 Harness」页（`settings.section` slot，表单复用 DSH 原生 `SettingsForm` / `SettingsValueField` / `SettingsSecretField` / `SegmentedControl` / `Switch`）提供全部生命周期操作；注册表单的下拉框由 Host 的 PATH 检测（`detectKnownHarnesses`，仅检查可执行文件存在、不执行 Harness）填充已知 Harness 候选。`Remote` 方法见 §6。
+- Settings「Harnesses / 外部 Harness」页（`settings.section` slot）提供全部生命周期操作：页头使用 DSH 原生 `Button` + 图标的「刷新 / 添加」，行启用使用原生 `Switch`；注册/编辑表单使用与 DSH 设置页 token 对齐的输入控件。注册表单的下拉框由 Host 的 PATH 检测（`detectKnownHarnesses`，仅检查可执行文件存在、不执行 Harness）填充已知 Harness 候选。`Remote` 方法见 §6。
 
 ### 10.5 入口收敛与兼容
 
