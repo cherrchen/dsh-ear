@@ -6,15 +6,15 @@
 
 ## 1. 候选 Agent 与 ACP 入口
 
-| Agent                            | ACP 入口                                                  | 本机（macOS arm64）可用性                       | 认证                                                                               |
-| -------------------------------- | --------------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Codex                            | `npx @zed-industries/codex-acp`（Apache-2.0）             | CLI 未安装；npm 适配器存在但需用户 auth，未尝试 | `~/.codex/auth.json` 存在但未验证                                                  |
-| Claude Code                      | `npx @agentclientprotocol/claude-agent-acp`（Apache-2.0） | CLI 未安装；npm 适配器存在但需用户 auth，未尝试 | 未确认                                                                             |
-| Devin                            | `devin acp`                                               | 已安装 `devin 3000.14.30821`                    | 已配置（prompt 正常完成）                                                          |
-| OpenCode                         | `opencode acp`                                            | 已安装 `opencode 1.18.32`                       | `xai`/`deepseek` provider 已配置；默认 `opencode/*` 模型的 `opencode-login` 未完成 |
-| Antigravity                      | `agy acp`                                                 | 已安装 `agy 1.5.29`                             | 已配置（prompt 正常完成；2026-12-11 起模型额度耗尽，见 §3）                        |
-| ZCode / Kimi Code / MiniMax Code | 待调查                                                    | 未安装                                          | —                                                                                  |
-| Gemini                           | 待调查                                                    | 未安装                                          | —                                                                                  |
+| Agent                            | ACP 入口                                                  | 本机（macOS arm64）可用性                       | 认证                                                                                                |
+| -------------------------------- | --------------------------------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Codex                            | `npx @zed-industries/codex-acp`（Apache-2.0）             | CLI 未安装；npm 适配器存在但需用户 auth，未尝试 | `~/.codex/auth.json` 存在但未验证                                                                   |
+| Claude Code                      | `npx @agentclientprotocol/claude-agent-acp`（Apache-2.0） | CLI 未安装；npm 适配器存在但需用户 auth，未尝试 | 未确认                                                                                              |
+| Devin                            | `devin acp`                                               | 已安装 `devin 3000.14.30821`                    | 已配置（prompt 正常完成）                                                                           |
+| OpenCode                         | `opencode acp`                                            | 已安装 `opencode 1.18.32`                       | `xai`/`deepseek` provider 已配置；默认 `opencode/*` 模型的 `opencode-login` 未完成                  |
+| Antigravity                      | `agy acp`                                                 | 验证记录为 `agy 1.5.29`；本机后续升级 `1.6.0`   | `1.5.29` 已配置（prompt 正常完成；2026-12-11 起模型额度耗尽）；`1.6.0` 本机 executor BLOCKED，见 §3 |
+| ZCode / Kimi Code / MiniMax Code | 待调查                                                    | 未安装                                          | —                                                                                                   |
+| Gemini                           | 待调查                                                    | 未安装                                          | —                                                                                                   |
 
 ## 2. 验证结果（2026-12-11，macOS arm64）
 
@@ -93,6 +93,8 @@
 | fixture-agent（MCP 客户端模式） | `fixture_tools__echo`/`add` 经真实 DSH host | VERIFIED                | `pnpm test:host` → `tests/integration/dsh-host-tools.spec.ts`（4 pass / 1 skip：agy 额度跳过）；stdio 路径另由 `dsh-host-packed.spec.ts`（`FIXTURE_MCP_NO_HTTP=1` → stdio 代理，proxy bin 解析自 tarball 安装副本）覆盖 |
 
 G4 期间新确认的 permission 事实：Devin 与 OpenCode 在调用 MCP 工具前会发 `session/request_permission`，宿主应答 `allow-once` 后调用正常完成——permission 往返机制在真实 Agent 上得到验证（此前矩阵 §2 的 permission 行仅由 fixture replay 覆盖）。
+
+2026-12-19 补充观察（不计入 VERIFIED 行）：本机升级到 `agy 1.6.0` 后，在当前账号/地区下 `agy acp` 的 `configOptions` 只通告 `mode`/`acp.mode`，未通告 `model`/`thought_level`；ACP prompt 返回 `failed to construct executor: plan model not specified`，直接 `agy -p` 又命中 `User location is not supported for the API use`。因此 host lane 的 agy 真实工具用例在该机诚实 skip；这不改变 `1.5.29` 的历史验证结论，也不构成对 `1.6.0` 的 VERIFIED。
 
 ## 4. Native UI 与 Browser E2E（G5，2026-12-12，macOS arm64）
 

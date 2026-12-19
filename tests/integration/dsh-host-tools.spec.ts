@@ -454,13 +454,23 @@ describe('real DSH host: tool contribution over MCP (G4)', () => {
     'agy acp: contributed tool call + revoke through the real MCP bridge',
     async (ctx) => {
       const result = await driveRealAgent('agy-tools', 'agy', {
-        // agy's model quota is exhausted on this machine ("Individual quota
-        // reached … Resets in 72h") — the agent cannot call ANY tool. Detect
-        // the quota reply and skip honestly rather than fake a pass.
-        warmupCheck: (events) =>
-          outputText(events).includes('quota')
-            ? 'agy model quota exhausted — G4 real-agent check BLOCKED until reset'
-            : undefined,
+        // agy's backend is machine/account-specific: quota exhaustion, an
+        // unsupported API location, or a new CLI without a usable executor all
+        // mean the agent cannot call ANY tool. Detect those replies and skip
+        // honestly rather than fake a pass.
+        warmupCheck: (events) => {
+          const output = outputText(events)
+          if (output.includes('quota')) {
+            return 'agy model quota exhausted — G4 real-agent check BLOCKED until reset'
+          }
+          if (
+            output.includes('plan model not specified') ||
+            output.includes('User location is not supported')
+          ) {
+            return 'agy model backend unavailable on this machine — G4 real-agent check BLOCKED'
+          }
+          return undefined
+        },
       })
       const rt = runtime(hosts[0]!.ctx)
       await rt

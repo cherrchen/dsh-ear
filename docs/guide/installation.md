@@ -78,8 +78,8 @@ agents:
     command: opencode
     args: [acp]
 
-  # Antigravity — launch/session VERIFIED；模型额度耗尽期间 prompt BLOCKED
-  # （额度恢复后重测，见兼容矩阵 §3）
+  # Antigravity — 1.5.29 launch/session VERIFIED；账号/地区或新版 executor
+  # 不可用时 prompt BLOCKED（见兼容矩阵 §3）
   - id: agy
     displayName: Antigravity
     command: agy
