@@ -44,8 +44,8 @@
   overflow-wrap: anywhere;
 }
 
-/* Collapsed Think row: the native one-line shape — the summary takes the
-   remaining row width and ends in an ellipsis instead of wrapping. */
+/* Native one-line row summary: the text takes the remaining row width and
+   ends in an ellipsis instead of wrapping. */
 .sepInline {
   flex: none;
   width: 2px;
@@ -75,10 +75,11 @@
 }
 
 /* DisclosureRow's fixed 24px row is right for one-line native rows. External
-   harnesses report sentence-length titles and command previews, so the same
-   row keeps that height as its minimum but lets its text flow onto following
-   lines. Doubled class names intentionally outspecify the primitive's own
-   single-class layout rules without touching upstream hashes. */
+   harnesses report sentence-length read/edit titles, so non-execute rows keep
+   that height as their minimum but let the text flow onto following lines;
+   execute rows stay single-line because their expanded terminal card carries
+   the complete command. Doubled class names intentionally outspecify the
+   primitive's own single-class layout rules without touching upstream hashes. */
 .wrapRow.wrapRow {
   height: auto;
   min-height: calc(24px + var(--dsh-content-font-delta, 0px));
@@ -223,25 +224,45 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+/* Expanded plan details in the native tool-detail card shape: one rounded
+   surface, row dividers instead of floating checklist lines, and the same
+   flow indentation as the terminal and IN/OUT cards. */
+.planCard {
+  margin: 4px 0 4px 4px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-markdown-code-block);
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  overflow: hidden;
+}
+
 .planList {
   list-style: none;
-  margin: 4px 0 0;
+  margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
 }
 
 .planEntry {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 13px;
+  padding: 10px 14px;
+  line-height: 20px;
+}
+
+.planEntry + .planEntry {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
 }
 
 .planContent {
   flex: 1;
   min-width: 0;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 

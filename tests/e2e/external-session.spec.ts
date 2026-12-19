@@ -351,8 +351,38 @@ test('rich turn renders every external node kind', async ({ page }) => {
 
   const plan = page.locator('[data-chat-flow-kind="external-plan"]').first()
   await expect(plan).toBeVisible()
+  const planRowProbe = await plan
+    .locator('[data-disclosure-row]')
+    .first()
+    .evaluate((row) => {
+      const separator = row.querySelector('[data-shimmer-decoration]')
+      const separatorBox = separator?.getBoundingClientRect()
+      return {
+        height: row.getBoundingClientRect().height,
+        separatorWidth: separatorBox?.width ?? 0,
+        separatorHeight: separatorBox?.height ?? 0,
+      }
+    })
+  expect(planRowProbe.height).toBeLessThanOrEqual(26)
+  expect(planRowProbe.separatorWidth).toBeGreaterThan(1)
+  expect(planRowProbe.separatorHeight).toBeGreaterThan(1)
   await plan.locator('[data-disclosure-row]').click()
+  const planCard = plan.locator('[class*="planCard"]').first()
+  await expect(planCard).toBeVisible()
   await expect(plan.locator('[data-plan-entries]')).toHaveAttribute('data-plan-entries', '3')
+  await expect(planCard).toContainText('Inspect call sites')
+  const planCardProbe = await planCard.evaluate((card) => {
+    const style = getComputedStyle(card)
+    return {
+      marginLeft: style.marginLeft,
+      borderTopStyle: style.borderTopStyle,
+      backgroundColor: style.backgroundColor,
+    }
+  })
+  expect(planCardProbe.marginLeft).toBe('4px')
+  expect(planCardProbe.borderTopStyle).toBe('solid')
+  expect(planCardProbe.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+  await elementShot(plan, 'e2e-03-plan-card')
 
   const tool = page
     .locator('[data-chat-flow-kind="external-tool"]')
@@ -370,6 +400,28 @@ test('rich turn renders every external node kind', async ({ page }) => {
   await expect(execute).toBeVisible()
   await expect(execute).toContainText('Run command')
   await expect(execute).toContainText('pnpm vitest run packages/plugin')
+  const executeRowProbe = await execute
+    .locator('[data-disclosure-row]')
+    .first()
+    .evaluate((row) => {
+      const summaryText = row.querySelector<HTMLElement>('[class$="summaryTruncateText"]')
+      const separatorBox = row.querySelector('[data-shimmer-decoration]')?.getBoundingClientRect()
+      const style = summaryText === null ? null : getComputedStyle(summaryText)
+      return {
+        height: row.getBoundingClientRect().height,
+        separatorWidth: separatorBox?.width ?? 0,
+        whiteSpace: style?.whiteSpace ?? null,
+        textOverflow: style?.textOverflow ?? null,
+        overflowX: style?.overflowX ?? null,
+        clipped: summaryText !== null && summaryText.scrollWidth > summaryText.clientWidth,
+      }
+    })
+  expect(executeRowProbe.height).toBeLessThanOrEqual(26)
+  expect(executeRowProbe.separatorWidth).toBeGreaterThan(1)
+  expect(executeRowProbe.whiteSpace).toBe('nowrap')
+  expect(executeRowProbe.textOverflow).toBe('ellipsis')
+  expect(executeRowProbe.overflowX).toBe('hidden')
+  expect(executeRowProbe.clipped).toBe(true)
 
   // Expand the edit card itself: diff + terminal reference + captured output.
   await tool.locator('[data-disclosure-row]').click()

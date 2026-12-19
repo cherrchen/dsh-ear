@@ -395,7 +395,7 @@ export const ExternalToolView = memo(function ExternalToolView({
   return (
     <NodeFrame>
       <DisclosureRow
-        {...WRAPPING_ROW_PROPS}
+        {...(call.kind === 'execute' ? {} : WRAPPING_ROW_PROPS)}
         icon={<KindIcon size={16} />}
         title={t(toolKindKey(call.kind))}
         open={expanded}
@@ -404,7 +404,7 @@ export const ExternalToolView = memo(function ExternalToolView({
         running={running}
         expandOnRowClick
         keepContentWhenOpen
-        collapsedContent={<RowSummary summary={summary} error={failed} />}
+        collapsedContent={<RowSummary summary={summary} error={failed} truncate={call.kind === 'execute'} />}
       >
         <div className={css.body} data-tool-call={call.id}>
           {terminal !== undefined && (
@@ -502,20 +502,19 @@ export const ExternalPlanView = memo(function ExternalPlanView({
         expandable={data.entries.length > 0}
         onToggle={toggle}
         expandOnRowClick
-        collapsedContent={
-          <span className={css.hint}>
-            {completed}/{data.entries.length}
-          </span>
-        }
+        keepContentWhenOpen
+        collapsedContent={<RowSummary summary={`${completed}/${data.entries.length}`} truncate />}
       >
-        <ul className={css.planList} data-plan-entries={data.entries.length}>
-          {data.entries.map((entry, index) => (
-            <li key={index} className={css.planEntry} data-plan-status={entry.status}>
-              {planStatusIcon(entry.status)}
-              <span className={css.planContent}>{entry.content}</span>
-            </li>
-          ))}
-        </ul>
+        <div className={css.planCard}>
+          <ul className={css.planList} data-plan-entries={data.entries.length}>
+            {data.entries.map((entry, index) => (
+              <li key={index} className={css.planEntry} data-plan-status={entry.status}>
+                {planStatusIcon(entry.status)}
+                <span className={css.planContent}>{entry.content}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
       </DisclosureRow>
     </NodeFrame>
   )

@@ -652,15 +652,19 @@ app
         rawOutput: { changed: true },
       })
       if (has('rich-ui')) {
-        // Terminal-shaped execute data plus a sentence-length non-execute
-        // title exercise the native-style row extraction and wrapping.
+        // Terminal-shaped execute data exercises the native single-line
+        // ellipsis treatment; a sentence-length non-execute title still wraps.
         await send({
           sessionUpdate: 'tool_call',
           toolCallId: 'tc-execute',
           title: 'Run fixture verification command',
           kind: 'execute',
           status: 'in_progress',
-          rawInput: { command: 'pnpm vitest run packages/plugin', cwd: '/work/repo' },
+          rawInput: {
+            command:
+              'pnpm vitest run packages/plugin --config ./configs/vitest.long-running-ui.config.ts --reporter=verbose --coverage.enabled=false --testNamePattern "external session rich turn terminal extraction" --pool=forks --maxWorkers=1 --root /work/repositories/deepseek-harness/dsh-external-agent-runtime',
+            cwd: '/work/repo',
+          },
         })
         await sleep(120)
         await send({
