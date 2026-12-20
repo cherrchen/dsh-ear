@@ -1,8 +1,8 @@
 /**
  * Unit tests for the plugin-owned creation/resume transactions: the exact
- * public-step order (prepare → persistence handle → enter/announce →
- * agents.enter/announce), rollback on failure, and the resume path's
- * write-ownership + crash-closer repair.
+ * public-step order (Session data create/open → prepare(data) →
+ * enter/announce → agents.enter/announce), rollback on failure, and the
+ * resume path's upstream-owned write-ownership + crash-closer repair.
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -14,7 +14,7 @@ import type {
   RuntimeSessionId,
 } from '@dsh-ear/contracts'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { createFakeLifecycleEnv, createFakePersistenceHandle, flush } from '../support/fakes.ts'
+import { createFakeLifecycleEnv, createFakeSessionData, FakeSessionData, flush } from '../support/fakes.ts'
 import {
   createExternalSession,
   mintExternalSessionId,
@@ -30,7 +30,7 @@ function deps(env: ReturnType<typeof createFakeLifecycleEnv>): LifecycleDeps {
     hostCtx: env.host.ctx,
     sessions: env.sessions as never,
     agents: env.agents as never,
-    persistence: env.persistence as never,
+    sessionData: env.sessionData as never,
     bindings: env.bindings as never,
     inboxHandle: env.inboxHandle as never,
     runtime: env.runtime.api as unknown as ExternalAgentRuntimeApi,
@@ -78,14 +78,17 @@ describe('createExternalSession', () => {
       host: { kind: 'dsh', ref: sessionId },
     })
 
-    // DSH side: prepare with cwd + the unregistered preset sentinel meta,
-    // persistence create, enter+announce on both registries.
-    expect(env.sessions.prepared).toHaveLength(1)
-    expect(env.sessions.prepared[0]?.id).toBe(sessionId)
-    expect(env.sessions.prepared[0]?.options).toEqual({
+    // DSH side: Session data creation records cwd + the unregistered preset
+    // sentinel meta, prepare receives that data in create mode, then both
+    // registries enter+announce.
+    expect(env.sessionData.created).toHaveLength(1)
+    expect(env.sessionData.created[0]).toMatchObject({
+      id: sessionId,
       meta: { cwd: '/work', agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
     })
-    expect(env.persistence.created).toHaveLength(1)
+    expect(env.sessions.prepared).toHaveLength(1)
+    expect(env.sessions.prepared[0]?.id).toBe(sessionId)
+    expect(env.sessions.prepared[0]?.options).toEqual({ mode: 'create' })
     expect(env.sessions.entered).toHaveLength(1)
     expect(env.sessions.announced).toHaveLength(1)
     expect(env.agents.entered).toHaveLength(1)
@@ -95,6 +98,67 @@ describe('createExternalSession', () => {
     expect(live.session.id).toBe(sessionId)
     expect(live.binding.sessionId).toBe(sessionId)
     expect(live.runtime).toBe(env.runtimeHandle)
+  })
+
+  it('flushes constructor-owned writes before registry entry and announcement', async () => {
+    const env = createFakeLifecycleEnv()
+    const flushSpy = vi.spyOn(FakeSessionData.prototype, 'flush')
+    const enterSession = vi.spyOn(env.sessions, 'enter')
+    const announceSession = vi.spyOn(env.sessions, 'announce')
+    const enterAgent = vi.spyOn(env.agents, 'enter')
+    const announceAgent = vi.spyOn(env.agents, 'announce')
+    try {
+      await createExternalSession(deps(env), {
+        agentId: brandId<AgentDefinitionId>('def-1'),
+        cwd: '/work',
+        sessionId: SessionId('external-flush-order'),
+      })
+      const data = env.sessionData.data[0]
+      expect(data?.flushed).toBe(1)
+      const flushOrder = flushSpy.mock.invocationCallOrder[0]!
+      expect(flushOrder).toBeLessThan(enterSession.mock.invocationCallOrder[0]!)
+      expect(enterSession.mock.invocationCallOrder[0]!).toBeLessThan(
+        announceSession.mock.invocationCallOrder[0]!,
+      )
+      expect(announceSession.mock.invocationCallOrder[0]!).toBeLessThan(
+        enterAgent.mock.invocationCallOrder[0]!,
+      )
+      expect(enterAgent.mock.invocationCallOrder[0]!).toBeLessThan(announceAgent.mock.invocationCallOrder[0]!)
+    } finally {
+      flushSpy.mockRestore()
+    }
+  })
+
+  it('reports prepare failure while containing Session-data and runtime close failures', async () => {
+    const env = createFakeLifecycleEnv()
+    const originalCreate = env.sessionData.create.bind(env.sessionData)
+    env.sessionData.create = async (id, meta, options) => {
+      const data = await originalCreate(id, meta, options)
+      const close = data.close.bind(data)
+      data.close = async () => {
+        await close()
+        throw new Error('session-data close boom')
+      }
+      return data
+    }
+    const runtimeClose = env.runtimeHandle.close.bind(env.runtimeHandle)
+    env.runtimeHandle.close = async () => {
+      await runtimeClose()
+      throw new Error('runtime close boom')
+    }
+    env.sessions.prepare = () => {
+      throw new Error('prepare rejected')
+    }
+
+    await expect(
+      createExternalSession(deps(env), {
+        agentId: brandId<AgentDefinitionId>('def-1'),
+        cwd: '/work',
+        sessionId: SessionId('external-prepare-fail'),
+      }),
+    ).rejects.toThrow('prepare rejected')
+    expect(env.sessionData.data[0]?.closed).toBe(1)
+    expect(env.runtimeHandle.closed).toBe(1)
   })
 
   it('writes the ownership marker only after the agent is announced', async () => {
@@ -188,12 +252,12 @@ describe('createExternalSession', () => {
       markerSpy.mockRestore()
     }
 
-    // Reverse rollback: agent entered then detached, session detach ran,
-    // persistence handle closed, agent disposed (runtime detached), and the
+    // Reverse rollback: agent quiescence ran before scope and Session-data
+    // closure, registry detach ran last, and the runtime session itself
     // runtime session itself closed (binding → closed).
     expect(env.agents.entered).toHaveLength(1)
     expect(env.sessions.entered).toHaveLength(1)
-    expect(env.persistence.handles[0]?.closed).toBeGreaterThanOrEqual(1)
+    expect(env.sessionData.data[0]?.closed).toBe(1)
     expect(env.runtimeHandle.detached).toBe(1)
     expect(env.runtimeHandle.closed).toBe(1)
   })
@@ -214,22 +278,20 @@ describe('createExternalSession', () => {
       }),
     ).rejects.toMatchObject({ code: 'INTERNAL' })
     expect(env.runtimeHandle.closed).toBe(1)
-    expect(env.sessions.prepared).toHaveLength(1) // prepare ran; initialize failed
+    expect(env.sessions.prepared).toHaveLength(0) // the missing binding fails before DSH publication
   })
 
-  it('publishes without a persistence handle when persistence is absent', async () => {
+  it('publishes through memory Session data when no persistence backend is mounted', async () => {
     const env = createFakeLifecycleEnv()
-    const d = deps(env)
-    const live = await createExternalSession(
-      { ...d, persistence: undefined },
-      {
-        agentId: brandId<AgentDefinitionId>('def-1'),
-        cwd: '/work',
-        sessionId: SessionId('external-nopersist'),
-      },
-    )
+    env.host.services.delete('sessionPersistence')
+    expect(env.host.ctx.get('sessionPersistence')).toBeUndefined()
+    const live = await createExternalSession(deps(env), {
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+      sessionId: SessionId('external-nopersist'),
+    })
     expect(String(live.session.id)).toBe('external-nopersist')
-    expect(env.persistence.created).toHaveLength(0)
+    expect(env.sessionData.created).toHaveLength(1)
   })
 
   it('contains a harness rejection when applying the picked model and still publishes', async () => {
@@ -271,7 +333,7 @@ describe('resumeExternalSession', () => {
     expect(env.runtime.resumed).toHaveLength(0)
   })
 
-  it('resumes lazily: open(write) → read → prepare(seed) → publish', async () => {
+  it('resumes lazily: open(write) → prepare(restore) → publish', async () => {
     const env = createFakeLifecycleEnv()
     const sessionId = SessionId('external-resume-1')
     env.bindings.records.set(sessionId, binding(sessionId))
@@ -280,7 +342,7 @@ describe('resumeExternalSession', () => {
       parentSession: undefined,
       agentPreset: EXTERNAL_SESSION_AGENT_PRESET,
     }
-    env.persistence.nextHandle = createFakePersistenceHandle({
+    env.sessionData.nextData = createFakeSessionData({
       id: sessionId,
       header: storedHeader,
       inheritedEventCount: 0,
@@ -290,35 +352,75 @@ describe('resumeExternalSession', () => {
     const live = await resumeExternalSession(deps(env), sessionId)
 
     expect(env.runtime.resumed).toEqual([{ id: sessionId, options: { attach: 'lazy' } }])
-    expect(env.persistence.opened).toEqual([{ id: sessionId, access: 'write' }])
-    expect(env.persistence.handles[0]?.readCalls).toEqual([0])
+    expect(env.sessionData.opened).toEqual([{ id: sessionId, mode: 'write' }])
     expect(env.sessions.prepared).toHaveLength(1)
-    const options = env.sessions.prepared[0]?.options as Record<string, unknown>
-    expect(options.seed).toEqual([])
-    expect(options.meta).toMatchObject({
+    expect(env.sessions.prepared[0]?.options).toEqual({ mode: 'restore' })
+    const data = env.sessions.prepared[0]?.data as { header: Record<string, unknown> }
+    expect(data.header).toMatchObject({
       cwd: '/work',
       agentPreset: EXTERNAL_SESSION_AGENT_PRESET,
     })
-    expect(options.eventState).toBe('detached')
     expect(env.agents.announced).toEqual([{ agent: live.agent, source: 'resume' }])
     expect(live.agent).toBeInstanceOf(ExternalAgent)
+  })
+
+  it('flushes the restored prefix and constructor suffix before resume publication', async () => {
+    const env = createFakeLifecycleEnv()
+    const sessionId = SessionId('external-resume-flush-order')
+    env.bindings.records.set(sessionId, binding(sessionId))
+    env.sessionData.nextData = createFakeSessionData({
+      id: sessionId,
+      header: { cwd: '/work', agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
+      events: [],
+    })
+    const flushSpy = vi.spyOn(FakeSessionData.prototype, 'flush')
+    const enterSession = vi.spyOn(env.sessions, 'enter')
+    try {
+      await resumeExternalSession(deps(env), sessionId)
+      const data = env.sessionData.data[0]
+      // One flush publishes the restored/repaired prefix before construction;
+      // the second publishes the constructor suffix before registry entry.
+      expect(data?.flushed).toBe(2)
+      expect(flushSpy.mock.invocationCallOrder).toHaveLength(2)
+      for (const order of flushSpy.mock.invocationCallOrder) {
+        expect(order).toBeLessThan(enterSession.mock.invocationCallOrder[0]!)
+      }
+    } finally {
+      flushSpy.mockRestore()
+    }
+  })
+
+  it('rolls back an initialize failure after the resume handoff exactly once', async () => {
+    const env = createFakeLifecycleEnv()
+    const sessionId = SessionId('external-resume-initialize-fail')
+    env.bindings.records.set(sessionId, binding(sessionId))
+    env.sessionData.nextData = createFakeSessionData({
+      id: sessionId,
+      header: { cwd: '/work', agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
+      events: [],
+    })
+    env.agents.announce = async () => {
+      throw new Error('resume announce rejected')
+    }
+
+    await expect(resumeExternalSession(deps(env), sessionId)).rejects.toThrow('resume announce rejected')
+    expect(env.sessionData.data[0]?.closed).toBe(1)
+    expect(env.runtime.resumedHandles.at(-1)?.detached).toBe(1)
   })
 
   it('repairs an interrupted turn with synthetic closers before publishing', async () => {
     const env = createFakeLifecycleEnv()
     const sessionId = SessionId('external-resume-interrupted')
     env.bindings.records.set(sessionId, binding(sessionId))
-    env.persistence.nextHandle = createFakePersistenceHandle({
+    env.sessionData.nextData = createFakeSessionData({
       id: sessionId,
       header: { cwd: '/work', agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
       events: [{ type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } }],
     })
     const live = await resumeExternalSession(deps(env), sessionId)
-    expect(env.persistence.handles[0]?.appendedEvents.length).toBeGreaterThan(0)
-    const options = env.sessions.prepared[0]?.options as {
-      seed?: { type?: string }[]
-    }
-    expect(options.seed?.some((event) => event.type === 'turn/end')).toBe(true)
+    const data = env.sessions.prepared[0]?.data as { events: { type?: string }[] }
+    expect(data.events.some((event) => event.type === 'turn/end')).toBe(true)
+    expect(env.sessions.prepared[0]?.options).toEqual({ mode: 'restore' })
     expect(live.agent).toBeInstanceOf(ExternalAgent)
   })
 
@@ -326,47 +428,61 @@ describe('resumeExternalSession', () => {
     const env = createFakeLifecycleEnv()
     const sessionId = SessionId('external-resume-nopersist')
     env.bindings.records.set(sessionId, binding(sessionId))
-    const d = deps(env)
-    const noPersistence = { ...d, persistence: undefined }
-    await expect(resumeExternalSession(noPersistence, sessionId)).rejects.toThrow(
+    env.host.services.delete('sessionPersistence')
+    await expect(resumeExternalSession(deps(env), sessionId)).rejects.toThrow(
       /session persistence is not configured/,
     )
     expect(env.runtime.resumedHandles.at(-1)?.detached).toBe(1)
     expect(env.sessions.prepared).toHaveLength(0)
   })
 
-  it('closes the write handle and detaches on prepare failure', async () => {
+  it('closes the Session data and detaches on prepare failure', async () => {
     const env = createFakeLifecycleEnv()
     const sessionId = SessionId('external-resume-fail')
     env.bindings.records.set(sessionId, binding(sessionId))
-    env.persistence.nextHandle = createFakePersistenceHandle({ id: sessionId })
+    env.sessionData.nextData = createFakeSessionData({ id: sessionId })
     env.sessions.prepare = () => {
       throw new Error('store rejected')
     }
     await expect(resumeExternalSession(deps(env), sessionId)).rejects.toThrow('store rejected')
-    expect(env.persistence.handles[0]?.closed).toBe(1)
+    expect(env.sessionData.data[0]?.closed).toBe(1)
     expect(env.runtime.resumedHandles.at(-1)?.detached).toBe(1)
   })
 })
 
 describe('LiveExternalAgent.dispose', () => {
-  it('tears down in order: agent → detach → handle close → scope', async () => {
+  it('tears down in the native order: agent → scope → Session data close → detach', async () => {
     const env = createFakeLifecycleEnv()
     const sessionId = SessionId('external-dispose-1')
-    const order: string[] = []
-    const originalDetach = env.agents.enter.bind(env.agents)
+    const detachAgent = vi.fn()
+    const detachSession = vi.fn()
     env.agents.enter = (agent: unknown) => {
-      order.push('agents.enter')
-      return originalDetach(agent)
+      env.agents.entered.push(agent)
+      return detachAgent
+    }
+    env.sessions.enter = (session: unknown) => {
+      env.sessions.entered.push(session)
+      return detachSession
     }
     const live = await createExternalSession(deps(env), {
       agentId: brandId<AgentDefinitionId>('def-1'),
       cwd: '/work',
       sessionId,
     })
+    const agentDispose = vi.spyOn(live.agent, 'dispose')
+    const scopeDispose = vi.spyOn(live.agent.agentScope, 'dispose')
+    const dataClose = vi.spyOn(env.sessionData.data[0]!, 'close')
     await live.dispose()
     expect(env.runtimeHandle.detached).toBe(1)
-    expect(env.persistence.handles[0]?.closed).toBe(1)
+    expect(env.sessionData.data[0]?.closed).toBe(1)
+    const order = [
+      agentDispose.mock.invocationCallOrder[0]!,
+      scopeDispose.mock.invocationCallOrder[0]!,
+      dataClose.mock.invocationCallOrder[0]!,
+      detachAgent.mock.invocationCallOrder[0]!,
+      detachSession.mock.invocationCallOrder[0]!,
+    ]
+    expect(order).toEqual([...order].sort((left, right) => left - right))
     await flush()
   })
 })
@@ -390,7 +506,7 @@ describe('virtual model selection through the lifecycle', () => {
     const env = createFakeLifecycleEnv()
     const sessionId = SessionId('external-selection-resume')
     env.bindings.records.set(sessionId, binding(sessionId))
-    env.persistence.nextHandle = createFakePersistenceHandle({
+    env.sessionData.nextData = createFakeSessionData({
       id: sessionId,
       header: { cwd: '/work', agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
       events: [{ type: 'model/selection', data: { provider: 'devin', model: 'swe-1.6' }, seq: 0, time: 1 }],
@@ -398,6 +514,8 @@ describe('virtual model selection through the lifecycle', () => {
     const live = await resumeExternalSession(deps(env), sessionId)
     expect(live.agent.model.current()).toEqual({ provider: 'devin', model: 'swe-1.6' })
     // Resume must not append a second selection event (the replay already has it).
-    expect(env.persistence.handles[0]?.appendedEvents).toEqual([])
+    expect(env.sessionData.data[0]?.appendedEvents.some((event) => event.type === 'model/selection')).toBe(
+      false,
+    )
   })
 })

@@ -12,9 +12,10 @@ import { mkdir } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import { Service } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
-import type { InboxState, ModelSelection } from '@deepseek-ai/dsh-agent'
+import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-data'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { RuntimeError, brandId } from '@dsh-ear/contracts'
@@ -28,6 +29,7 @@ import type {
 import { openBindingStore } from './persistence/binding-store.ts'
 import type { OpenedBindingStore } from './persistence/binding-store.ts'
 import { inboxProjectionDefinition } from './agent/inbox.ts'
+import type { InboxProjectionState } from './agent/inbox.ts'
 import { externalAgentRuntimeProjectionDefinition } from './projection/external-runtime.ts'
 import type {} from './projection/map.ts'
 import { ExternalAgent } from './agent/external-agent.ts'
@@ -87,16 +89,20 @@ export class DshIntegrationService extends Service {
   static inject = [
     'agents',
     'sessions',
-    'sessionPersistence',
+    'sessionData',
     'sessionProjections',
+    'tools',
+    'systemPrompt',
     'storageDomain',
     'externalAgentRuntimeCompat',
   ]
 
   private readonly config: DshIntegrationConfig
+  /** Construction-time context; `this.ctx` inside a remotely called method can be the caller's shadow. */
+  private readonly hostCtx: Context
   private bindings: OpenedBindingStore | undefined
   private ownsBindings = false
-  private inboxHandle: ProjectionHandle<InboxState> | undefined
+  private inboxHandle: ProjectionHandle<InboxProjectionState> | undefined
   private externalRuntimeHandle: ProjectionHandle<ExternalAgentRuntimeProjection> | undefined
   private readonly live = new Map<SessionId, LiveExternalAgent>()
   private readonly resuming = new Map<SessionId, Promise<LiveExternalAgent>>()
@@ -104,11 +110,13 @@ export class DshIntegrationService extends Service {
   private readonly workspaceAttachAttempted = new Set<SessionId>()
   private readonly disposers: (() => void | Promise<void>)[] = []
   private readonly defaultRestoreTimers = new Set<ReturnType<typeof setTimeout>>()
+  private liveShutdown: Promise<void> | undefined
   private started = false
 
   constructor(ctx: Context, config: DshIntegrationConfig) {
     super(ctx, 'externalAgentDsh')
     this.config = config
+    this.hostCtx = ctx
     ctx.effect(() => this.start(), 'externalAgentDsh.start()')
   }
 
@@ -123,13 +131,31 @@ export class DshIntegrationService extends Service {
   }
 
   private async start(): Promise<() => Promise<void>> {
-    const ctx = this.ctx
+    const ctx = this.hostCtx
     if (this.config.bindings !== undefined) {
       this.bindings = this.config.bindings
     } else {
       this.bindings = await openBindingStore(ctx)
       this.ownsBindings = true
     }
+    // Live-session teardown must run while the optional persistence backend's
+    // `session/event` listeners are still mounted. The service itself cannot
+    // require that optional backend, so this child declares the dependency:
+    // cordis unloads dependents before the provider's resources, and both
+    // teardown paths join the same idempotent live-agent shutdown.
+    const persistenceTeardown = ctx.plugin({
+      name: 'dsh-ear/session-persistence-teardown',
+      inject: ['sessionPersistence'],
+      apply: (pluginCtx) => {
+        pluginCtx.effect(
+          () => async () => {
+            await this.shutdownLiveAgents()
+          },
+          'externalAgentDsh.persistenceTeardown()',
+        )
+      },
+    })
+    this.disposers.push(() => persistenceTeardown.dispose())
     this.inboxHandle = await ctx.sessionProjections.register(inboxProjectionDefinition)
     this.externalRuntimeHandle = await ctx.sessionProjections.register(
       externalAgentRuntimeProjectionDefinition,
@@ -161,17 +187,7 @@ export class DshIntegrationService extends Service {
       }),
     )
     return async () => {
-      this.started = false
-      // In-flight creates and resumes settle before `live` is touched: their
-      // continuations either land in `live` (and are disposed below) or fail
-      // through `rejectIfStopped`.
-      await Promise.allSettled([...this.resuming.values(), ...this.creating])
-      for (const live of this.live.values()) {
-        await live.dispose().catch((error: unknown) => {
-          ctx.logger.warn(`external agent "${live.session.id}": dispose failed: ${String(error)}`)
-        })
-      }
-      this.live.clear()
+      await this.shutdownLiveAgents()
       for (const timer of this.defaultRestoreTimers) clearTimeout(timer)
       this.defaultRestoreTimers.clear()
       for (const dispose of this.disposers.splice(0)) await dispose()
@@ -181,15 +197,37 @@ export class DshIntegrationService extends Service {
     }
   }
 
+  /**
+   * Idempotently stop every live external agent. The service teardown and
+   * the optional persistence-dependent child both enter here; whichever
+   * starts first owns the work while the other joins it.
+   */
+  private shutdownLiveAgents(): Promise<void> {
+    this.liveShutdown ??= (async () => {
+      this.started = false
+      // In-flight creates and resumes settle before `live` is touched: their
+      // continuations either land in `live` (and are disposed below) or fail
+      // through `rejectIfStopped`.
+      await Promise.allSettled([...this.resuming.values(), ...this.creating])
+      for (const live of this.live.values()) {
+        await live.dispose().catch((error: unknown) => {
+          this.hostCtx.logger.warn(`external agent "${live.session.id}": dispose failed: ${String(error)}`)
+        })
+      }
+      this.live.clear()
+    })()
+    return this.liveShutdown
+  }
+
   private lifecycleDeps(): LifecycleDeps {
-    const ctx = this.ctx
+    const ctx = this.hostCtx
     return {
       hostCtx: ctx,
       sessions: ctx.sessions,
       agents: ctx.agents,
-      persistence: ctx.sessionPersistence,
+      sessionData: ctx.sessionData,
       bindings: this.bindings as OpenedBindingStore,
-      inboxHandle: this.inboxHandle as ProjectionHandle<InboxState>,
+      inboxHandle: this.inboxHandle as ProjectionHandle<InboxProjectionState>,
       runtime: this.config.runtime,
       ...(this.config.declaredModels === undefined ? {} : { declaredModels: this.config.declaredModels }),
       handoff: (selection: ModelSelection, cwd: string | undefined) => this.handoff(selection, cwd),
@@ -215,7 +253,7 @@ export class DshIntegrationService extends Service {
         { details: { provider: selection.provider } },
       )
     }
-    const native = this.ctx.get('externalAgentNative')
+    const native = this.hostCtx.get('externalAgentNative')
     if (native !== undefined && native.isRoutedProvider(selection.provider)) {
       const live = await this.createSession({
         agentId: brandId<AgentDefinitionId>(selection.provider),
@@ -231,7 +269,7 @@ export class DshIntegrationService extends Service {
     }
     await mkdir(cwd, { recursive: true })
     const sessionId = SessionId(`session-${randomUUID()}`)
-    const created = await this.ctx.agents.create({
+    const created = await this.hostCtx.agents.create({
       sessionId,
       agentOptions: {
         provider: selection.provider,
@@ -313,7 +351,7 @@ export class DshIntegrationService extends Service {
   private async rejectIfStopped(live: LiveExternalAgent): Promise<LiveExternalAgent> {
     if (this.started) return live
     await live.dispose().catch((error: unknown) => {
-      this.ctx.logger.warn(
+      this.hostCtx.logger.warn(
         `external agent "${live.session.id}": dispose after shutdown failed: ${String(error)}`,
       )
     })
@@ -347,14 +385,14 @@ export class DshIntegrationService extends Service {
    */
   private async attachToWorkspace(sessionId: SessionId, cwd: string | undefined): Promise<void> {
     if (cwd === undefined || cwd === '') return
-    const registry = this.ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
+    const registry = this.hostCtx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
     if (registry === undefined || typeof registry.resolveByPath !== 'function') return
     try {
       const workspace = await registry.resolveByPath(cwd)
       if (workspace === undefined || typeof workspace.attachSession !== 'function') return
       await workspace.attachSession(sessionId)
     } catch (error) {
-      this.ctx.logger.warn(
+      this.hostCtx.logger.warn(
         `external session "${sessionId}": workspace attach failed (session stays ungrouped): ${String(error)}`,
       )
     }
@@ -372,7 +410,7 @@ export class DshIntegrationService extends Service {
     previous: ModelSelection,
     native: { isRoutedProvider(providerId: string): boolean },
   ): void {
-    const defaults = this.ctx.get('agentDefaultModel') as AgentDefaultModelFace | undefined
+    const defaults = this.hostCtx.get('agentDefaultModel') as AgentDefaultModelFace | undefined
     if (defaults === undefined) return
     for (const delay of HANDOFF_DEFAULT_RESTORE_DELAYS_MS) {
       const timer = setTimeout(() => {
@@ -381,7 +419,7 @@ export class DshIntegrationService extends Service {
         if (current.provider === previous.provider && current.model === previous.model) return
         if (!native.isRoutedProvider(current.provider)) return
         void defaults.saveSelection(previous).catch((error: unknown) => {
-          this.ctx.logger.warn(
+          this.hostCtx.logger.warn(
             `external session handoff: restoring the deployment default failed: ${String(error)}`,
           )
         })

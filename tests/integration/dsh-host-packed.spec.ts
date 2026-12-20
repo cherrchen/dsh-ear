@@ -1,5 +1,5 @@
 /**
- * Packed-artifact host lane (gate G6.6) — REAL DSH 0.2.2-rc.5 `web`
+ * Packed-artifact host lane (gate G6.6) — REAL DSH 0.3.0-rc.4 `web`
  * profile booted against a scratch `$DSH_HOME` where the plugin was
  * installed EXCLUSIVELY from `pnpm pack` output (`dsh plugin add <tgz>`),
  * never from the workspace checkout.

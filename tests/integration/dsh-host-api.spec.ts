@@ -178,12 +178,19 @@ beforeAll(async () => {
   origin = webServer.getOrigin() as string
   expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
 
-  // The browser's auth exchange: `connection.authenticatedUrl` carries the
-  // launch token; `GET /connect?token=…` trades it for the signed session
-  // cookie (302 → ./api/remote.mux). Every later `/api` POST authenticates
-  // with that cookie — `admit()` maps it to the owner Peer.
-  const connection = service<any>(ctx, 'connection')
-  const exchange = await fetch(connection.authenticatedUrl(`${origin}/connect`), {
+  // The browser's auth exchange: the `webserver/entry-url` collector mints
+  // the launch-token URL; moving that token onto `/connect` trades it for
+  // the signed API session cookie (302 → ./api/remote.mux). Every later
+  // `/api` POST authenticates with that cookie.
+  const entries: { label: string; url: string; open?: boolean }[] = []
+  ;(ctx as any).emit(webServer, 'webserver/entry-url', `${origin}/`, entries)
+  const entry = entries.find((candidate) => candidate.label === 'dsh web')
+  expect(entry?.url).toBeDefined()
+  const launch = new URL(entry!.url)
+  const connect = new URL('/connect', origin)
+  connect.searchParams.set('token', launch.searchParams.get('token') ?? '')
+  expect(connect.searchParams.get('token')).not.toBe('')
+  const exchange = await fetch(connect, {
     redirect: 'manual',
   })
   expect(exchange.status).toBe(302)

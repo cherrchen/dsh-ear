@@ -8,10 +8,11 @@
  * `turn/start` and the fixture harness is orphaned (a grandchild SIGKILL
  * cannot reap; that residue is asserted and cleaned up explicitly).
  *
- * On respawn the plugin's eager re-registration runs `resumeExternalSession`,
- * whose `interruptedTurnClosers` appends the synthetic `turn/end
- * {kind:'interrupted'}` that balances the orphaned turn — and the next
- * prompt resumes the SAME external session on a new harness process.
+ * On respawn the plugin's eager re-registration runs `resumeExternalSession`;
+ * upstream `sessionData.open(write)` reads the stored log and stores the
+ * synthetic `turn/end {kind:'interrupted'}` that balances the orphaned turn —
+ * and the next prompt resumes the SAME external session on a new harness
+ * process.
  *
  * The spec drives the real `/api` wire surface exactly as a browser does:
  * the child's stdout `dsh web: <authenticatedUrl>` is traded for the
@@ -367,7 +368,7 @@ describe('host SIGKILL mid-turn → interrupted closer → resume (G6.1e)', () =
     // nothing earlier materialized the session "never existed". Wait until
     // turn/start is in the live log AND the durable log has materialized past
     // its drain window, so the crash leaves a DURABLE open turn for
-    // interruptedTurnClosers to balance.
+    // sessionData.open(write) to balance.
     await waitFor(
       async () =>
         (await sessionEvents(child1, externalSessionId)).some((event) => event.type === 'turn/start'),
@@ -415,8 +416,11 @@ describe('host SIGKILL mid-turn → interrupted closer → resume (G6.1e)', () =
     // orphaned turn/start; no second fabricated close.
     expect(ends).toHaveLength(1)
     expect(lastTurnEnd(events)?.kind).toBe('interrupted')
-    // The log still holds the orphaned turn/start it balances.
+    // The log still holds the orphaned turn/start it balances; rc.4 repair
+    // closes the harness step before closing its turn.
     expect(events.filter((event) => event.type === 'turn/start')).toHaveLength(1)
+    expect(events.filter((event) => event.type === 'step/start')).toHaveLength(1)
+    expect(events.filter((event) => event.type === 'step/end')).toHaveLength(1)
 
     // Resume works: the next prompt attaches lazily on a NEW harness
     // process and completes a second turn on the SAME external session.
@@ -447,6 +451,8 @@ describe('host SIGKILL mid-turn → interrupted closer → resume (G6.1e)', () =
     const after = await sessionEvents(child2, externalSessionId)
     expect(lastTurnEnd(after)?.kind).toBe('completed')
     expect(after.filter((event) => event.type === 'turn/start')).toHaveLength(2)
+    expect(after.filter((event) => event.type === 'step/start')).toHaveLength(2)
+    expect(after.filter((event) => event.type === 'step/end')).toHaveLength(2)
 
     // Same external session: the fixture store gained no new session and
     // the counter did not move (resume, not recreate).

@@ -1,5 +1,5 @@
 /**
- * Plugin-absent window lane (gate G6.1c) — REAL DSH 0.2.2-rc.5 `web`
+ * Plugin-absent window lane (gate G6.1c) — REAL DSH 0.3.0-rc.4 `web`
  * profile, in-process boot.
  *
  * `dsh plugin remove` drops the bundle from `dsh.profile.bundles`; the next

@@ -1,6 +1,8 @@
 # DSH 上游接缝调查（M0 基线）
 
-本文记录 M0 阶段对 DeepSeek Harness（DSH）上游接缝的调查结果，是 DSH Integration Adapter（`packages/adapter-dsh`，M3 起）设计的事实依据。版本基线的决策见 [ADR-0005](../decisions/ADR-0005-dsh-baseline-0-2-2-rc-5.md)。
+本文记录对 DeepSeek Harness（DSH）上游接缝的调查结果，是 DSH Integration Adapter（`packages/adapter-dsh`，M3 起）设计的事实依据。
+
+**版本口径（2026-12-20）**：当前支持基线为 `0.3.0` rc.1–rc.4（[ADR-0013](../decisions/ADR-0013-dsh-baseline-0-3-0.md)）。§1–§8 是 `0.2.2-rc.5` 时代（M0 基线，[ADR-0005](../decisions/ADR-0005-dsh-baseline-0-2-2-rc-5.md)，已 Superseded）的原始调查记录，**其中被 0.3.0 改变的事实以 [§9](#9-030-接缝再调查2026-12-20tag-dsh-v030-rc4) 的再调查为准**；各节内联标注了失效条目。
 
 **证据等级约定**：
 
@@ -9,17 +11,33 @@
 
 本文所有结论在 M0 时均为**静态源码**等级，除非另行标注。
 
-## 1. 版本现状（2026-12-11 调查）
+## 1. 版本现状
+
+**2026-12-20 再调查**（当前有效）：
+
+| 项目                           | 事实                                                                         |
+| ------------------------------ | ---------------------------------------------------------------------------- |
+| npm `latest` / `next` dist-tag | `0.3.0-rc.4`（2026-12-17 发布）                                              |
+| npm `alpha` dist-tag           | `0.3.0-alpha.1`                                                              |
+| 非预发行版本                   | 不存在（全部 0.x 版本均为 alpha/rc）                                         |
+| `0.3.0` rc 系列的 Node 下限    | `^24.22.3 \|\| >=26.13.1`                                                    |
+| `0.3.0` rc.1/rc.2 的 cordis    | `~4.2.0`                                                                     |
+| `0.3.0` rc.3/rc.4 的 cordis    | `~4.2.1`                                                                     |
+| 上游源码 tag                   | `dsh-v0.3.0-rc.1` … `dsh-v0.3.0-rc.4`                                        |
+| 本仓库支持矩阵                 | `0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4`（精确版本，ADR-0013） |
+
+<details>
+<summary>2026-12-11 原始调查（历史记录，已过期）</summary>
 
 | 项目                           | 事实                                    |
 | ------------------------------ | --------------------------------------- |
 | npm `latest` / `next` dist-tag | `0.2.2-rc.5`（2026-11-18 发布）         |
 | npm `alpha` dist-tag           | `0.2.3-alpha.4`（2026-12-05 发布）      |
-| 非预发行版本                   | 不存在（全部 0.x 版本均为 alpha/rc）    |
-| 本机已安装 `dsh`               | `0.2.2-rc.5`                            |
 | `0.2.2-rc.5` 的 Node 下限      | `>=24.9.0`                              |
 | `0.2.2-rc.5` 的 cordis         | `~4.1.0`                                |
 | 上游源码 tag                   | `dsh-v0.2.2-rc.5`、`dsh-v0.2.3-alpha.4` |
+
+</details>
 
 ## 2. Agent 创建与注册
 
@@ -55,6 +73,8 @@
 3. **冷恢复风险（已双层缓解）**：Host 重启后，若 External Session 尚未被插件重新登记，原生 controller 会走原生 `resume()`——但 external session header 携带未注册 preset 哨兵（`EXTERNAL_SESSION_AGENT_PRESET`），`resumeObserved`→`composeAgent`→`agentPresets.resolve` 以 `agent-preset/not-found` 在 factory 介入前失败关闭；插件在场时 `agent/created` veto 仍是第一道防线（哨兵之前创建的旧会话只有 veto）。残余：`session/create` claim/reuse、fork/subagent 直调、无 preset registry 的 profile——见 `docs/architecture/dsh-integration.md` §5 与 upstream-proposals 提案 1。插件仍需在启动时主动重新登记 ExternalAgent（eager lazy re-registration）。
 
 ## 4. Session 与持久化
+
+> **0.3.0 失效警告**：本节描述的 `sessionPersistence` 写句柄事务形状已被 `ctx.sessionData`（`dsh-session-data`）+ `sessions.prepare(data, { mode })`（`dsh-session-store`）取代；读取/崩溃修复内收进 `sessionData.open`。当前形状见 [§9](#9-030-接缝再调查2026-12-20tag-dsh-v030-rc4)。`appendPluginRecord` 已移入 `dsh-session-store`。
 
 来源：`docs/subsystems/session.md`、`packages/core/session/src/index.ts`、`packages/core/agent-loop/src/index.ts`（rc.5）。
 
@@ -94,9 +114,51 @@
 
 ## 8. 真实 Host 验证结果（M3，`tests/integration/dsh-host.spec.ts`，`pnpm test:host`）
 
+> **2026-12-20 更新**：同一 lane 已在 `0.3.0-rc.4` 上重跑通过（12 文件 / 49 通过 / 1 跳过），覆盖下方全部等价路径（崩溃修复语义改由上游 `sessionData.open` 拥有，见 §9）。
+
 以下假设均已在真实 DSH `0.2.2-rc.5` web profile 中验证（VERIFIED），证据为 `tests/integration/dsh-host.spec.ts` 的 11 个用例与 lane 日志：
 
 1. **VERIFIED** 插件经 `sessions.prepare/enter/announce` + `sessionPersistence.create` + `agents.enter/announce` 创建的 ExternalAgent 被原生 Web profile 会话列表正常展示（native/external 共存用例），原生 `session.prompt`/`session.cancel`/`session.updateQueue` 直接作用于 ExternalAgent。
 2. **VERIFIED** serial `agent/created` 监听器抛错阻止原生 `resume()` 接管 External Session（两条路径均已验证：binding 未登记时的原生恢复被拒且已存储事件仍可读；`session/fork` 产生的原生子 agent 同样被 veto 拒绝），事务逆序回滚、不破坏持久层。
 3. **VERIFIED** 原生 controller 在 ExternalAgent 存活时只调用 `ctx.agents.get` 命中的公共 `Agent` 方法（prompt/cancel/updateQueue/selectModel 均如此），不会触发原生 Factory。
 4. **VERIFIED** 非原生 Loop 写入的 `turn/start` / `user/message` / `turn/end` + `agent/inbox/spliced` 与 `plugin:dsh-ear/*` ignorable 记录在原生会话列表、历史读取（`session.events` 分页）、状态显示下全部正常。
+
+## 9. 0.3.0 接缝再调查（2026-12-20，tag `dsh-v0.3.0-rc.4`）
+
+配合 ADR-0013 的基线迁移逐条重核。除标注外，事实等级为**静态源码**；标注「真实 Host」的条目由本次适配的 `pnpm test:host`（12 文件 / 49 通过 / 1 跳过）在 `0.3.0-rc.4` web profile 验证。精确签名与行号见 [dsh-integration-api.md](./dsh-integration-api.md)（同批重核）。
+
+### 9.1 Session 生命周期重设计（最大变化）
+
+- **新包 `dsh-session-store`**：`ctx.sessions` 的提供者。`SessionPreparation`、`appendPluginRecord`、`pluginRecordOf`、`validateSessionLog` 从 `dsh-session` 移入；`dsh-session` 只剩类型/常量/校验。`appendPluginRecord` 现在**返回 `SessionSeq`**；`ignorable` 强制、类型文法、`experimental/` 调用限制（`verify-plugin-record-callers`）、fork/resume 原样携带均不变。
+- **新包 `dsh-session-data`**：抽象服务 `ctx.sessionData`（`create(id, meta?, options?)` / `open(id, { mode: 'write' | 'read' })`；持久化实现 `dsh-session-data-persisted` 在背后仍解析可选的 `sessionPersistence` 后端）。**写所有权、持久日志读取、interrupted turn 崩溃修复与修复落库全部内收进 `open(write)`**——消费者不再自己 `read` + `interruptedTurnClosers`。
+- **`sessions.prepare` 新签名** `prepare(data, { mode: 'create' | 'restore' })`（augment 声明在 `dsh-session-data`）；旧的 `(id, { seed, meta, inheritedEventCount, eventState })` 形状**不存在了**。`enter` / `announce` 语义不变（announce 同步 `session/created` veto + 逆序回滚）。
+- **`data.flush()` 时序约束**：构造期 seed/恢复标记必须在 `sessions.enter` 之前 flush；enter 之后持久化后端的 `session/event` 监听直接写 live 事件，再 flush 会把同一批事件写第二遍。
+- 原生 agent-loop 事务（对齐目标）：create = `sessionData.create` → `prepare(create)`；resume = `sessionData.open(write)` → `prepare(restore)` → flush → initialize；teardown 以 `data.close()` 收尾（drain 已路由事件）。
+- 派生新接缝：`agents.createFromData(data, { mode })`（fork/接管的数据交接入口）、`agents.turnBoundaryOf(session)`、`SessionStateRegistry`（`sessionData.register` 的 per-key 状态折叠，`sessionProjections` 的底层）。
+
+### 9.2 inbox claim 语义
+
+- 0.3.0 的 inbox 投影不再只是裸队列：claim 随 splice 记录，在 `step/start` 结算；新增生命周期事件 `agent/inbox/inserted` / `claimed` / `discarded`。**只写 `turn/start` 不写 `step/start` 的 agent，崩溃修复后队列输入会被重复驱动**；被修复关闭的未开 step 的 claim 需显式恢复。本插件因此对每次 Harness 提交写一对 `step/start`/`step/end` 并维护 `{queues, claim}` 形状的 inbox 投影（真实 Host 验证：SIGKILL 中断恢复与重启中断恢复用例通过）。
+- `Agent` 合同新增 `options` / `send` / `inject`；inbox 增加 `clear` / `append` / `prepend` / `splice`。§2 列举的原有成员全部保留。
+
+### 9.3 Agent 注册与 veto（不变项）
+
+- 单 Factory Slot（`setFactory`）、`agents.register/enter/announce` 插件自有入口、`agent/created` serial veto（监听器抛错使创建/恢复失败并回滚）在 rc.4 全部**保持不变**（静态源码 + 真实 Host）。
+- `agents.resume` 的选项字段名为 `resumeSessionId`（rc.5 文档误作 `sessionId`，以 rc.4 源码为准）。
+
+### 9.4 Session Controller 与 preset 哨兵
+
+- `prompt` / `cancel` / `updateQueue` / `selectModel` 保留且签名兼容（`cancel` 以 `{ kind: 'user' }, { keepInbox: true }` 调用 agent）。`updateQueue` 现在还会检查 durable subagent 投影。
+- **`sessionController.modelCatalog` 移除**：全局模型目录改由 `ModelController`（`dsh-api-settings-controller`，namespace `models`）暴露，客户端 `remote.models.catalog()`。`selectModel` 仍在 session namespace，经目录校验 + 后台保存默认。
+- **preset fail-closed 管道搬家，语义保持**：`agentPresets.resolve` 仍在未注册 id 上抛 `agent-preset/not-found`，但调用点从 agent-loop 移入 `api-session-controller` 的 `composeAgent`（`resumeObserved` 路径）；外部调用者看到的拒绝被错误映射包成 `gateway/internal`（不是裸的 `agent-preset/not-found`）。哨兵第二层防御依然成立（真实 Host 验证：插件缺席时 external session 的原生恢复仍失败关闭、日志可读）。
+- blank-reuse / fork / cwd-only 直调等残余路径的分析不变（§5 与 upstream-proposals 提案 1 仍适用）。
+
+### 9.5 持久化读取限制（不变项）
+
+`KNOWN_SESSION_EVENT_TYPES` 之外且未带 `ignorable` 的事件仍使持久化读路径 fail-closed（实现移至 `dsh-session-persistence` 的 `storage-contract.ts`）。树外插件写自定义事件的唯一公开通道仍是 `appendPluginRecord`（现位于 `dsh-session-store`），ADR-0007 的策略结论不变。
+
+### 9.6 其他环境事实
+
+- cordis `~4.2.x`；Node `^24.22.3 || >=26.13.1`。cordis 4.2 中 `ctx.root` 写法改为 `ctx[Context.root]`（上游内部适配，不影响插件公开用法）。
+- **Typert Remote 阴影 context（真实 Host 确认的行为）**：远程方法被调用时 `this.ctx` 可能是调用方派生的 shadow，注入面在其上解析不到宿主服务，症状为 `gateway/internal`。需要访问宿主服务的 Remote/Service 实现必须持有**构造期** context。上游注释在 rc.5 已写明 shadow 语义，0.3.0 组合下真实触发——属于被新版本暴露的潜在 bug 而非行为变更。
+- Remote 服务发现机制变化：Host 不再经 `ctx.typert.mount('remote.<ns>')`，改为扫描 `ctx.reflect.props` 上的 `TypertRemoteService` 绑定（详见 integration-api 备忘）。

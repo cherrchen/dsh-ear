@@ -26,8 +26,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { Service } from '@deepseek-ai/cordis'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
-import { SessionId, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { LlmProviderInfo } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm'
 import { RuntimeError, brandId } from '@dsh-ear/contracts'
@@ -155,6 +156,8 @@ export class ExternalAgentNativeService extends Service {
   ]
 
   private readonly adapter = new VirtualModelAdapter()
+  /** Construction-time context; `this.ctx` inside a remotely called method can be the caller's shadow. */
+  private readonly hostCtx: Context
   private registration: { (): void; replace(providers: string[]): void } | undefined
   private routes: VirtualModelRoutes = []
   private storedDefinitionsCache: AgentDefinition[] = []
@@ -170,11 +173,12 @@ export class ExternalAgentNativeService extends Service {
     private readonly config: ExternalAgentNativeConfig,
   ) {
     super(ctx, 'externalAgentNative')
+    this.hostCtx = ctx
     ctx.effect(() => this.start(), 'externalAgentNative.start()')
   }
 
   private async start(): Promise<() => Promise<void>> {
-    const ctx = this.ctx
+    const ctx = this.hostCtx
     const disposeListener = ctx.on('session/event', (session, event) => {
       this.onSessionEvent(session, event)
     })
@@ -302,7 +306,7 @@ export class ExternalAgentNativeService extends Service {
   /** Probe one runtime's harness (config or registry entry) without creating a session. */
   async probeRuntime(id: string, signal?: AbortSignal): Promise<AgentProbe> {
     const definition = await this.definitionFor(id)
-    return this.ctx.externalAgentDsh.runtime.probeAgent(brandId<AgentDefinitionId>(definition.id), signal)
+    return this.hostCtx.externalAgentDsh.runtime.probeAgent(brandId<AgentDefinitionId>(definition.id), signal)
   }
 
   /**
@@ -432,7 +436,7 @@ export class ExternalAgentNativeService extends Service {
     try {
       notify(this.definitionsSnapshot())
     } catch (error: unknown) {
-      this.ctx.logger.warn(
+      this.hostCtx.logger.warn(
         `native session integration: definition snapshot callback failed: ${String(error)}`,
       )
     }
@@ -474,7 +478,7 @@ export class ExternalAgentNativeService extends Service {
       return
     }
     if (this.registration === undefined) {
-      this.registration = this.ctx.llm.registerAdapter(providers, this.adapter)
+      this.registration = this.hostCtx.llm.registerAdapter(providers, this.adapter)
       return
     }
     this.registration.replace(providers)
@@ -489,7 +493,7 @@ export class ExternalAgentNativeService extends Service {
     const selection = event.data as ModelSelection
     const route = this.routes.find((candidate) => candidate.providerId === selection.provider)
     if (route === undefined || !route.models.includes(selection.model)) return
-    const agent = this.ctx.agents.get(session.id)
+    const agent = this.hostCtx.agents.get(session.id)
     if (agent === undefined) return
     if (agent instanceof ExternalAgent) {
       // A same-runtime switch on an ExternalAgent session still triggers the
@@ -505,7 +509,7 @@ export class ExternalAgentNativeService extends Service {
       this.promoted.add(id)
       return
     }
-    const blank = this.ctx.agents.turnBoundaryOf(session).lastTurn === 0
+    const blank = this.hostCtx.agents.turnBoundaryOf(session).lastTurn === 0
     const previousDefault = this.captureDefault()
     const previousSelection = this.previousSelectionOf(session) ?? previousDefault
     if (!blank) {
@@ -539,11 +543,11 @@ export class ExternalAgentNativeService extends Service {
   async promoteSession(sessionId: string, signal?: AbortSignal): Promise<string> {
     this.assertStarted()
     signal?.throwIfAborted()
-    const session = this.ctx.sessions.get(SessionId(sessionId))
+    const session = this.hostCtx.sessions.get(SessionId(sessionId))
     if (session === undefined) {
       throw new RuntimeError('NOT_FOUND', `no live session "${sessionId}"`, { details: { sessionId } })
     }
-    const agent = this.ctx.agents.get(session.id)
+    const agent = this.hostCtx.agents.get(session.id)
     if (agent === undefined) {
       throw new RuntimeError('NOT_FOUND', `no live agent for session "${sessionId}"`, {
         details: { sessionId },
@@ -571,7 +575,7 @@ export class ExternalAgentNativeService extends Service {
         details: { sessionId },
       })
     }
-    if (this.ctx.agents.turnBoundaryOf(session).lastTurn !== 0) {
+    if (this.hostCtx.agents.turnBoundaryOf(session).lastTurn !== 0) {
       throw new RuntimeError(
         'INVALID_STATE',
         `session "${sessionId}" is not blank; promotion only applies before the first turn`,
@@ -611,7 +615,7 @@ export class ExternalAgentNativeService extends Service {
           { details: { sessionId: String(session.id) } },
         )
       }
-      const live = await this.ctx.externalAgentDsh.createSession({
+      const live = await this.hostCtx.externalAgentDsh.createSession({
         agentId: brandId<AgentDefinitionId>(route.providerId),
         cwd,
         modelSelection: selection,
@@ -625,7 +629,7 @@ export class ExternalAgentNativeService extends Service {
       if (!marked) {
         // The marker is the browser's navigation signal; a failure leaves the
         // external session usable but the client may not switch to it.
-        this.ctx.logger.warn(
+        this.hostCtx.logger.warn(
           `native session "${String(session.id)}": promotion marker append failed; ` +
             `external session "${String(live.session.id)}" was created but the client may not navigate`,
         )
@@ -634,7 +638,7 @@ export class ExternalAgentNativeService extends Service {
       this.restoreDefault(previousDefault)
       return String(live.session.id)
     } catch (error: unknown) {
-      this.ctx.logger.warn(
+      this.hostCtx.logger.warn(
         `native session "${String(session.id)}": promotion to external runtime ` +
           `"${route.providerId}" failed; the virtual selection was reverted: ${String(error)}`,
       )
@@ -655,13 +659,13 @@ export class ExternalAgentNativeService extends Service {
       try {
         session.append([['model/selection', fallback]])
       } catch (error: unknown) {
-        this.ctx.logger.warn(
+        this.hostCtx.logger.warn(
           `native session "${String(session.id)}": reverting the virtual model selection failed: ${String(error)}`,
         )
       }
     }
     if (reason !== undefined) {
-      this.ctx.logger.warn(
+      this.hostCtx.logger.warn(
         `native session "${String(session.id)}": ${reason} is not supported; the model selection was reverted`,
       )
     }
@@ -689,7 +693,7 @@ export class ExternalAgentNativeService extends Service {
         void this.defaults()
           .saveSelection(previousDefault)
           .catch((error: unknown) => {
-            this.ctx.logger.warn(`native model default restore failed: ${String(error)}`)
+            this.hostCtx.logger.warn(`native model default restore failed: ${String(error)}`)
           })
       }, delay)
       this.restoreTimers.add(timer)
@@ -734,7 +738,7 @@ export class ExternalAgentNativeService extends Service {
 
   /** The host's default-model service; the inject list guarantees its presence. */
   private defaults(): AgentDefaultModelFace {
-    const face = this.ctx.get('agentDefaultModel') as AgentDefaultModelFace | undefined
+    const face = this.hostCtx.get('agentDefaultModel') as AgentDefaultModelFace | undefined
     if (face === undefined) {
       throw new Error('the agentDefaultModel service is not mounted on this host')
     }
@@ -814,7 +818,7 @@ export class ExternalAgentNativeService extends Service {
 
   private async assertProviderAvailable(id: string): Promise<void> {
     if (this.routes.some((route) => route.providerId === id)) return
-    const collides = this.ctx.llm.listProviders().some((provider) => provider.id === id)
+    const collides = this.hostCtx.llm.listProviders().some((provider) => provider.id === id)
     if (collides) {
       throw new RuntimeError(
         'CONFLICT',

@@ -7,12 +7,12 @@
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import type { Session } from '@deepseek-ai/dsh-session'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { brandId } from '@dsh-ear/contracts'
 import type { RuntimeBinding, RuntimeEvent, RuntimeEventEnvelope, TurnId } from '@dsh-ear/contracts'
 
-vi.mock('@deepseek-ai/dsh-session', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@deepseek-ai/dsh-session')>()
+vi.mock('@deepseek-ai/dsh-session-store', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@deepseek-ai/dsh-session-store')>()
   return { ...original, appendPluginRecord: vi.fn() }
 })
 

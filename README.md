@@ -12,7 +12,7 @@
 
 - **workspace 拓扑**：`packages/contracts`（纯 TS 公共类型，零运行时依赖）、`packages/core`（领域/应用/端口，仅依赖 contracts）、`packages/testing`（测试替身）为私有包；`packages/adapter-acp`（Generic ACP Adapter）、`packages/adapter-dsh`（DSH Integration Adapter，仅依赖 contracts+core）、`packages/tool-bridge-mcp`（会话级 MCP 端点：回环 HTTP + stdio 代理）为内部包；`packages/plugin`（`dsh-ear`）是唯一可发布包——DSH 组合根；
 - **宿主/浏览器分半构建**：tsdown 产出宿主 ESM 与浏览器闭包工厂，tsc 产出两套声明；
-- **兼容性代码契约**：精确版本 allowlist（当前 `0.2.2-rc.5`）、`unsupported` / `mixed` / `incomplete` 判定、升级车道；
+- **兼容性代码契约**：精确版本 allowlist（当前 `0.3.0` rc.1–rc.4）、`unsupported` / `mixed` / `incomplete` 判定、升级车道；
 - **架构边界门禁**：`pnpm arch:check` 用 TypeScript 编译器 API 校验包间 import 规则与依赖声明；
 - **完整验证链**：format、lint、typecheck、arch:check、build、test(+coverage)、组合冒烟、打包门禁、文档检查。
 
@@ -20,11 +20,11 @@
 
 **作为插件使用者**：下表中的 DSH 版本（精确匹配，不是范围）。`dsh plugin` 负责安装，无需本地 Node 工具链。
 
-| DSH 系列 | 受支持的版本 |
-| -------- | ------------ |
-| `0.2.2`  | `0.2.2-rc.5` |
+| DSH 系列 | 受支持的版本                                           |
+| -------- | ------------------------------------------------------ |
+| `0.3.0`  | `0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4` |
 
-**从源码开发**：Node.js `>=24.9.0`，pnpm `11.25.0`（建议经 corepack 启用）；开发 pin 的 DSH 为 `0.2.2-rc.5`。
+**从源码开发**：Node.js `^24.22.3 || >=26.13.1`，pnpm `11.25.0`（建议经 corepack 启用）；开发 pin 的 DSH 为 `0.3.0-rc.4`。
 
 ## 快速开始
 

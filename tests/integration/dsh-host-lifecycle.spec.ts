@@ -1,5 +1,5 @@
 /**
- * Plugin lifecycle hardening lane (gate G6.1) — REAL DSH 0.2.2-rc.5 `web`
+ * Plugin lifecycle hardening lane (gate G6.1) — REAL DSH 0.3.0-rc.4 `web`
  * profile, in-process boot, no mocked services.
  *
  * Covered here:
@@ -19,7 +19,7 @@
  *      detaches, and the next prompt re-attaches on a new process.
  *  (e-graceful) host restart while a turn runs: `shutdown.shutdown()` is the
  *      graceful path — the turn closes `aborted` BEFORE the log balances, so
- *      `interruptedTurnClosers` has nothing to repair; resume works. The
+ *      upstream `sessionData.open(write)` has nothing to repair; resume works. The
  *      SIGKILL residue variant (`turn/end {kind:'interrupted'}`) is covered
  *      by `dsh-host-crash.spec.ts`, which drives a real `dsh` child process.
  *
@@ -514,8 +514,8 @@ describe('plugin lifecycle hardening (G6.1)', () => {
 
     // Graceful shutdown mid-turn: cordis disposal cancels the agent, the
     // turn closes `aborted`, and the persisted log is BALANCED — so the
-    // resume path's interruptedTurnClosers finds nothing to repair. (The
-    // SIGKILL variant that leaves an open turn is dsh-host-crash.spec.ts.)
+    // sessionData.open(write) repair finds nothing to do. (The SIGKILL
+    // variant that leaves an open turn is dsh-host-crash.spec.ts.)
     const pidBefore = readPid('lc-slow')
     await hosts[0]!.shutdown.shutdown(0)
     hosts.shift()

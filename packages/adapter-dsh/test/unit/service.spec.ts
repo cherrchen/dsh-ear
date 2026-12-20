@@ -20,8 +20,9 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import {
   createFakeCordisContext,
   createFakeLifecycleEnv,
-  createFakePersistenceHandle,
+  createFakeSessionData,
   flush,
+  inboxStateOfSession,
 } from '../support/fakes.ts'
 import { DshIntegrationService } from '../../src/service.ts'
 import { inboxProjectionDefinition } from '../../src/agent/inbox.ts'
@@ -54,17 +55,17 @@ function harness(options: { bindings?: RuntimeBinding[]; ownStore?: boolean } = 
   host.ctx.provide('sessions', env.sessions)
   host.ctx.provide('agents', env.agents)
   host.ctx.provide('sessionPersistence', env.persistence)
+  host.ctx.provide('sessionData', env.sessionData)
   host.ctx.provide('sessionProjections', {
     registered: [] as unknown[],
     handles: [] as { dispose(): Promise<void> }[],
     async register(definition: unknown) {
       this.registered.push(definition)
       const handle = {
-        stateOf: (session: unknown) => (session as { inboxState: unknown }).inboxState,
+        stateOf: (session: unknown) => inboxStateOfSession(session),
         // The real 'inbox' projection state is exactly what the session's
-        // appended `agent/inbox/spliced` events fold to — which the fake
-        // session already maintains on `session.inboxState`.
-        readerFor: (session: unknown) => () => (session as { inboxState: unknown }).inboxState,
+        // appended `agent/inbox/spliced` events fold to.
+        readerFor: (session: unknown) => () => inboxStateOfSession(session),
         async dispose() {},
       }
       this.handles.push(handle)
@@ -124,6 +125,11 @@ describe('DshIntegrationService startup', () => {
     expect(projections.registered[0]).toBe(inboxProjectionDefinition)
     expect(projections.registered[1]).toBe(externalAgentRuntimeProjectionDefinition)
     expect(host.listeners.get('agent/created')).toHaveLength(1)
+    const persistenceTeardown = host.plugins.find(
+      ({ plugin }) => (plugin as { name?: string }).name === 'dsh-ear/session-persistence-teardown',
+    )
+    expect(persistenceTeardown).toBeDefined()
+    expect((persistenceTeardown!.plugin as { inject?: string[] }).inject).toEqual(['sessionPersistence'])
 
     // Only the two active dsh-hosted bindings resume — lazily, through the
     // runtime resume path with attach:'lazy'.
@@ -141,8 +147,8 @@ describe('DshIntegrationService startup', () => {
     const { env, host, service } = harness({
       bindings: [binding('external-bad', { host: 'dsh' }), binding('external-good', { host: 'dsh' })],
     })
-    const originalOpen = env.persistence.open.bind(env.persistence)
-    env.persistence.open = async (id: unknown, access: unknown) => {
+    const originalOpen = env.sessionData.open.bind(env.sessionData)
+    env.sessionData.open = async (id: unknown, access: unknown) => {
       if (String(id) === 'external-bad') throw new Error('persistence gone')
       return originalOpen(id, access)
     }
@@ -365,7 +371,7 @@ describe('DshIntegrationService workspace attach', () => {
   it('leaves a resumed session ungrouped when no workspace owns the cwd', async () => {
     const { env, host, service } = harness({ bindings: [binding('external-nowhere', { host: 'dsh' })] })
     const { resolved } = workspaceRegistry(host, async () => undefined)
-    env.persistence.nextHandle = createFakePersistenceHandle({
+    env.sessionData.nextData = createFakeSessionData({
       id: 'external-nowhere',
       header: { cwd: '/nowhere' },
     })
@@ -392,7 +398,7 @@ describe('DshIntegrationService workspace attach', () => {
         throw new Error('attach boom')
       },
     }))
-    env.persistence.nextHandle = createFakePersistenceHandle({
+    env.sessionData.nextData = createFakeSessionData({
       id: 'external-attach-fail',
       header: { cwd: '/work' },
     })
@@ -411,7 +417,7 @@ describe('DshIntegrationService workspace attach', () => {
       },
     }))
     // The persisted header carries the cwd the session was created with.
-    env.persistence.nextHandle = createFakePersistenceHandle({
+    env.sessionData.nextData = createFakeSessionData({
       id: 'external-ws',
       header: { cwd: '/work' },
     })
@@ -428,7 +434,7 @@ describe('DshIntegrationService workspace attach', () => {
         attached.push(String(id))
       },
     }))
-    env.persistence.nextHandle = createFakePersistenceHandle({
+    env.sessionData.nextData = createFakeSessionData({
       id: 'external-blank-ws',
       header: { cwd: '/work' },
     })
@@ -440,6 +446,39 @@ describe('DshIntegrationService workspace attach', () => {
 })
 
 describe('DshIntegrationService teardown', () => {
+  it('the persistence-dependent child joins the same idempotent live-agent shutdown', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+    })
+    expect(service.liveAgents().size).toBe(1)
+    const mainCleanup = host.effects.at(-1)
+    const persistenceTeardown = host.plugins.find(
+      ({ plugin }) => (plugin as { name?: string }).name === 'dsh-ear/session-persistence-teardown',
+    )
+    expect(persistenceTeardown).toBeDefined()
+
+    // The fake context records nested plugins rather than mounting them;
+    // applying this one is exactly what cordis does when sessionPersistence exists.
+    const apply = (persistenceTeardown!.plugin as { apply(pluginCtx: typeof host.ctx): void }).apply
+    apply(host.ctx)
+    await flush(2)
+    const persistenceCleanup = host.effects.at(-1)
+    expect(persistenceCleanup).toBeDefined()
+    expect(persistenceCleanup).not.toBe(mainCleanup)
+
+    await persistenceCleanup?.()
+    expect(service.liveAgents().size).toBe(0)
+    expect(env.runtimeHandle.detached).toBe(1)
+
+    // The service teardown entered later joins the same shutdown instead of
+    // disposing the agent a second time.
+    await mainCleanup?.()
+    expect(env.runtimeHandle.detached).toBe(1)
+  })
+
   it('disposes live agents, the veto, the projection and leaves a provided store open', async () => {
     const { env, host, service } = harness({ bindings: [binding('external-t', { host: 'dsh' })] })
     await flush(8)
@@ -525,10 +564,10 @@ describe('DshIntegrationService concurrency', () => {
     await teardownPromise
     expect(service.liveAgents().size).toBe(0)
     // The agent was disposed: runtime detached (not closed — the binding
-    // stays active for a later resume), persistence handle released.
+    // stays active for a later resume), Session data released.
     expect(env.runtimeHandle.detached).toBe(1)
     expect(env.runtimeHandle.closed).toBe(0)
-    expect(env.persistence.handles.every((handle) => handle.closed >= 1)).toBe(true)
+    expect(env.sessionData.data.every((handle) => handle.closed >= 1)).toBe(true)
     expect(env.bindings.records.get('external-dc')?.status).toBe('active')
   })
 
@@ -558,7 +597,7 @@ describe('DshIntegrationService concurrency', () => {
     const handle = env.runtime.resumedHandles[0]
     expect(handle?.detached).toBe(1)
     expect(handle?.closed).toBe(0)
-    expect(env.persistence.handles.every((entry) => entry.closed >= 1)).toBe(true)
+    expect(env.sessionData.data.every((entry) => entry.closed >= 1)).toBe(true)
     expect(env.bindings.records.get('external-dr')?.status).toBe('active')
   })
 
@@ -651,7 +690,7 @@ describe('DshIntegrationService concurrency', () => {
     expect(service.liveAgents().size).toBe(0)
   })
 
-  it('a failed create rolls back the agent, persistence handle, runtime session and binding', async () => {
+  it('a failed create rolls back the agent, Session data, runtime session and binding', async () => {
     const { env, service } = harness()
     await flush(8)
     const originalAnnounce = env.agents.announce
@@ -671,7 +710,7 @@ describe('DshIntegrationService concurrency', () => {
     // handle persists the binding closed through onClose like core does.
     expect(env.runtimeHandle.closed).toBe(1)
     expect(env.runtimeHandle.detached).toBe(1)
-    expect(env.persistence.handles.every((handle) => handle.closed >= 1)).toBe(true)
+    expect(env.sessionData.data.every((handle) => handle.closed >= 1)).toBe(true)
     expect(env.bindings.records.get('external-rb')?.status).toBe('closed')
     // The service is not wedged: a later create succeeds once announce works.
     env.agents.announce = originalAnnounce

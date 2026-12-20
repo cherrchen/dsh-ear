@@ -156,7 +156,7 @@ describe('peerDependencies and the allowlist agree', () => {
 
 describe('an installation that cannot be judged', () => {
   it('is incomplete when a required package is absent, and names it', () => {
-    const report = classifyInstallation(reader('0.2.2-rc.5', { '@deepseek-ai/dsh-tools': undefined }))
+    const report = classifyInstallation(reader('0.3.0-rc.4', { '@deepseek-ai/dsh-tools': undefined }))
     expect(report.verdict).toBe('incomplete')
     expect(report.message).toContain('@deepseek-ai/dsh-tools')
   })
@@ -171,36 +171,36 @@ describe('an installation that cannot be judged', () => {
 
 describe('a mixed installation', () => {
   it('is refused when two required packages disagree, and both releases are named', () => {
-    const report = classifyInstallation(reader('0.2.2-rc.5', { '@deepseek-ai/dsh-tools': '0.2.2-rc.4' }))
+    const report = classifyInstallation(reader('0.3.0-rc.4', { '@deepseek-ai/dsh-tools': '0.3.0-rc.3' }))
     expect(report.verdict).toBe('mixed')
-    expect(report.message).toContain('0.2.2-rc.5')
-    expect(report.message).toContain('0.2.2-rc.4')
+    expect(report.message).toContain('0.3.0-rc.4')
+    expect(report.message).toContain('0.3.0-rc.3')
   })
 
   it('is refused when an OPTIONAL package disagrees, not just a required one', () => {
     const report = classifyInstallation(
-      reader('0.2.2-rc.5', { '@deepseek-ai/dsh-agent-instructions': '0.2.2-rc.4' }),
+      reader('0.3.0-rc.4', { '@deepseek-ai/dsh-agent-instructions': '0.3.0-rc.3' }),
     )
     expect(report.verdict).toBe('mixed')
   })
 
   it('reports the inspected inventory so the odd package out is visible', () => {
-    const report = classifyInstallation(reader('0.2.2-rc.5', { '@deepseek-ai/dsh-tools': '0.2.2-rc.4' }))
-    expect(report.message).toContain('@deepseek-ai/dsh-tools 0.2.2-rc.4')
+    const report = classifyInstallation(reader('0.3.0-rc.4', { '@deepseek-ai/dsh-tools': '0.3.0-rc.3' }))
+    expect(report.message).toContain('@deepseek-ai/dsh-tools 0.3.0-rc.3')
   })
 })
 
 describe('an unsupported release', () => {
   it('is refused even when every package agrees on it', () => {
-    const report = classifyInstallation(reader('0.9.9'))
+    const report = classifyInstallation(reader('0.2.2-rc.5'))
     expect(report.verdict).toBe('unsupported')
-    expect(report.release).toBe('0.9.9')
+    expect(report.release).toBe('0.2.2-rc.5')
   })
 
   it('names the installed release, the allowlist, and where to recover', () => {
-    const report = classifyInstallation(reader('0.9.9'))
-    expect(report.message).toContain('0.9.9')
+    const report = classifyInstallation(reader('0.2.2-rc.5'))
     expect(report.message).toContain('0.2.2-rc.5')
+    expect(report.message).toContain('0.3.0-rc.1')
     expect(report.message).toContain('unsupported-dsh-release')
   })
 
@@ -216,7 +216,7 @@ describe('the gate policy', () => {
   })
 
   it('refuses an unsupported installation under enforce, carrying the report', () => {
-    const report = classifyInstallation(reader('0.9.9'))
+    const report = classifyInstallation(reader('0.2.2-rc.5'))
     expect(() => assertSupportedInstallation(report, 'enforce')).toThrowError(DshCompatUnsupportedError)
     try {
       assertSupportedInstallation(report, 'enforce')
@@ -227,25 +227,25 @@ describe('the gate policy', () => {
   })
 
   it('refuses a mixed installation under enforce', () => {
-    const report = classifyInstallation(reader('0.2.2-rc.5', { '@deepseek-ai/dsh-tools': '0.2.2-rc.4' }))
+    const report = classifyInstallation(reader('0.3.0-rc.4', { '@deepseek-ai/dsh-tools': '0.3.0-rc.3' }))
     expect(() => assertSupportedInstallation(report, 'enforce')).toThrow(DshCompatUnsupportedError)
   })
 
   it('still refuses a mixed installation under warn', () => {
-    const report = classifyInstallation(reader('0.2.2-rc.5', { '@deepseek-ai/dsh-tools': '0.2.2-rc.4' }))
+    const report = classifyInstallation(reader('0.3.0-rc.4', { '@deepseek-ai/dsh-tools': '0.3.0-rc.3' }))
     expect(() => assertSupportedInstallation(report, 'warn')).toThrow(DshCompatUnsupportedError)
   })
 
   it('still refuses an incomplete installation under warn', () => {
-    const report = classifyInstallation(reader('0.2.2-rc.5', { '@deepseek-ai/dsh-tools': undefined }))
+    const report = classifyInstallation(reader('0.3.0-rc.4', { '@deepseek-ai/dsh-tools': undefined }))
     expect(() => assertSupportedInstallation(report, 'warn')).toThrow(DshCompatUnsupportedError)
   })
 
   it('lets an unsupported-but-coherent release through under warn, with a marked warning', () => {
-    const report = classifyInstallation(reader('0.9.9'))
+    const report = classifyInstallation(reader('0.2.2-rc.5'))
     const warning = assertSupportedInstallation(report, 'warn')
     expect(warning).toContain(`${COMPAT_ENFORCEMENT_ENV}=warn`)
-    expect(warning).toContain('0.2.2-rc.5')
+    expect(warning).toContain('0.3.0-rc.1')
   })
 })
 

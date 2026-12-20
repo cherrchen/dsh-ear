@@ -35,27 +35,35 @@ import { fileURLToPath } from 'node:url'
  * the upgrade smoke passed on that exact version — a green CI run on an
  * unlisted release is evidence, not authorization.
  */
-export const SUPPORTED_DSH_RELEASES = ['0.2.2-rc.5'] as const
+export const SUPPORTED_DSH_RELEASES = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4'] as const
 
 /** One release this plugin claims to support. */
 export type SupportedDshRelease = (typeof SUPPORTED_DSH_RELEASES)[number]
 
 /**
  * Packages whose absence means this plugin cannot function at all: the agent
- * contract and registry (`dsh-agent`), the session log and its persistence
- * (`dsh-session`, `dsh-session-persistence`), the projection facility the
- * inbox state is registered through (`dsh-session-projection`), the agent
- * scope factory (`dsh-scope`), the durable-domain facility the binding store
- * opens (`dsh-storage-domain`), the Remote decorator surface
- * (`dsh-typert-protocol`), and the tool-dispatch package the contributed-tool
- * surface will mount on (`dsh-tools`).
+ * contract and registry (`dsh-agent`), the session log, its data-access seam,
+ * and its store preparation seam (`dsh-session`, `dsh-session-data`,
+ * `dsh-session-store`), the projection facility the inbox state is
+ * registered through (`dsh-session-projection`), the agent scope factory
+ * (`dsh-scope`), the durable-domain facility the binding store opens
+ * (`dsh-storage-domain`), the Remote decorator surface (`dsh-typert-protocol`),
+ * and the tool-dispatch package the contributed-tool surface will mount on
+ * (`dsh-tools`).
+ *
+ * `dsh-session-persistence` is deliberately NOT here: since 0.3.0 the service
+ * injects `sessionData` rather than the backend, and — exactly like the native
+ * agent loop — a composition without a persistence backend is a legal
+ * memory-only mode (creation works, resume refuses fail-closed). It is an
+ * optional host-service package below.
  */
 export const REQUIRED_CORE_PACKAGES = [
   '@deepseek-ai/dsh-agent',
   '@deepseek-ai/dsh-scope',
   '@deepseek-ai/dsh-session',
-  '@deepseek-ai/dsh-session-persistence',
+  '@deepseek-ai/dsh-session-data',
   '@deepseek-ai/dsh-session-projection',
+  '@deepseek-ai/dsh-session-store',
   '@deepseek-ai/dsh-storage-domain',
   '@deepseek-ai/dsh-tools',
   '@deepseek-ai/dsh-typert-protocol',
@@ -83,6 +91,7 @@ export const OPTIONAL_CORE_PACKAGES = [
   '@deepseek-ai/dsh-client-ui-workspace',
   '@deepseek-ai/dsh-commands',
   '@deepseek-ai/dsh-llm',
+  '@deepseek-ai/dsh-session-persistence',
   '@deepseek-ai/dsh-storage',
   '@deepseek-ai/dsh-util-values',
   '@deepseek-ai/dsh-user-approval',
@@ -127,6 +136,7 @@ export const HOST_SERVICE_PACKAGES = [
   '@deepseek-ai/dsh-client-ui-workspace',
   '@deepseek-ai/dsh-commands',
   '@deepseek-ai/dsh-llm',
+  '@deepseek-ai/dsh-session-persistence',
   '@deepseek-ai/dsh-storage',
   '@deepseek-ai/dsh-util-values',
   '@deepseek-ai/dsh-user-approval',

@@ -98,20 +98,26 @@ export interface RespondToPermissionRequest {
 export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
   static inject = ['externalAgentRuntimeCompat', 'externalAgentDsh']
 
+  /** Construction-time context; `this.ctx` inside a remotely called method can be the caller's shadow. */
+  private readonly hostCtx: Context
+
   constructor(ctx: Context) {
     super(ctx, 'externalAgentRuntimeRemote', { namespace: 'externalAgentRuntime' })
+    this.hostCtx = ctx
   }
 
   /** Expose only picker metadata. Launch arguments and environment stay on the host. */
   @Remote('listAgents')
   listAgents(request: EmptyRequest, signal: AbortSignal) {
     signal.throwIfAborted()
-    return this.ctx.externalAgentDsh.runtime.listAgents().map(({ id, displayName, runtimeId, flavor }) => ({
-      id,
-      displayName,
-      runtimeId,
-      ...(flavor !== undefined ? { flavor } : {}),
-    }))
+    return this.hostCtx.externalAgentDsh.runtime
+      .listAgents()
+      .map(({ id, displayName, runtimeId, flavor }) => ({
+        id,
+        displayName,
+        runtimeId,
+        ...(flavor !== undefined ? { flavor } : {}),
+      }))
   }
 
   /** Probe one definition without creating a session. */
@@ -119,7 +125,7 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
   async probeAgent(request: ProbeAgentRequest, signal: AbortSignal) {
     signal.throwIfAborted()
     try {
-      return await this.ctx.externalAgentDsh.runtime.probeAgent(
+      return await this.hostCtx.externalAgentDsh.runtime.probeAgent(
         brandId<AgentDefinitionId>(request.agentId),
         signal,
       )
@@ -140,7 +146,7 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
   ): Promise<CreateExternalSessionValue> {
     signal.throwIfAborted()
     try {
-      const live = await this.ctx.externalAgentDsh.createSession({
+      const live = await this.hostCtx.externalAgentDsh.createSession({
         agentId: brandId<AgentDefinitionId>(request.agentId),
         cwd: request.cwd,
       })
@@ -154,7 +160,7 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
   @Remote('getBinding')
   async getBinding(request: SessionRefRequest, signal: AbortSignal): Promise<RuntimeBinding> {
     signal.throwIfAborted()
-    const binding = await this.ctx.externalAgentDsh.getBinding(SessionId(request.sessionId))
+    const binding = await this.hostCtx.externalAgentDsh.getBinding(SessionId(request.sessionId))
     if (binding === undefined) {
       throw new RemoteError('external-agent/not-found', `no binding for session "${request.sessionId}"`, {
         sessionId: request.sessionId,
@@ -168,7 +174,7 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
   @Remote('listBindings')
   async listBindings(request: EmptyRequest, signal: AbortSignal) {
     signal.throwIfAborted()
-    return this.ctx.externalAgentDsh.listBindings()
+    return this.hostCtx.externalAgentDsh.listBindings()
   }
 
   /** Runtime-owned configuration options currently advertised. */
@@ -218,7 +224,7 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
   async closeSession(request: SessionRefRequest, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
     try {
-      await this.ctx.externalAgentDsh.closeSession(SessionId(request.sessionId))
+      await this.hostCtx.externalAgentDsh.closeSession(SessionId(request.sessionId))
     } catch (error: unknown) {
       throw toRemoteError(error)
     }
@@ -373,7 +379,7 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
 
   /** The native integration service, or a wire-visible refusal when it is not mounted. */
   private nativeService(): ExternalAgentNativeService {
-    const service = this.ctx.get('externalAgentNative')
+    const service = this.hostCtx.get('externalAgentNative')
     if (service === undefined) {
       throw new RemoteError(
         'gateway/internal',
@@ -391,7 +397,7 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
    * surface first.
    */
   private runtimeHandle(sessionId: string) {
-    const handle = this.ctx.externalAgentDsh.runtime.getSession(brandId<RuntimeSessionId>(sessionId))
+    const handle = this.hostCtx.externalAgentDsh.runtime.getSession(brandId<RuntimeSessionId>(sessionId))
     if (handle === undefined) {
       throw new RemoteError('external-agent/not-found', `no live runtime session "${sessionId}"`, {
         sessionId,

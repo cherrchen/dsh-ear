@@ -10,15 +10,15 @@
 
 ## 这是什么
 
-- **兼容性门禁**：`SUPPORTED_DSH_RELEASES` 精确版本 allowlist（当前 `0.2.2-rc.5`）。安装的 DSH 发行版不在名单内时，门禁行拒绝启动，所有注入 `externalAgentRuntimeCompat` 的行都不会挂载——插件退化为"未安装"，而不是在未验证的上游形状上运行。
+- **兼容性门禁**：`SUPPORTED_DSH_RELEASES` 精确版本 allowlist（当前 `0.3.0` rc.1–rc.4）。安装的 DSH 发行版不在名单内时，门禁行拒绝启动，所有注入 `externalAgentRuntimeCompat` 的行都不会挂载——插件退化为"未安装"，而不是在未验证的上游形状上运行。
 - **宿主服务**提供 `ctx.externalAgentRuntime`。浏览器通过 `/api` 调用 `externalAgentRuntime` 命名空间。
 - **浏览器 client**：`lib/client.js` 以闭包工厂形态交给 Web client-module 装载器；裸包名 loader 行是它被发现的唯一途径。
 
 ## 支持的 DSH 版本
 
-| DSH 系列 | 受支持的版本 |
-| -------- | ------------ |
-| `0.2.2`  | `0.2.2-rc.5` |
+| DSH 系列 | 受支持的版本                                           |
+| -------- | ------------------------------------------------------ |
+| `0.3.0`  | `0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4` |
 
 `pnpm compat:check` 校验 peer 依赖与 allowlist 一致。
 

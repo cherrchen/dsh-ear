@@ -23,6 +23,14 @@
 - 可选包分两类：`RUNTIME_OPTIONAL_PACKAGES`（本插件运行时真正 `import()` 的，checkout 私有树内副本也作证）与 `HOST_SERVICE_PACKAGES`（只作宿主服务/类型消费的，只有落在本仓库私有树之外的副本才作证——workspace 下 dev 副本解析到根 `node_modules/.pnpm`，边界按 `pnpm-workspace.yaml` 向上找到的仓库根判定）。把宿主服务包误判成作证源，会让 `link:` 安装把宿主版本判成 `mixed`（本仓库自己的 devDependencies 被误读成宿主的版本）。
 - 可选 peer 只能动态 `import()`，不能静态值导入；“包没装”与“包装了但求值失败”是两个诊断，不可合一。
 
+## 0.3.0 迁移教训（2026-12-20，ADR-0013）
+
+- **Session 生命周期接缝整体搬迁**：`SessionPreparation` / `appendPluginRecord` / `pluginRecordOf` 在 `@deepseek-ai/dsh-session-store`；`sessions.prepare` 签名变为 `prepare(data, { mode })`，`data` 来自 `@deepseek-ai/dsh-session-data` 的 `ctx.sessionData.create/open`。写所有权、持久日志读取、崩溃修复（interrupted closers 追加）全部内收进 `sessionData.open(write)`——不要再自己调用 `interruptedTurnClosers`；`data.flush()` 必须在 `sessions.enter` 之前（enter 之后持久化后端直接收 live 事件，flush 会写重）。
+- **inbox claim 在 `step/start` 才结算**：只写 `turn/start` 不写 `step/start` 的会话，崩溃恢复后队列输入会被重复驱动；被修复关闭的未开 step 的 claim 要显式恢复（`restoreInterruptedClaims`），否则输入被吞。改 inbox/turn 逻辑时对照上游 `dsh-agent` 的 inbox 投影语义。
+- **Remote 方法里的 `this.ctx` 可能是调用方 shadow**：Typert 远程调用派生的 Context 会遮蔽注入面（上游注释一直如此，0.3.0 组合下真实触发 `gateway/internal`）。需要访问宿主服务的方法必须用**构造期捕获**的 context（本仓库模式：`private readonly hostCtx`），不要用 `this.ctx`。
+- **`dsh-session-store` / `dsh-session-data` 是 0.3.0 起的必需包**（`REQUIRED_CORE_PACKAGES`）：缺失判 `incomplete`，升级矩阵时二者必须同步进 peer/dev pin。
+- **持久化后端反向降为可选**：0.3.0 起服务 inject `sessionData` 而非 `sessionPersistence`——无后端组合是合法 memory-only 模式（创建可用、resume fail-closed），`dsh-session-persistence` 因此从 `REQUIRED_CORE_PACKAGES` 移入 optional/host-service。判断某包归属时看**消费方式**（inject/get 宿主服务 vs 结构必需），不要沿用旧分类。
+
 ## 升级车道
 
 `upgrade.yml` 按周在候选版本上跑完整矩阵，环境变量 `DSH_EAR_COMPAT=warn`：

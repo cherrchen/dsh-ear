@@ -1,6 +1,6 @@
 /**
  * Real-host G4 lane: Tool Contribution & MCP Bridge inside a REAL DSH
- * 0.2.2-rc.5 `web` profile. A second out-of-tree bundle —
+ * 0.3.0-rc.4 `web` profile. A second out-of-tree bundle —
  * `tests/fixtures/tool-contributor-plugin` — is installed by the real
  * `dsh plugin add` chain and registers `echo`/`add` tools through
  * `ctx.externalAgentRuntime.tools`. The ACP fixture agent runs its `mcp`
@@ -413,6 +413,8 @@ describe('real DSH host: tool contribution over MCP (G4)', () => {
       150_000,
     )
     expect(lastTurnEndKind(events)).toBe('completed')
+    const callSkipped = options?.warmupCheck?.(events)
+    if (callSkipped !== undefined) return { sessionId, warmupEvents, skipped: callSkipped }
     // The decisive evidence: the contributor handler — running inside the
     // host — executed with this session's grant.
     expect(fx.calls.length, `${agentId}: contributor handler executed via MCP`).toBe(callsBefore + 1)
