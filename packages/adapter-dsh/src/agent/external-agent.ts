@@ -260,11 +260,16 @@ export class ExternalAgent implements Agent {
     const keepInbox = options?.keepInbox === true
     if (!keepInbox) this.inboxImpl.clear()
     if (this.maintenance !== undefined) this.maintenance.abort.abort()
+    // The abort cause belongs to the HOST turn, not the runtime one: record
+    // it whenever a host turn is open — even when the input never left the
+    // runtime queue (the lazy re-attach window), where there is nothing to
+    // cancel on the wire but the phantom turn still closes aborted with
+    // this cause.
+    if (this.activeTurn !== undefined && this.pendingCancelCause === undefined) {
+      this.pendingCancelCause = cancelCauseFor(cause)
+    }
     const state = this.deps.runtime.snapshot().state
     if (state === 'running' || state === 'starting') {
-      if (this.activeTurn !== undefined && this.pendingCancelCause === undefined) {
-        this.pendingCancelCause = cancelCauseFor(cause)
-      }
       void this.deps.runtime.cancel({ clearQueue: !keepInbox }).catch((error: unknown) => {
         this.deps.hostCtx.logger.warn(`external agent "${this.id}": runtime cancel failed: ${String(error)}`)
       })
@@ -645,11 +650,24 @@ export class ExternalAgent implements Agent {
     for (;;) {
       if (this.disposing) {
         // Disposing: steering is moot (the inbox was cleared and the runtime
-        // was asked to cancel). `turn.ended` is guaranteed — cancel,
-        // completion, failure and process exit all emit it before `detach()`
-        // runs — so wait for it and let `turnEndReasonFor` record the honest
-        // `aborted` close instead of a spurious `error`.
-        return this.waitTurnEnd(expected)
+        // was asked to cancel). A turn the runtime started always ends —
+        // cancel, completion, failure and process exit all emit it before
+        // `detach()` runs, and `waitTurnEnd` replays an end that already
+        // arrived — so when one is or was running, wait for it and let
+        // `turnEndReasonFor` record the honest `aborted` close instead of a
+        // spurious `error`. `running` with a queued input means that input
+        // started by now, so the same guarantee applies.
+        if (expected !== undefined || this.deps.runtime.snapshot().state === 'running') {
+          return this.waitTurnEnd(expected)
+        }
+        // No turn is running: the input never left the runtime queue (the
+        // lazy re-attach was still in flight) and the dispose-time cancel
+        // already discarded the queue, so no `turn.ended` can ever arrive —
+        // waiting would deadlock the teardown against the waiter rejection
+        // that only runs after the driver settles. The phantom host turn
+        // (`turn/start` was written optimistically at submit) closes as
+        // cancelled, which is exactly what happened to the input.
+        return { kind: 'cancelled' }
       }
       const ended = this.waitTurnEnd(expected).then(
         (outcome) => ({ kind: 'ended' as const, outcome }),

@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { brandId, isRuntimeError, RuntimeError } from '@dsh-ear/contracts'
-import type { InputId, PermissionRequestId, TurnId } from '@dsh-ear/contracts'
+import type { InputId, PermissionRequestId, SubmitReceipt, TurnId } from '@dsh-ear/contracts'
 import type { SessionEventInput } from '@deepseek-ai/dsh-session'
 import {
   createFakeCordisContext,
@@ -643,6 +643,35 @@ describe('ExternalAgent dispose', () => {
     expect(runtime.detached).toBe(1)
     // The open turn was closed as aborted with the disposed cause, never
     // left dangling and never recorded as a spurious error.
+    const ends = turnEnds(appended)
+    expect(ends).toHaveLength(1)
+    expect(ends[0]?.reason).toEqual({ kind: 'aborted', reason: { kind: 'disposed' } })
+  })
+
+  it('dispose with the input still queued in the runtime (lazy re-attach window) does not deadlock', async () => {
+    const { agent, runtime, appended } = harness()
+    // The lazy resume window: the driver submits before the re-attach
+    // completes, the runtime parks the input without starting a turn, and
+    // the driver waits for a `turn.ended` that — once the dispose-time
+    // cancel discards the runtime queue — can never arrive.
+    runtime.state = 'detached'
+    runtime.submit = async (content, options) => {
+      runtime.submits.push({ content, options })
+      return {
+        inputId: brandId<InputId>('in-queued'),
+        disposition: 'queued',
+      } satisfies SubmitReceipt
+    }
+    agent.followup(textMessage('post-restart prompt'))
+    await flush(4)
+    expect(runtime.submits).toHaveLength(1)
+
+    // The teardown must not wait for the impossible turn end: dispose
+    // settles, and the phantom host turn (its `turn/start` was written
+    // optimistically at submit time) closes aborted with the disposed cause
+    // instead of dangling open.
+    await agent.dispose()
+    expect(runtime.detached).toBe(1)
     const ends = turnEnds(appended)
     expect(ends).toHaveLength(1)
     expect(ends[0]?.reason).toEqual({ kind: 'aborted', reason: { kind: 'disposed' } })
