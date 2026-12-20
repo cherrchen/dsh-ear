@@ -19,7 +19,7 @@ allowBuilds:
   node-pty: true
   protobufjs: false
 
-# No minimumReleaseAgeExclude entries: the pinned DSH release (0.2.2-rc.5) and
+# No minimumReleaseAgeExclude entries: the pinned DSH release (0.3.0-rc.4) and
 # its dependency tree are all well past pnpm's default one-day release-age
 # gate, so nothing needs an allowance today. When a fresher release is pinned,
 # its promotion commit adds the entries it needs — never speculatively.

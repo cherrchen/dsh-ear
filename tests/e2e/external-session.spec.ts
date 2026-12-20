@@ -706,8 +706,14 @@ test('host restart: the external session reopens and continues', async ({ page }
   await shot(page, 'e2e-14-after-restart')
 
   await sendPrompt(page, 'one more turn after restart')
+  // `.last()` cannot wait for the post-restart turn here: the reopened
+  // history already renders one `stays green` message from the first turn,
+  // so `.last()` resolves to it instantly and the assertion passes before
+  // the new turn even starts — letting the afterAll shutdown race the
+  // in-flight lazy re-attach. `.nth(1)` waits for the SECOND rendering of
+  // the phrase, which only the completed post-restart turn produces.
   await expect(
-    page.locator('[data-chat-flow-kind="external-message"]').filter({ hasText: 'stays green' }).last(),
+    page.locator('[data-chat-flow-kind="external-message"]').filter({ hasText: 'stays green' }).nth(1),
   ).toBeVisible({ timeout: 40_000 })
   await shot(page, 'e2e-15-restart-turn')
 })

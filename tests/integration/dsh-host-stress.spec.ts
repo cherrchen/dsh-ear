@@ -1,6 +1,6 @@
 /**
  * Resource-leak & concurrency stress lane (gate G6.2) — REAL DSH
- * 0.2.2-rc.5 `web` profile, in-process boot, no mocked services.
+ * 0.3.0-rc.4 `web` profile, in-process boot, no mocked services.
  *
  * Drives the plugin's whole surface at once and then accounts for what is
  * left behind:

@@ -1,5 +1,5 @@
 /**
- * Plugin-absent window lane (gate G6.1c) — REAL DSH 0.2.2-rc.5 `web`
+ * Plugin-absent window lane (gate G6.1c) — REAL DSH 0.3.0-rc.4 `web`
  * profile, in-process boot.
  *
  * `dsh plugin remove` drops the bundle from `dsh.profile.bundles`; the next
@@ -230,7 +230,16 @@ describe('plugin-absent window after `dsh plugin remove` (G6.1c)', () => {
     const summary = list.items.find((item) => item.sessionId === externalSessionId)
     expect(summary, 'external session still listed').toBeDefined()
     expect(summary?.agentAvailable).toBe(false)
-    expect(summary?.blank).toBe(false)
+    // `blank` is intentionally NOT asserted on the cold-list row: upstream's
+    // session-projection cache documents its rows as "possibly stale but
+    // never wrong" with fail-soft writes — the zero-I/O list read serves
+    // exactly the last checkpoint that happened to land (creation-time rows
+    // still carry `blank: true`, a missing row falls back to `false`). Which
+    // write survived the first boot's shutdown is host-timing dependent (CI
+    // macOS observed a stale `true` row; faster hosts usually observe the
+    // fallback `false`), so the list value is not a contract. The exact
+    // blankness contract is asserted through the projections read below,
+    // which folds the persisted log itself.
     console.log(`[host-absent] list entry: ${JSON.stringify(summary)}`)
 
     const projections = (await sc.projections({ sessionId: externalSessionId }, sig())) as {
@@ -239,5 +248,13 @@ describe('plugin-absent window after `dsh plugin remove` (G6.1c)', () => {
     } | null
     console.log(`[host-absent] agentPreset projection: ${JSON.stringify(projections?.values?.agentPreset)}`)
     expect(projections?.values?.agentPreset).toBe('dsh-ear')
+    // The exact read path: `sc.projections` opens the log and folds it
+    // through the registered projection definitions (plugin records are
+    // ignorable, so the absent window does not disturb the fold). One
+    // `turn/start` is persisted, and `blank` flips false at the first
+    // `turn/start` monotonically — so the exact fold is deterministically
+    // non-blank regardless of what the list cache row happened to hold.
+    const listMetadata = projections?.values?.sessionListMetadata as { blank?: boolean } | undefined
+    expect(listMetadata?.blank, 'exact fold: one turn/start persisted → not blank').toBe(false)
   }, 300_000)
 })

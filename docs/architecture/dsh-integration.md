@@ -6,9 +6,9 @@
 
 ## 1. 定位与边界
 
-- `adapter-dsh` 实现 DSH 公开 `Agent` 合同的 `ExternalAgent`，内部委托 core `RuntimeSessionHandle`；不运行模型循环，绝不写 `step/*`、`assistant/*`、`tool/*`、`request/*`、`model/selection` 事件。
+- `adapter-dsh` 实现 DSH 公开 `Agent` 合同的 `ExternalAgent`，内部委托 core `RuntimeSessionHandle`；不运行模型循环。每次 Harness 提交写一对 `step/start` + `step/end`（0.3.0 起 inbox claim 在 `step/start` 结算——不写 step 的会话崩溃恢复后输入会被重复驱动）；`assistant/*`、`tool/*`、`request/*`、`model/*`（除虚拟路由的 `model/selection`）事件仍绝不写。
 - `adapter-dsh` 只依赖 `@dsh-ear/contracts` 与 `@dsh-ear/core`（架构规则）；`@agentclientprotocol/sdk` 只在 `adapter-acp`。`packages/plugin` 是唯一组合根：`service.ts` 的 `apply` 创建 `createRuntimeService({ runtimes: [createAcpRuntime()] })`、`openBindingStore`，然后 `ctx.plugin(DshIntegrationService)` 与 `ctx.plugin(ExternalAgentRuntimeRemoteService)`。`cordis.patch.yml` 三行不变（compat 门禁 → service → client 锚点）；service 行 `config.agents[]` 声明外部 Agent 定义（默认空）。
-- `DshIntegrationService`（service key `externalAgentDsh`）inject `agents` / `sessions` / `sessionPersistence` / `sessionProjections` / `storageDomain` / `externalAgentRuntimeCompat`；Remote namespace `externalAgentRuntime`（service `externalAgentRuntimeRemote`）inject compat + `externalAgentDsh`。
+- `DshIntegrationService`（service key `externalAgentDsh`）inject `agents` / `sessions` / `sessionData` / `sessionProjections` / `tools` / `systemPrompt` / `storageDomain` / `externalAgentRuntimeCompat`（0.3.0 起 `sessionData` 取代 `sessionPersistence` 成为数据接缝。`tools`/`systemPrompt` 不是功能依赖——0.3.0 源码核实本插件的事件集与生命周期没有任何代码路径触及它们——而是**在场门禁 + 顺序契约**：缺这两个注册表的 profile 不启动本服务（fail-closed）；启动顺序保证 eager 冷恢复的 `agent/created` 公告晚于两个注册表初始化，依赖它们的 per-agent 监听器不会漏掉恢复出的 agent；卸载顺序保证本服务先于它们卸载，其下游监听器在活会话拆除写入期间仍在场，与原生 `AgentLoop` 的 inject 对齐。可选的 `sessionPersistence` 后端不能 inject，改由一个声明该依赖的子插件把拆除钩子挂进正确顺序）；Remote namespace `externalAgentRuntime`（service `externalAgentRuntimeRemote`）inject compat + `externalAgentDsh`。
 
 ## 2. 创建事务（插件自有，ADR-0004 决策 2）
 
@@ -17,33 +17,33 @@
 **create**（`createExternalSession`）：
 
 1. `runtime.createSession({ agentId, cwd, sessionId: 'external-<uuid>', host: { kind: 'dsh', ref } })`——先建 runtime 会话，此时无 DSH 副作用；create 默认 eager attach，即 ACP 进程在此启动；
-2. `sessions.prepare(id, { meta: { cwd, agentPreset: EXTERNAL_SESSION_AGENT_PRESET } })`——`agentPreset` 写入**刻意未注册的哨兵 id**（`dsh-ear`，见 §5）；
-3. `sessionPersistence.create(header)` 取写句柄；
-4. `initialize`：构造 `ExternalAgent`（订阅 runtime 事件、建 agent 作用域与 inbox）→ `sessions.enter` → `sessions.announce` → `agents.enter` → `agents.announce(agent, 'startup')` → `records.markBound(binding)`；
-5. 任一失败逆序回滚（agent detach → session detach → handle close → agent dispose → scope dispose），并 `runtime.close()`（binding → `closed`）。
+2. `sessionData.create(id, { cwd, agentPreset: EXTERNAL_SESSION_AGENT_PRESET })`（0.3.0 接缝，`@deepseek-ai/dsh-session-data`）——创建 Session 数据并（持久化后端在场时）取得写所有权；`agentPreset` 写入**刻意未注册的哨兵 id**（`dsh-ear`，见 §5）；
+3. `sessions.prepare(data, { mode: 'create' })`；
+4. `initialize`：构造 `ExternalAgent`（订阅 runtime 事件、建 agent 作用域与 inbox）→ `data.flush()`（构造期 seed 必须先落库——enter 之后持久化后端直接收 live 事件，再 flush 会写重）→ `sessions.enter` → `sessions.announce` → `agents.enter` → `agents.announce(agent, 'startup')` → `records.markBound(binding)`；
+5. 任一失败逆序回滚（agent dispose → scope dispose → `data.close()` → agent/session detach），并 `runtime.close()`（binding → `closed`）。
 
 **resume**（`resumeExternalSession`，冷恢复路径）：
 
 1. binding store 查 binding（无 → `NOT_FOUND`）；
 2. `runtime.resumeSession(id, { attach: 'lazy' })`——校验 binding 并返回 detached 句柄，**不启动 Harness 进程**；
-3. `sessionPersistence.open(id, 'write')` → `read(0)` → `interruptedTurnClosers` 追加崩溃修复 → `sessions.prepare(id, { seed, meta, inheritedEventCount, eventState })`；
-4. 同一 `initialize`（source `'resume'`）。失败时 handle/runtime detach，binding 保持 `active` 供重试，未登记窗口由 veto 保护。
+3. 无 `sessionPersistence` 后端即失败关闭（detach runtime）；`sessionData.open(id, { mode: 'write' })`——**读取持久日志、interrupted turn 崩溃修复与修复事件的落库全部由上游在这一步内完成**（插件不再自己调用 `interruptedTurnClosers`）→ `sessions.prepare(data, { mode: 'restore' })` → `data.flush()`；
+4. 同一 `initialize`（source `'resume'`），announce 后 `restoreInterruptedClaims()` 恢复被崩溃修复关闭的未开 step 的 inbox claim。失败时 data close/runtime detach，binding 保持 `active` 供重试，未登记窗口由 veto 保护。
 
-**dispose**（host 关闭 / 插件卸载）：`agent.dispose()`（停 driver → runtime `detach()`，**不断开 binding**）→ agents detach → sessions remove → handle close → scope dispose。原生会话因此在宿主重启后可由插件重新登记。
+**dispose**（host 关闭 / 插件卸载）：`agent.dispose()`（停 driver → runtime `detach()`，**不断开 binding**）→ scope dispose → `data.close()`（drain 已路由进写句柄的事件）→ agents detach → sessions remove。原生会话因此在宿主重启后可由插件重新登记。服务级拆除经 `shutdownLiveAgents` 幂等汇合：服务自身卸载路径与依赖可选持久化后端的子插件共用同一 shutdown，保证持久化后端的 `session/event` 监听还在挂载时活会话已完成拆除写入。
 
 ## 3. ExternalAgent 与回合驱动
 
 实现于 `agent/external-agent.ts`、`agent/inbox.ts`、`agent/outcomes.ts`、`agent/content.ts`、`agent/model.ts`。
 
 - **DSH inbox 即队列**：`followup` / `send` → `inbox.splice('next-turn', …)` + wake；driver 每次至多认领一个 next-turn 消息，runtime 侧队列因此不超过在飞 submit。`steer` 要求 runtime 协商支持 steering，否则抛 `UNSUPPORTED`（绝不静默转排队）；`inject` 恒 `UNSUPPORTED`；`cancel(cause, { keepInbox })` → 按 keepInbox 清 inbox + `runtime.cancel({ clearQueue: !keepInbox })`；`whenIdle` = phase idle + 无 maintenance + inbox 空 + runtime 非 running/starting；`runMaintenance` 仅在空闲时执行宿主任务（本框架不内建维护动作）。
-- **回合**：`turn/start { turn }` + `user/message`（真实被接纳输入，`surfaceOp: 'append'`）→ `runtime.submit(input, { mode: 'queue' })` → 等 runtime `turn.ended`（期间 next-step 消息按 steering 送入运行中 Turn）→ `turn/end { turn, reason }`。reason 由 `turnEndReasonFor` 映射：completed→`completed`；cancelled→`aborted`+cancelCause；failed/refused/max-turn-requests→`error`；max-tokens→`max-tokens`；精确 runtime outcome 另存 `plugin:…/turn` 记录。
+- **回合**：`turn/start { turn }` → `step/start { turn, step: 1 }` + `user/message`（真实被接纳输入，`surfaceOp: 'append'`）→ `runtime.submit(input, { mode: 'queue' })` → 等 runtime `turn.ended`（期间 next-step 消息按 steering 送入运行中 Turn）→ `step/end` + `turn/end { turn, reason }`。一次 Harness 提交即外部 Agent 的单 step 边界。submit 前到达的 cancel 在 submit 解析后重放（attach 期无活动 harness turn，提前 cancel 是 no-op）。reason 由 `turnEndReasonFor` 映射：completed→`completed`；cancelled→`aborted`+cancelCause；failed/refused/max-turn-requests→`error`；max-tokens→`max-tokens`；精确 runtime outcome 另存 `plugin:…/turn` 记录。
 - **inbox 持久化**：`agent/inbox/spliced` 是 inbox 的持久载体；`inboxProjectionDefinition`（key `'inbox'`，stateVersion 1）经 `ctx.sessionProjections.register` 注册，原生队列 UI/编辑/移除直接作用于它。
 - **模型隔离**：`model.current()` 恒 `undefined`（避免伪造 provider 触发原生 `ctx.llm` 查询）；`model.select()` 抛 `UNSUPPORTED`——模型权威属于外部 Runtime（AD-08 / ADR-0004 决策 5）。
 - **状态**：`status` 由 driver phase 驱动（`idle`/`running`），`agent/status` 照常经 `agentEvents` 派发。
 
 ## 4. 事件与插件记录
 
-- 原生 Session 事件只写真值：`turn/start`、`user/message`、`turn/end`、`agent/inbox/spliced`。
+- 原生 Session 事件只写真值：`turn/start`、`step/start`、`user/message`、`step/end`、`turn/end`、`agent/inbox/spliced`。
 - 外部输出经 `SessionRecordWriter`（`persistence/plugin-records.ts`——**唯一**调用 `appendPluginRecord` 的模块，ADR-0007 受限依赖）写为 `plugin:dsh-ear/<kind>` ignorable 记录，共七种：
   - `output`：message/reasoning delta（同 merge key 合并，约 250 ms 或边界冲刷，记录带 `stream` id）、`tool.observed`、`plan.updated`；
   - `turn`：runtime `turn.ended` 的精确 outcome；

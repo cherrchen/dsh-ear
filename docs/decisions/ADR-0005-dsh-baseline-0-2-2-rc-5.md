@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Superseded by [ADR-0013](./ADR-0013-dsh-baseline-0-3-0.md)（2026-12-20，基线迁移至 `0.3.0` rc.1–rc.4，`0.2.2-rc.5` 移出支持矩阵）。本文保留为当时决策的历史记录。
 
 ## Date
 

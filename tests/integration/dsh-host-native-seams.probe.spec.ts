@@ -1,5 +1,5 @@
 /**
- * B0 native-seams probes (evidence-only): boots a REAL DSH 0.2.2-rc.5 `web`
+ * B0 native-seams probes (evidence-only): boots a REAL DSH 0.3.0-rc.4 `web`
  * profile in-process — same machinery as `dsh-host.spec.ts` — with this
  * plugin plus the `tests/fixtures/native-seams-plugin` bundle installed by
  * the real `dsh plugin --profile web add` chain. No DSH service is mocked.
@@ -75,6 +75,10 @@ function seams(ctx: unknown): any {
 
 function defaults(ctx: unknown): any {
   return service(ctx, 'agentDefaultModel')
+}
+
+function modelController(ctx: unknown): any {
+  return service(ctx, 'modelController')
 }
 
 function sameSelection(
@@ -164,7 +168,7 @@ describe('B0 native-seams probes on a real DSH host', () => {
     const modelDefaults = defaults(ctx)
     expect(state, 'earNativeSeams service provided by the fixture plugin').toBeDefined()
 
-    const catalog = (await sc.modelCatalog()) as {
+    const catalog = (await modelController(ctx).catalog()) as {
       default: unknown
       routableProviders: string[]
       groups: { id: string; name: string; models: { id: string; name: string }[] }[]

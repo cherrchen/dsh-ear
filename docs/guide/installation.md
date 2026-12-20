@@ -4,7 +4,8 @@
 
 ## 1. 前置条件
 
-- **DSH `0.2.2-rc.5`（精确版本）**：支持矩阵是精确 allowlist，不是范围。宿主版本不在清单上、或若干 `@deepseek-ai/dsh-*` 包混装了不同版本时，插件的宿主行**不会启动**，组合退化为"没装这个插件"（门禁只打一条日志说明，见[故障排查：不支持的 DSH 版本](../troubleshooting/unsupported-dsh-release.md)）。
+- **DSH `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4`（精确版本）**：支持矩阵是精确 allowlist，不是范围。宿主版本不在清单上、或若干 `@deepseek-ai/dsh-*` 包混装了不同版本时，插件的宿主行**不会启动**，组合退化为"没装这个插件"（门禁只打一条日志说明，见[故障排查：不支持的 DSH 版本](../troubleshooting/unsupported-dsh-release.md)）。
+- **从 0.2.x 迁移**：`0.2.2-rc.5` 已不在支持矩阵（ADR-0013）。仍在 DSH 0.2.x 上的宿主升级插件后会被门禁判为 `unsupported`——要么先把 DSH 升到 `0.3.0` rc 系列，要么留在旧版插件。已持久化的外部会话日志本身不受影响（格式限制 `KNOWN_SESSION_EVENT_TYPES` 与 ignorable 语义在 0.3.0 未变），DSH 升级后插件照常恢复。
 - **`web` profile**：客户端 UI（会话列表徽标、配置弹窗、原生审批面板）只在 web 客户端存在；宿主半部在任意 profile 都能跑，但没有浏览器入口时只能走 Remote/`ctx.externalAgentRuntime`。
 - **Agent CLI 已安装并可登录**：本插件不管理 Harness 的凭据；`devin` / `opencode` / `agy` 等命令必须在 PATH 上且其自身登录态有效。未安装的候选见兼容矩阵 §1。
 

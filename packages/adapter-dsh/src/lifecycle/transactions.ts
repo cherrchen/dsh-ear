@@ -2,11 +2,12 @@
  * Plugin-owned creation/resume transactions (ADR-0004 decision 2), mirroring
  * the public steps of the native agent-loop transaction without the loop:
  *
- * create: `sessions.prepare` → `sessionPersistence.create` → initialize
- *   (`sessions.enter/announce` → `agents.enter/announce`)
- * resume: `sessionPersistence.open('write')` → `read` →
- *   `interruptedTurnClosers` append → `sessions.prepare(seed+meta)` → same
- *   initialize with `source: 'resume'`.
+ * create: `sessionData.create` → `sessions.prepare(data, create)` → initialize
+ *   (`data.flush` → `sessions.enter/announce` → `agents.enter/announce`)
+ * resume: require a mounted persistence backend → `sessionData.open(write)`
+ *   (read + interrupted-turn repair owned by upstream) →
+ *   `sessions.prepare(data, restore)` → `data.flush` → same initialize with
+ *   `source: 'resume'`.
  *
  * Every step uses package-entry exports only. Rollback runs in reverse and
  * never leaves a half-published session or agent.
@@ -14,14 +15,11 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentRegistry, ModelSelection, SessionStartSource } from '@deepseek-ai/dsh-agent'
-import { SessionId, interruptedTurnClosers, SessionPreparation } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionStore } from '@deepseek-ai/dsh-session'
-import type {
-  SessionPersistence,
-  SessionHandle as PersistenceHandle,
-} from '@deepseek-ai/dsh-session-persistence'
+import type { SessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
+import { SessionPreparation } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import type { InboxState } from '@deepseek-ai/dsh-agent'
 import type { Scope } from '@deepseek-ai/dsh-scope'
 import { randomUUID } from 'node:crypto'
 import { RuntimeError } from '@dsh-ear/contracts'
@@ -33,6 +31,7 @@ import type {
   RuntimeSessionId,
 } from '@dsh-ear/contracts'
 import { ExternalAgent } from '../agent/external-agent.ts'
+import type { InboxProjectionState } from '../agent/inbox.ts'
 import { applyHarnessSelection } from '../agent/harness-selection.ts'
 import { SessionRecordWriter } from '../persistence/plugin-records.ts'
 import type { OpenedBindingStore } from '../persistence/binding-store.ts'
@@ -42,9 +41,9 @@ export interface LifecycleDeps {
   readonly hostCtx: Context
   readonly sessions: SessionStore
   readonly agents: AgentRegistry
-  readonly persistence: SessionPersistence | undefined
+  readonly sessionData: SessionDataService
   readonly bindings: OpenedBindingStore
-  readonly inboxHandle: ProjectionHandle<InboxState>
+  readonly inboxHandle: ProjectionHandle<InboxProjectionState>
   readonly runtime: ExternalAgentRuntimeApi
   /**
    * Declared virtual model ids per provider id (Phase B). Absent when the
@@ -66,7 +65,7 @@ export interface LiveExternalAgent {
   readonly session: Session
   readonly runtime: RuntimeSessionHandle
   readonly binding: RuntimeBinding
-  /** Ordered teardown: agent → registries → persistence → scope. */
+  /** Ordered teardown: agent → scope → Session data close → registries. */
   dispose(): Promise<void>
 }
 
@@ -150,27 +149,30 @@ async function publishCreated(
     modelSelection?: ModelSelection
   },
 ): Promise<LiveExternalAgent> {
-  const session = deps.sessions.prepare(request.sessionId, {
-    meta: { cwd: request.cwd, agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
+  const binding = await requireBinding(deps, request.sessionId)
+  const data = await deps.sessionData.create(request.sessionId, {
+    cwd: request.cwd,
+    agentPreset: EXTERNAL_SESSION_AGENT_PRESET,
   })
-  using _preparation = SessionPreparation.create(session)
-  const handle = await createHandle(deps, session)
+  let session: Session
   try {
-    return await initialize(deps, {
-      session,
-      handle,
-      runtime: request.runtime,
-      source: 'startup',
-      agentDefinitionId: request.agentId,
-      binding: await requireBinding(deps, request.sessionId),
-      ...(request.modelSelection === undefined
-        ? {}
-        : { modelSelection: request.modelSelection, writeModelSelection: true }),
-    })
+    session = deps.sessions.prepare(data, { mode: 'create' })
   } catch (error: unknown) {
-    await handle?.close().catch(() => {})
+    await data.close().catch(() => {})
     throw error
   }
+  using preparation = SessionPreparation.create(session)
+  return await initialize(deps, {
+    session: preparation.session,
+    data,
+    runtime: request.runtime,
+    source: 'startup',
+    agentDefinitionId: request.agentId,
+    binding,
+    ...(request.modelSelection === undefined
+      ? {}
+      : { modelSelection: request.modelSelection, writeModelSelection: true }),
+  })
 }
 
 async function requireBinding(deps: LifecycleDeps, sessionId: SessionId): Promise<RuntimeBinding> {
@@ -181,20 +183,12 @@ async function requireBinding(deps: LifecycleDeps, sessionId: SessionId): Promis
   return binding
 }
 
-async function createHandle(deps: LifecycleDeps, session: Session): Promise<PersistenceHandle | undefined> {
-  const persistence = deps.persistence
-  if (persistence === undefined) return undefined
-  return persistence.create(session.header, {
-    inheritedEventCount: session.inheritedEventCount,
-  })
-}
-
 /**
- * Re-attach one persisted external session: runtime resume (lazy) →
- * persistence write ownership → read + crash repair → prepare(seed) →
- * initialize with `source: 'resume'`. Failures detach the runtime handle and
- * leave the binding `active` so a later attempt can retry; the fail-closed
- * veto covers the unregistered window.
+ * Re-attach one persisted external session: runtime resume (lazy) → mounted
+ * persistence check → Session data write ownership (upstream-owned read and
+ * crash repair) → prepare(restore) → initialize with `source: 'resume'`.
+ * Failures detach the runtime handle and leave the binding `active` so a later
+ * attempt can retry; the fail-closed veto covers the unregistered window.
  */
 export async function resumeExternalSession(
   deps: LifecycleDeps,
@@ -207,46 +201,45 @@ export async function resumeExternalSession(
   const runtime = await deps.runtime.resumeSession(sessionId as unknown as RuntimeSessionId, {
     attach: 'lazy',
   })
-  const persistence = deps.persistence
-  if (persistence === undefined) {
+  if (deps.hostCtx.get('sessionPersistence') === undefined) {
     await runtime.detach().catch(() => {})
     throw new Error(`cannot resume external session "${sessionId}": session persistence is not configured`)
   }
-  let handle: PersistenceHandle | undefined
+  let data: SessionData | undefined
+  let preparation: SessionPreparation | undefined
+  let handedOff = false
   try {
-    handle = await persistence.open(sessionId, 'write')
-    const coldRead = await handle.read(0)
-    const persisted = coldRead.events
-    const closers = interruptedTurnClosers(persisted)
-    if (closers.length > 0) await handle.append(closers)
-    const session = deps.sessions.prepare(sessionId, {
-      seed: [...persisted, ...closers],
-      meta: structuredClone(handle.header),
-      inheritedEventCount: handle.inheritedEventCount,
-      eventState: coldRead.eventState,
-    })
-    using _preparation = SessionPreparation.create(session)
+    data = await deps.sessionData.open(sessionId, { mode: 'write' })
+    const persisted = await data.readEvents()
+    const selection = lastModelSelection(persisted)
+    preparation = SessionPreparation.create(deps.sessions.prepare(data, { mode: 'restore' }))
+    await data.flush()
+    const owned = data
+    data = undefined
+    handedOff = true
     return await initialize(deps, {
-      session,
-      handle,
+      session: preparation.session,
+      data: owned,
       runtime,
       source: 'resume',
       agentDefinitionId: binding.agentDefinitionId,
       binding,
-      ...(lastModelSelection(persisted) === undefined
-        ? {}
-        : { modelSelection: lastModelSelection(persisted) as ModelSelection }),
+      ...(selection === undefined ? {} : { modelSelection: selection }),
     })
   } catch (error: unknown) {
-    await handle?.close().catch(() => {})
-    await runtime.detach().catch(() => {})
+    if (!handedOff) {
+      await data?.close().catch(() => {})
+      await runtime.detach().catch(() => {})
+    }
     throw error
+  } finally {
+    preparation?.[Symbol.dispose]()
   }
 }
 
 interface InitializeOptions {
   readonly session: Session
-  readonly handle: PersistenceHandle | undefined
+  readonly data: SessionData
   readonly runtime: RuntimeSessionHandle
   readonly source: SessionStartSource
   readonly agentDefinitionId: AgentDefinitionId
@@ -267,32 +260,40 @@ function lastModelSelection(events: readonly { type: string; data: unknown }[]):
 }
 
 /**
- * The shared publication tail: construct the agent, enter+announce the
- * session, enter+announce the agent. Rollback runs in reverse order.
+ * The shared publication tail: construct the agent, flush the constructor
+ * suffix, enter+announce the session, enter+announce the agent. Rollback runs
+ * in reverse order and closes the Session data exactly once.
  */
 async function initialize(deps: LifecycleDeps, options: InitializeOptions): Promise<LiveExternalAgent> {
-  const { session, handle, runtime, source } = options
-  const lastTurn = deps.agents.turnBoundaryOf(session).lastTurn
-  const records = new SessionRecordWriter(session)
-  const agent = new ExternalAgent({
-    hostCtx: deps.hostCtx,
-    session,
-    runtime,
-    agentDefinitionId: options.agentDefinitionId,
-    lastTurn,
-    readInbox: deps.inboxHandle.readerFor(session),
-    records,
-    ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
-    ...(deps.declaredModels === undefined ? {} : { declaredModels: deps.declaredModels }),
-    ...(deps.handoff === undefined ? {} : { handoff: deps.handoff }),
-  })
+  const { session, data, runtime, source } = options
+  let agent: ExternalAgent | undefined
   let detachSession: (() => void) | undefined
   let detachAgent: (() => void) | undefined
   let scope: Scope | undefined
   try {
+    const lastTurn = deps.agents.turnBoundaryOf(session).lastTurn
+    const records = new SessionRecordWriter(session)
+    agent = new ExternalAgent({
+      hostCtx: deps.hostCtx,
+      session,
+      runtime,
+      agentDefinitionId: options.agentDefinitionId,
+      lastTurn,
+      readInbox: deps.inboxHandle.readerFor(session),
+      records,
+      ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
+      ...(deps.declaredModels === undefined ? {} : { declaredModels: deps.declaredModels }),
+      ...(deps.handoff === undefined ? {} : { handoff: deps.handoff }),
+    })
+    scope = agent.agentScope
+    // Constructor seed and restore markers must reach storage before store
+    // entry hands live-event persistence to the mounted backend.
+    await data.flush()
     detachSession = deps.sessions.enter(session)
     deps.sessions.announce(session)
-    scope = agent.agentScope
+    // Writes are open after announce; only crash repair can have left an
+    // interrupted unopened-step claim, so a fresh session makes this a no-op.
+    agent.restoreInterruptedClaims()
     detachAgent = deps.agents.enter(agent)
     await deps.agents.announce(agent, source)
     // The ownership marker lands only after a fully published agent, so a
@@ -311,8 +312,12 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     const advertised = options.runtime.configOptions()
     if (advertised.length > 0) records.writeConfigOptions(advertised)
   } catch (error: unknown) {
-    // Reverse rollback: agent detach → session detach → handle close →
-    // agent-level teardown (driver/records/runtime detach) → scope.
+    // Reverse rollback: agent quiescence (including runtime detach) →
+    // scope → Session data close → registries.
+    if (agent === undefined) await runtime.detach().catch(() => {})
+    else await agent.dispose().catch(() => {})
+    await scope?.dispose().catch(() => {})
+    await data.close().catch(() => {})
     try {
       detachAgent?.()
     } catch {
@@ -323,9 +328,6 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     } catch {
       // Rollback best-effort.
     }
-    await handle?.close().catch(() => {})
-    await agent.dispose().catch(() => {})
-    await scope?.dispose().catch(() => {})
     throw error
   }
   const live = {
@@ -336,15 +338,15 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     async dispose(): Promise<void> {
       await agent.dispose()
       try {
-        detachAgent?.()
+        await scope?.dispose()
       } finally {
         try {
-          detachSession?.()
+          await data.close()
         } finally {
           try {
-            await handle?.close()
+            detachAgent?.()
           } finally {
-            await scope?.dispose()
+            detachSession?.()
           }
         }
       }

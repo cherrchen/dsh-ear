@@ -27,9 +27,29 @@ import type {
   TurnOutcome,
 } from '@dsh-ear/contracts'
 import type { InputId, TurnId } from '@dsh-ear/contracts'
-import { SessionId } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEventInput, SessionHeader } from '@deepseek-ai/dsh-session'
-import type { InboxState, InboxTarget } from '@deepseek-ai/dsh-agent'
+import {
+  buildSessionHeader,
+  interruptedTurnClosers,
+  SessionId,
+  SessionLogOffset,
+  SessionSeq,
+} from '@deepseek-ai/dsh-session'
+import type {
+  Session,
+  SessionEvent,
+  SessionEventInput,
+  SessionHeader,
+  SessionHeaderMeta,
+} from '@deepseek-ai/dsh-session'
+import type {
+  ReadonlySessionData,
+  SessionData,
+  SessionDataCreateOptions,
+  SessionStateSnapshot,
+} from '@deepseek-ai/dsh-session-data'
+import { Session as StoreSession } from '@deepseek-ai/dsh-session-store'
+import type { InboxTarget } from '@deepseek-ai/dsh-agent'
+import type { InboxProjectionState } from '../../src/agent/inbox.ts'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 
@@ -194,9 +214,21 @@ export async function flush(times = 4): Promise<void> {
 // Session
 // ---------------------------------------------------------------------------
 
+export interface FakeInboxProjectionState {
+  queues: { 'next-turn': UserMessage[]; 'next-step': UserMessage[] }
+  claim: { pending: UserMessage[]; interrupted: UserMessage[] }
+}
+
+export function emptyInboxProjectionState(): FakeInboxProjectionState {
+  return {
+    queues: { 'next-turn': [], 'next-step': [] },
+    claim: { pending: [], interrupted: [] },
+  }
+}
+
 export interface FakeSession extends Session {
   readonly appended: SessionEventInput[]
-  readonly inboxState: InboxState
+  readonly inboxState: FakeInboxProjectionState
 }
 
 /**
@@ -206,10 +238,10 @@ export interface FakeSession extends Session {
  */
 export function createFakeSession(
   id: string = 'test-session',
-  inboxState?: InboxState,
+  inboxState?: FakeInboxProjectionState,
   header?: Partial<SessionHeader>,
-): { session: FakeSession; inboxState: InboxState; appended: SessionEventInput[] } {
-  const state: InboxState = inboxState ?? { 'next-turn': [], 'next-step': [] }
+): { session: FakeSession; inboxState: FakeInboxProjectionState; appended: SessionEventInput[] } {
+  const state: FakeInboxProjectionState = inboxState ?? emptyInboxProjectionState()
   const appended: SessionEventInput[] = []
   const session = {
     id: SessionId(id),
@@ -223,14 +255,7 @@ export function createFakeSession(
           string,
           { target?: InboxTarget; start?: number; removedCount?: number; inserted?: UserMessage[] },
         ]
-        if (type === 'agent/inbox/spliced' && data !== null && typeof data === 'object') {
-          const target = (data.target ?? 'next-turn') as InboxTarget
-          const list = state[target] as UserMessage[]
-          const start = data.start ?? 0
-          const removed = data.removedCount ?? 0
-          const inserted = data.inserted ?? []
-          list.splice(start, removed, ...inserted)
-        }
+        foldFakeInboxEvent(state, type, data)
       }
       return []
     },
@@ -402,66 +427,233 @@ export function turnEndedEnvelope(
 // Lifecycle environment (transactions / service specs)
 // ---------------------------------------------------------------------------
 
-export interface FakePersistenceHandle {
-  readonly id: string
+/** Writable in-memory Session data with close/flush instrumentation. */
+export class FakeSessionData implements SessionData {
   readonly header: SessionHeader
-  readonly inheritedEventCount: number
-  readonly access: string
-  readonly readCalls: number[]
-  readonly appendedEvents: unknown[]
-  closed: number
-  read(offset?: number): Promise<{ events: readonly unknown[]; eventState: 'detached' }>
-  append(events: readonly unknown[]): Promise<void>
-  flush(): Promise<void>
-  close(): Promise<void>
+  readonly inheritedEventCount: SessionLogOffset
+  readonly events: SessionEvent[]
+  readonly appendedEvents: SessionEvent[] = []
+  closed = 0
+  flushed = 0
+
+  constructor(options: {
+    id: SessionId
+    header?: Partial<SessionHeader>
+    inheritedEventCount?: number
+    events?: readonly unknown[]
+  }) {
+    this.header = buildSessionHeader(options.id, options.header)
+    this.inheritedEventCount = SessionLogOffset(options.inheritedEventCount ?? 0)
+    this.events = [...(options.events ?? [])] as SessionEvent[]
+  }
+
+  get seq(): SessionLogOffset {
+    return SessionLogOffset(this.events.length)
+  }
+
+  get isEmpty(): boolean {
+    return this.events.length === 0
+  }
+
+  async readEvents(
+    fromSeq = SessionLogOffset(0),
+    toSeqExclusive = this.seq,
+  ): Promise<readonly SessionEvent[]> {
+    return this.events.slice(Number(fromSeq), Number(toSeqExclusive))
+  }
+
+  eventAt(seq: SessionSeq): SessionEvent | undefined {
+    return this.events[Number(seq)]
+  }
+
+  snapshotEvents(fromSeq = SessionLogOffset(0), toSeqExclusive = this.seq): readonly SessionEvent[] {
+    return this.events.slice(Number(fromSeq), Number(toSeqExclusive))
+  }
+
+  getState(): undefined {
+    return undefined
+  }
+
+  getStates(): SessionStateSnapshot {
+    return {
+      asOfSeq: this.events.length === 0 ? -1 : SessionSeq(this.events.length - 1),
+      states: {},
+      meta: {},
+    }
+  }
+
+  async fork(): Promise<SessionData> {
+    throw new Error('fake session data: fork is not implemented')
+  }
+
+  append(events: readonly SessionEvent[]): void {
+    this.events.push(...events)
+    this.appendedEvents.push(...events)
+  }
+
+  async flush(): Promise<void> {
+    this.flushed += 1
+  }
+
+  async close(): Promise<void> {
+    this.closed += 1
+  }
+
+  readonlyView(): ReadonlySessionData {
+    return this
+  }
 }
 
-/** A `SessionHandle` (dsh-session-persistence) stand-in over a stored event list. */
-export function createFakePersistenceHandle(options: {
-  id: string
+/** One writable memory-data instance, optionally seeded with a stored log. */
+export function createFakeSessionData(options: {
+  id: string | SessionId
   header?: Partial<SessionHeader>
   inheritedEventCount?: number
-  access?: 'read' | 'write'
   events?: readonly unknown[]
-}): FakePersistenceHandle {
-  const stored = [...(options.events ?? [])]
-  const handle: FakePersistenceHandle = {
-    id: options.id,
-    header: {
-      version: 4,
-      id: SessionId(options.id),
-      createdAt: 1_700_000_000_000,
-      isSeeded: false,
-      ...options.header,
-    } as SessionHeader,
-    inheritedEventCount: options.inheritedEventCount ?? 0,
-    access: options.access ?? 'write',
-    readCalls: [],
-    appendedEvents: [],
-    closed: 0,
-    async read(offset = 0) {
-      handle.readCalls.push(offset)
-      return { events: stored.slice(offset), eventState: 'detached' as const }
+}): FakeSessionData {
+  const id = typeof options.id === 'string' ? SessionId(options.id) : options.id
+  return new FakeSessionData({
+    id,
+    ...(options.header === undefined ? {} : { header: options.header }),
+    ...(options.inheritedEventCount === undefined
+      ? {}
+      : { inheritedEventCount: options.inheritedEventCount }),
+    ...(options.events === undefined ? {} : { events: options.events }),
+  })
+}
+
+export interface FakeSessionDataService {
+  readonly created: { id: unknown; meta: unknown; options: unknown }[]
+  readonly opened: { id: unknown; mode: unknown }[]
+  readonly data: FakeSessionData[]
+  readonly stored: Map<string, FakeSessionData>
+  nextData: FakeSessionData | undefined
+  failOpen: Error | undefined
+  create(
+    id: SessionId,
+    meta?: SessionHeaderMeta,
+    options?: SessionDataCreateOptions,
+  ): Promise<FakeSessionData>
+  open(id: SessionId, options: { mode: 'write' | 'read' }): Promise<FakeSessionData>
+}
+
+/** A memory `sessionData` service: create seeds storage; open returns the stored writable data. */
+export function createFakeSessionDataService(): FakeSessionDataService {
+  const service: FakeSessionDataService = {
+    created: [],
+    opened: [],
+    data: [],
+    stored: new Map(),
+    nextData: undefined,
+    failOpen: undefined,
+    async create(id, meta, options) {
+      service.created.push({ id, meta, options })
+      const data = new FakeSessionData({
+        id,
+        ...(meta === undefined ? {} : { header: meta }),
+        ...(options?.inheritedEventCount === undefined
+          ? {}
+          : { inheritedEventCount: Number(options.inheritedEventCount) }),
+        ...(options?.seed === undefined ? {} : { events: options.seed }),
+      })
+      service.data.push(data)
+      service.stored.set(String(id), data)
+      return data
     },
-    async append(events) {
-      handle.appendedEvents.push(...events)
-      stored.push(...events)
-    },
-    async flush() {},
-    async close() {
-      handle.closed += 1
+    async open(id, options) {
+      service.opened.push({ id, mode: options.mode })
+      if (service.failOpen !== undefined) throw service.failOpen
+      const data =
+        service.nextData ??
+        service.stored.get(String(id)) ??
+        (await service.create(id, { agentPreset: 'dsh-ear' }, {}))
+      service.nextData = undefined
+      if (!service.data.includes(data)) service.data.push(data)
+      service.stored.set(String(id), data)
+      if (options.mode === 'write') {
+        // Mirror the persisted provider's open-write contract: crash repair is
+        // complete before the caller receives the data.
+        const closers = interruptedTurnClosers(data.events)
+        if (closers.length > 0) data.append(closers)
+      }
+      return data
     },
   }
-  return handle
+  return service
+}
+
+/** Fold one Session event into the mutable fake inbox projection state. */
+function foldFakeInboxEvent(state: FakeInboxProjectionState, type: string, data: unknown): void {
+  if (type === 'agent/inbox/spliced' && data !== null && typeof data === 'object') {
+    const splice = data as {
+      target?: InboxTarget
+      start?: number
+      removedCount?: number
+      inserted?: UserMessage[]
+      outcome?: 'canceled'
+    }
+    const target = splice.target ?? 'next-turn'
+    const list = state.queues[target]
+    const start = splice.start ?? 0
+    const removedCount = splice.removedCount ?? 0
+    const inserted = splice.inserted ?? []
+    const removed = list.splice(start, removedCount, ...inserted)
+    if (removed.length === 0) return
+    if (splice.outcome !== 'canceled') {
+      state.claim.pending.push(...removed)
+      return
+    }
+    const discarded = new Set(removed.map((message) => message.id))
+    for (const { id } of inserted) discarded.delete(id)
+    state.claim.pending = state.claim.pending.filter((message) => !discarded.has(message.id))
+    state.claim.interrupted = state.claim.interrupted.filter((message) => !discarded.has(message.id))
+    return
+  }
+  if (type === 'step/start') {
+    state.claim.pending = []
+    return
+  }
+  if (type === 'turn/end' && data !== null && typeof data === 'object') {
+    const reason = Reflect.get(data, 'reason') as { kind?: string } | undefined
+    state.claim.interrupted = reason?.kind === 'interrupted' ? state.claim.pending : []
+    state.claim.pending = []
+    return
+  }
+  if (
+    type === 'session/end-seed' &&
+    data !== null &&
+    typeof data === 'object' &&
+    Reflect.get(data, 'inherited') === true
+  ) {
+    state.claim.pending = []
+    state.claim.interrupted = []
+  }
+}
+
+/** Fold Session events the way the real inbox projection does. */
+export function inboxStateOfEvents(events: readonly unknown[]): FakeInboxProjectionState {
+  const state = emptyInboxProjectionState()
+  for (const event of events) {
+    const typed = event as { type?: string; data?: unknown }
+    if (typed.type === undefined) continue
+    foldFakeInboxEvent(state, typed.type, typed.data)
+  }
+  return state
+}
+
+/** Read a real Session's current inbox projection from its event log. */
+export function inboxStateOfSession(session: unknown): InboxProjectionState {
+  const events = (session as { snapshotEvents?: () => readonly unknown[] }).snapshotEvents?.() ?? []
+  return inboxStateOfEvents(events)
 }
 
 export interface FakeLifecycleEnv {
   readonly host: FakeCordisContext
   readonly sessions: {
-    prepared: { id: unknown; options: unknown }[]
+    prepared: { id: unknown; data: unknown; options: unknown }[]
     entered: unknown[]
     announced: unknown[]
-    prepare(id: unknown, options?: unknown): unknown
+    prepare(data: FakeSessionData, options?: { mode: 'create' | 'restore' }): Session
     enter(session: unknown): () => void
     announce(session: unknown): void
   }
@@ -480,15 +672,9 @@ export interface FakeLifecycleEnv {
       agent: { session: { id: unknown; append(inputs: readonly unknown[]): [] } }
     }>
   }
-  readonly persistence: {
-    created: { header: unknown; options: unknown }[]
-    opened: { id: unknown; access: unknown }[]
-    handles: FakePersistenceHandle[]
-    nextHandle: FakePersistenceHandle | undefined
-    failOpen: Error | undefined
-    create(header: unknown, options?: unknown): Promise<FakePersistenceHandle>
-    open(id: unknown, access: unknown): Promise<FakePersistenceHandle>
-  }
+  readonly sessionData: FakeSessionDataService
+  /** Presence marker for the host's optional persistence backend. */
+  readonly persistence: { readonly mounted: true }
   readonly bindings: {
     store: {
       get(id: unknown): Promise<RuntimeBinding | undefined>
@@ -501,8 +687,8 @@ export interface FakeLifecycleEnv {
   }
   readonly inboxHandle: {
     disposed: number
-    stateOf(session: unknown): InboxState
-    readerFor(session: unknown): () => InboxState
+    stateOf(session: unknown): InboxProjectionState
+    readerFor(session: unknown): () => InboxProjectionState
     dispose(): Promise<void>
   }
   readonly runtime: {
@@ -517,22 +703,19 @@ export interface FakeLifecycleEnv {
 
 /**
  * The `LifecycleDeps` surface transactions need, fully faked. `prepare`
- * returns a fresh fake session per call whose `inboxState` the inbox reader
- * folds from; `persistence.nextHandle`/`failOpen` steer resume tests.
+ * constructs the real upstream Session class over the memory data so plugin
+ * records and Session append semantics exercise the production upstream seam;
+ * `sessionData.nextData`/`failOpen` steer resume tests.
  */
 export function createFakeLifecycleEnv(): FakeLifecycleEnv {
   const host = createFakeCordisContext()
   const sessions = {
-    prepared: [] as { id: unknown; options: unknown }[],
+    prepared: [] as { id: unknown; data: unknown; options: unknown }[],
     entered: [] as unknown[],
     announced: [] as unknown[],
-    prepare(id?: unknown, options?: unknown) {
-      sessions.prepared.push({ id, options })
-      // Mirror the real store: `meta` lands on the session header, so a
-      // resume seed's persisted header (incl. cwd) reaches header readers.
-      const meta = (options as { meta?: Partial<SessionHeader> } | undefined)?.meta
-      const { session } = createFakeSession(String(id ?? 'session-auto'), undefined, meta)
-      return session
+    prepare(data: FakeSessionData, options?: { mode: 'create' | 'restore' }) {
+      sessions.prepared.push({ id: data.header.id, data, options })
+      return StoreSession.fromData(data, { mode: options?.mode ?? 'create' })
     },
     enter(session: unknown) {
       sessions.entered.push(session)
@@ -577,31 +760,9 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
       }
     },
   }
-  const persistence = {
-    created: [] as { header: unknown; options: unknown }[],
-    opened: [] as { id: unknown; access: unknown }[],
-    handles: [] as FakePersistenceHandle[],
-    nextHandle: undefined as FakePersistenceHandle | undefined,
-    failOpen: undefined as Error | undefined,
-    async create(header: unknown, options?: unknown) {
-      persistence.created.push({ header, options })
-      const handle =
-        persistence.nextHandle ??
-        createFakePersistenceHandle({
-          id: 'created-session',
-          header: header as Partial<SessionHeader>,
-        })
-      persistence.handles.push(handle)
-      return handle
-    },
-    async open(id: unknown, access: unknown) {
-      persistence.opened.push({ id, access })
-      if (persistence.failOpen !== undefined) throw persistence.failOpen
-      const handle = persistence.nextHandle ?? createFakePersistenceHandle({ id: String(id) })
-      persistence.handles.push(handle)
-      return handle
-    },
-  }
+  const sessionData = createFakeSessionDataService()
+  const persistence = { mounted: true as const }
+  host.ctx.provide('sessionPersistence', persistence)
   const bindingRecords = new Map<string, RuntimeBinding>()
   // Mirror core `RuntimeSession.close()`: closing persists the binding as
   // closed through the same optimistic store the service reads.
@@ -637,11 +798,10 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
   const inboxHandle = {
     disposed: 0,
     stateOf(session: unknown) {
-      return (session as FakeSession).inboxState
+      return inboxStateOfSession(session)
     },
     readerFor(session: unknown) {
-      const target = session as FakeSession
-      return () => target.inboxState
+      return () => inboxStateOfSession(session)
     },
     async dispose() {
       inboxHandle.disposed += 1
@@ -717,6 +877,7 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
     host,
     sessions,
     agents,
+    sessionData,
     persistence,
     bindings,
     inboxHandle,

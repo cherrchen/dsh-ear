@@ -3,11 +3,13 @@
  * `RuntimeSessionHandle` instead of the native model loop.
  *
  * Turn driving uses the DSH inbox as the queue: the driver claims at most one
- * next-turn message per turn, writes the native `turn/start` + `user/message`
- * events, submits to the runtime, waits for the runtime's own `turn.ended`,
+ * next-turn message per turn, writes the native `turn/start`, `step/start`,
+ * and `user/message` events, submits to the runtime, waits for the runtime's own `turn.ended`,
  * and closes with a mapped `turn/end`. The runtime queue therefore never
- * holds more than the in-flight submit. Step/assistant/tool/request/model
- * events are never written — external output lands as `plugin:` records.
+ * holds more than the in-flight submit. Each harness submission is logged as
+ * one step so the durable inbox settles consumed claims; assistant, tool,
+ * request, and model events are never written — external output lands as
+ * `plugin:` records.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -19,7 +21,6 @@ import type {
   AgentStatus,
   CancelOptions,
   Inbox,
-  InboxState,
   InboxTarget,
   Model,
   ModelSelection,
@@ -41,6 +42,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import type { SessionRecordWriter } from '../persistence/plugin-records.ts'
 import { ExternalAgentApprovals } from './approvals.ts'
 import { ExternalInbox } from './inbox.ts'
+import type { InboxProjectionState } from './inbox.ts'
 import { createExternalModel, EXTERNAL_MODEL_PROVIDER } from './model.ts'
 import { applyHarnessSelection } from './harness-selection.ts'
 import { userMessageToInput } from './content.ts'
@@ -59,7 +61,7 @@ export interface ExternalAgentDeps {
   /** `turnBoundaryOf(session).lastTurn` captured before construction. */
   readonly lastTurn: number
   /** Session-projection reader for the `'inbox'` key. */
-  readonly readInbox: () => InboxState
+  readonly readInbox: () => InboxProjectionState
   /** Plugin-record writer for this session. */
   readonly records: SessionRecordWriter
   /**
@@ -258,11 +260,16 @@ export class ExternalAgent implements Agent {
     const keepInbox = options?.keepInbox === true
     if (!keepInbox) this.inboxImpl.clear()
     if (this.maintenance !== undefined) this.maintenance.abort.abort()
+    // The abort cause belongs to the HOST turn, not the runtime one: record
+    // it whenever a host turn is open — even when the input never left the
+    // runtime queue (the lazy re-attach window), where there is nothing to
+    // cancel on the wire but the phantom turn still closes aborted with
+    // this cause.
+    if (this.activeTurn !== undefined && this.pendingCancelCause === undefined) {
+      this.pendingCancelCause = cancelCauseFor(cause)
+    }
     const state = this.deps.runtime.snapshot().state
     if (state === 'running' || state === 'starting') {
-      if (this.activeTurn !== undefined && this.pendingCancelCause === undefined) {
-        this.pendingCancelCause = cancelCauseFor(cause)
-      }
       void this.deps.runtime.cancel({ clearQueue: !keepInbox }).catch((error: unknown) => {
         this.deps.hostCtx.logger.warn(`external agent "${this.id}": runtime cancel failed: ${String(error)}`)
       })
@@ -334,6 +341,11 @@ export class ExternalAgent implements Agent {
       this.idleWaiters.clear()
     })()
     return this.disposePromise
+  }
+
+  /** Restore the unopened-step claim crash repair settled as interrupted. */
+  restoreInterruptedClaims(): void {
+    this.inboxImpl.restoreInterrupted()
   }
 
   /** The agent-scoped scope, for owners that nest it in a composite effect. */
@@ -517,20 +529,29 @@ export class ExternalAgent implements Agent {
     const turn = this.nextTurnNumber++
     this.session.append([['turn/start', { turn }]])
     const claimed = this.inboxImpl.claim('next-turn', turn)
-    if (claimed.length > 0) {
-      const inputs: SessionEventInput[] = claimed.map((message): SessionEventInput => [
-        'user/message',
-        message,
-        { surfaceOp: 'append' },
-      ])
-      this.session.append(inputs)
-    }
     this.activeTurn = turn
     this.pendingCancelCause = undefined
+    let stepOpen = false
+    const returnClaimsBeforeStepClose = (): void => {
+      if (stepOpen) return
+      try {
+        this.inboxImpl.returnClaims()
+      } catch (returnError: unknown) {
+        // The original failure is the turn ending; a failed return is only
+        // diagnostic because the Session may already be unwritable.
+        this.deps.hostCtx.logger.warn(
+          `external agent "${this.id}": returning unopened-step input failed: ${String(returnError)}`,
+        )
+      }
+    }
+    const close = async (reason: TurnEndReason): Promise<void> => {
+      await this.closeTurn(turn, reason, stepOpen ? 1 : undefined)
+      stepOpen = false
+    }
     try {
       const input = await this.claimedToInput(claimed)
       if (input.length === 0) {
-        await this.closeTurn(turn, {
+        await close({
           kind: 'error',
           error: {
             message: 'external runtimes do not support empty continuation prompts',
@@ -542,19 +563,48 @@ export class ExternalAgent implements Agent {
       let receiptTurnId: string | undefined
       try {
         await this.applyPendingSelection()
+        // One harness submission is the external agent's single model-step
+        // boundary. The inbox projection settles its claim at `step/start`;
+        // without it crash recovery would re-drive input the harness already
+        // consumed.
+        this.session.append([['step/start', { turn, step: 1 }]])
+        stepOpen = true
+        if (claimed.length > 0) {
+          const inputs: SessionEventInput[] = claimed.map((message): SessionEventInput => [
+            'user/message',
+            message,
+            { surfaceOp: 'append' },
+          ])
+          this.session.append(inputs)
+        }
         const receipt = await this.deps.runtime.submit(input, { mode: 'queue' })
         receiptTurnId = receipt.turnId
+        // A cancel requested while the runtime was still attaching reached a
+        // session without an active harness turn and was necessarily a no-op.
+        // `submit` only resolves after that turn exists, so re-issue the
+        // cancel there; a cancel that already landed stays idempotent.
+        if (this.pendingCancelCause !== undefined) {
+          void this.deps.runtime.cancel({ clearQueue: false }).catch((error: unknown) => {
+            this.deps.hostCtx.logger.warn(
+              `external agent "${this.id}": runtime cancel failed: ${String(error)}`,
+            )
+          })
+        }
       } catch (error: unknown) {
-        await this.closeTurn(turn, errorToReason(error))
+        returnClaimsBeforeStepClose()
+        await close(errorToReason(error))
         return
       }
       const outcome = await this.awaitRuntimeTurnEnd(receiptTurnId)
-      await this.closeTurn(turn, turnEndReasonFor(outcome, this.takeCancelCause()))
+      await close(turnEndReasonFor(outcome, this.takeCancelCause()))
     } catch (error: unknown) {
       // Structural failures (session append, driver bugs) still close the
-      // native turn so the log never holds an open turn/start.
+      // native turn so the log never holds an open turn/start. If the harness
+      // step never opened, the claimed input first returns to the durable
+      // inbox; `clear()` suppresses that return for an explicit cancel.
+      returnClaimsBeforeStepClose()
       try {
-        await this.closeTurn(turn, errorToReason(error))
+        await close(errorToReason(error))
       } catch {
         // The session itself is gone; nothing more can be written.
       }
@@ -600,11 +650,24 @@ export class ExternalAgent implements Agent {
     for (;;) {
       if (this.disposing) {
         // Disposing: steering is moot (the inbox was cleared and the runtime
-        // was asked to cancel). `turn.ended` is guaranteed — cancel,
-        // completion, failure and process exit all emit it before `detach()`
-        // runs — so wait for it and let `turnEndReasonFor` record the honest
-        // `aborted` close instead of a spurious `error`.
-        return this.waitTurnEnd(expected)
+        // was asked to cancel). A turn the runtime started always ends —
+        // cancel, completion, failure and process exit all emit it before
+        // `detach()` runs, and `waitTurnEnd` replays an end that already
+        // arrived — so when one is or was running, wait for it and let
+        // `turnEndReasonFor` record the honest `aborted` close instead of a
+        // spurious `error`. `running` with a queued input means that input
+        // started by now, so the same guarantee applies.
+        if (expected !== undefined || this.deps.runtime.snapshot().state === 'running') {
+          return this.waitTurnEnd(expected)
+        }
+        // No turn is running: the input never left the runtime queue (the
+        // lazy re-attach was still in flight) and the dispose-time cancel
+        // already discarded the queue, so no `turn.ended` can ever arrive —
+        // waiting would deadlock the teardown against the waiter rejection
+        // that only runs after the driver settles. The phantom host turn
+        // (`turn/start` was written optimistically at submit) closes as
+        // cancelled, which is exactly what happened to the input.
+        return { kind: 'cancelled' }
       }
       const ended = this.waitTurnEnd(expected).then(
         (outcome) => ({ kind: 'ended' as const, outcome }),
@@ -644,10 +707,17 @@ export class ExternalAgent implements Agent {
     return cause
   }
 
-  /** Append `turn/end` and flush coalesced records for the finished turn. */
-  private async closeTurn(turn: number, reason: TurnEndReason): Promise<void> {
+  /** Flush coalesced records, close the harness step when present, and append `turn/end`. */
+  private async closeTurn(turn: number, reason: TurnEndReason, step?: number): Promise<void> {
     this.deps.records.endTurn()
-    this.session.append([['turn/end', { turn, reason }]])
+    this.session.append(
+      step === undefined
+        ? [['turn/end', { turn, reason }]]
+        : [
+            ['step/end', { turn, step }],
+            ['turn/end', { turn, reason }],
+          ],
+    )
   }
 
   // ------------------------------------------------------------------

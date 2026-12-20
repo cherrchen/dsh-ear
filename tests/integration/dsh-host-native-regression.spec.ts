@@ -1,5 +1,5 @@
 /**
- * Native-agent regression lane (gate G6.3) — REAL DSH 0.2.2-rc.5 `web`
+ * Native-agent regression lane (gate G6.3) — REAL DSH 0.3.0-rc.4 `web`
  * profile, in-process boot, no mocked services.
  *
  * Verifies the plugin leaves NATIVE session behaviour untouched, twice:

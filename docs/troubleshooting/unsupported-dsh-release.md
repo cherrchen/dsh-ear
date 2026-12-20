@@ -75,7 +75,7 @@
   1. 在插件仓库里把 pin 指向候选版本并安装：
 
      ```bash
-     node scripts/upgrade-dsh.mjs 0.2.3-alpha.4
+     node scripts/upgrade-dsh.mjs 0.3.0-rc.4
      pnpm install --no-frozen-lockfile --config.minimumReleaseAge=0
      ```
 
@@ -85,7 +85,7 @@
      DSH_EAR_COMPAT=warn pnpm verify:all
      ```
 
-  3. **全绿之后**才把该版本加入 `SUPPORTED_DSH_RELEASES`，并把每个 `@deepseek-ai/dsh*` 的 `peerDependencies` 改成新的 allowlist 逐项或（例如 `"0.2.2-rc.5 || 0.2.3-alpha.4"`）。
+  3. **全绿之后**才把该版本加入 `SUPPORTED_DSH_RELEASES`，并把每个 `@deepseek-ai/dsh*` 的 `peerDependencies` 改成新的 allowlist 逐项或（例如 `"0.3.0-rc.3 || 0.3.0-rc.4"`）。
   4. `pnpm compat:check` 通过后，恢复开发 pin 到基线版本并作为一次受评审的改动提交。
 
   失败项落在哪里决定要不要写适配器：如果是上游 API 改了形状，改 `packages/plugin/src/compat/`（[ADR-0001](../decisions/ADR-0001-dsh-compat-contract.md) 第 4 条），不要在业务代码里加版本判断。

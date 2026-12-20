@@ -1,5 +1,5 @@
 /**
- * Real-host integration lane (gate G3): boots a REAL DSH 0.2.2-rc.5 `web`
+ * Real-host integration lane (gate G3): boots a REAL DSH 0.3.0-rc.4 `web`
  * profile in-process through the runtime's own `runProfile`, with this
  * plugin installed by the real `dsh plugin --profile web add` chain into a
  * scratch `$DSH_HOME`. No DSH service is mocked — assertions go through the
@@ -84,6 +84,9 @@ function sessionController(ctx: unknown): any {
 }
 function nativeService(ctx: unknown): any {
   return service(ctx, 'externalAgentNative')
+}
+function modelController(ctx: unknown): any {
+  return service(ctx, 'modelController')
 }
 
 function externalRemote(ctx: unknown): any {
@@ -396,7 +399,7 @@ describe('real DSH host integration', () => {
       },
       models: ['fast'],
     })
-    const catalog = (await sc.modelCatalog()) as {
+    const catalog = (await modelController(ctx).catalog()) as {
       groups: { id: string; models: { id: string }[] }[]
     }
     expect(

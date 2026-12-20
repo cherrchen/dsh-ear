@@ -1,7 +1,7 @@
 /**
  * Native-session integration acceptance lane (Phase B, real DSH host).
  *
- * Boots the REAL 0.2.2-rc.5 `web` profile with this plugin installed and a
+ * Boots the REAL 0.3.0-rc.4 `web` profile with this plugin installed and a
  * fixture ACP agent whose cordis config DECLARES virtual models. It then
  * drives the native surfaces only — no EAR-specific creation entry:
  *
@@ -61,6 +61,9 @@ function nativeService(ctx: unknown): any {
 }
 function defaults(ctx: unknown): any {
   return service(ctx, 'agentDefaultModel')
+}
+function modelController(ctx: unknown): any {
+  return service(ctx, 'modelController')
 }
 function workspaceController(ctx: unknown): any {
   return service(ctx, 'workspaceController')
@@ -175,8 +178,7 @@ describe('native model routing on a real DSH host', () => {
 
   it('lists the virtual provider in the native model catalog', async () => {
     const ctx = hosts[0]!.ctx
-    const sc = sessionController(ctx)
-    const catalog = (await sc.modelCatalog()) as {
+    const catalog = (await modelController(ctx).catalog()) as {
       default: { provider: string; model: string }
       groups: {
         id: string

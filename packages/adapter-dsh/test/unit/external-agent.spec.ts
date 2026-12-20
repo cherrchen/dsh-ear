@@ -1,14 +1,14 @@
 /**
  * Unit tests for `ExternalAgent`: the plugin-owned DSH `Agent` driver.
- * Covers the turn loop (inbox claim → turn/start + user/message → runtime
- * submit → turn.ended → mapped turn/end), queueing, cancel, steering,
+ * Covers the turn loop (inbox claim → turn/start → step/start + user/message
+ * → runtime submit → turn.ended → step/end + mapped turn/end), queueing, cancel, steering,
  * unsupported surfaces, maintenance, and disposal — against the fake
  * cordis/session/runtime surfaces in `test/support/fakes.ts`.
  */
 
 import { describe, expect, it } from 'vitest'
 import { brandId, isRuntimeError, RuntimeError } from '@dsh-ear/contracts'
-import type { InputId, PermissionRequestId, TurnId } from '@dsh-ear/contracts'
+import type { InputId, PermissionRequestId, SubmitReceipt, TurnId } from '@dsh-ear/contracts'
 import type { SessionEventInput } from '@deepseek-ai/dsh-session'
 import {
   createFakeCordisContext,
@@ -110,7 +110,7 @@ const STEERING_CAPS = {
 } as never
 
 describe('ExternalAgent turn driving', () => {
-  it('runs one turn: claim → turn/start + user/message → submit → turn/end', async () => {
+  it('runs one turn: claim → turn/start + step/user message → submit → turn/end', async () => {
     const { appended, runtime, agent, inboxState } = harness()
     const message = textMessage('hello harness')
     agent.followup(message)
@@ -123,17 +123,27 @@ describe('ExternalAgent turn driving', () => {
     expect(runtime.submits[0]?.content).toEqual([{ type: 'text', text: 'hello harness' }])
 
     // Native log order: the admission splice, turn/start, the claim splice,
-    // user/message — and no turn/end yet (turn still open).
+    // the single harness-step boundary, then user/message — no turn/end yet.
     const types = eventTypes(appended)
-    expect(types).toEqual(['agent/inbox/spliced', 'turn/start', 'agent/inbox/spliced', 'user/message'])
+    expect(types).toEqual([
+      'agent/inbox/spliced',
+      'turn/start',
+      'agent/inbox/spliced',
+      'step/start',
+      'user/message',
+    ])
     expect(appended[1]?.[1]).toEqual({ turn: 1 })
-    expect(inboxState['next-turn']).toEqual([])
+    expect(inboxState.queues['next-turn']).toEqual([])
 
     turnEndedEnvelope(runtime, 'rt-turn-1')
     await flush()
 
     const ends = turnEnds(appended)
     expect(ends).toEqual([{ turn: 1, reason: { kind: 'completed' } }])
+    const finalTypes = eventTypes(appended)
+    const stepEnd = finalTypes.lastIndexOf('step/end')
+    expect(stepEnd).toBeGreaterThan(-1)
+    expect(finalTypes[stepEnd + 1]).toBe('turn/end')
     expect(agent.status).toBe('idle')
     await expect(agent.whenIdle()).resolves.toBeUndefined()
   })
@@ -243,6 +253,37 @@ describe('ExternalAgent turn driving', () => {
     expect(agent.status).toBe('idle')
   })
 
+  it('returns claimed input to the inbox when conversion fails before step/start', async () => {
+    const { appended, inboxState, runtime, agent } = harness()
+    const message = {
+      ...textMessage('image input'),
+      content: [{ type: 'image', attachment: {} } as never],
+    }
+    agent.followup(message)
+    await flush(8)
+
+    // No attachments service is mounted, so conversion fails before the
+    // harness step opens. The error turn must not consume the input: the
+    // claim is returned before turn/end settles it, and the driver stops
+    // instead of retrying the same unsupported conversion forever.
+    expect(runtime.submits).toHaveLength(0)
+    expect(eventTypes(appended)).toEqual([
+      'agent/inbox/spliced',
+      'turn/start',
+      'agent/inbox/spliced',
+      'agent/inbox/spliced',
+      'turn/end',
+    ])
+    expect(eventTypes(appended).filter((type) => type === 'turn/start')).toHaveLength(1)
+    expect(inboxState.queues['next-turn']).toEqual([message])
+    expect(inboxState.claim).toEqual({ pending: [], interrupted: [] })
+    expect(turnEnds(appended)[0]?.reason).toMatchObject({
+      kind: 'error',
+      error: { code: 'UNSUPPORTED' },
+    })
+    expect(agent.status).toBe('idle')
+  })
+
   it('preserves the runtime error code on turn/end', async () => {
     const { appended, runtime, agent } = harness()
     runtime.submitError = new RuntimeError('RUNTIME_FAILED', 'harness died')
@@ -282,13 +323,47 @@ describe('ExternalAgent cancel', () => {
     })
   })
 
+  it('re-issues a cancel requested while the runtime was still attaching', async () => {
+    const { runtime, agent } = harness()
+    let releaseSubmit!: () => void
+    const submitGate = new Promise<void>((resolve) => {
+      releaseSubmit = resolve
+    })
+    runtime.submit = async (content, options) => {
+      runtime.submits.push({ content, options })
+      runtime.state = 'starting'
+      await submitGate
+      runtime.state = 'running'
+      return {
+        inputId: brandId<InputId>('in-1'),
+        disposition: 'started',
+        turnId: brandId<TurnId>('rt-turn-1'),
+      }
+    }
+    runtime.cancel = async () => {
+      runtime.cancelCalls += 1
+    }
+
+    agent.followup(textMessage('work'))
+    await flush()
+    expect(runtime.submits).toHaveLength(1)
+    agent.cancel({ kind: 'user' })
+    expect(runtime.cancelCalls).toBe(1)
+
+    releaseSubmit()
+    await flush(2)
+    expect(runtime.cancelCalls).toBe(2)
+    turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
+    await flush()
+  })
+
   it('cancel with keepInbox preserves pending input', async () => {
     const { inboxState, runtime, agent } = harness()
     agent.followup(textMessage('running'))
     await flush()
     agent.followup(textMessage('waiting'))
     agent.cancel({ kind: 'user' }, { keepInbox: true })
-    expect(inboxState['next-turn']).toHaveLength(1)
+    expect(inboxState.queues['next-turn']).toHaveLength(1)
     turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
     await flush()
     // The preserved message starts its own turn afterwards.
@@ -303,7 +378,7 @@ describe('ExternalAgent cancel', () => {
     await flush()
     agent.followup(textMessage('waiting'))
     agent.cancel({ kind: 'user' })
-    expect(inboxState['next-turn']).toHaveLength(0)
+    expect(inboxState.queues['next-turn']).toHaveLength(0)
     turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
     await flush(6)
     expect(runtime.submits).toHaveLength(1)
@@ -471,7 +546,7 @@ describe('ExternalAgent steering and unsupported surfaces', () => {
     const { inboxState, runtime, agent } = harness()
     agent.send(textMessage('parked'), 'next-turn', false)
     await flush()
-    expect(inboxState['next-turn']).toHaveLength(1)
+    expect(inboxState.queues['next-turn']).toHaveLength(1)
     expect(runtime.submits).toHaveLength(0)
     // A later wakeup drains it.
     agent.followup(textMessage('wake'))
@@ -568,6 +643,35 @@ describe('ExternalAgent dispose', () => {
     expect(runtime.detached).toBe(1)
     // The open turn was closed as aborted with the disposed cause, never
     // left dangling and never recorded as a spurious error.
+    const ends = turnEnds(appended)
+    expect(ends).toHaveLength(1)
+    expect(ends[0]?.reason).toEqual({ kind: 'aborted', reason: { kind: 'disposed' } })
+  })
+
+  it('dispose with the input still queued in the runtime (lazy re-attach window) does not deadlock', async () => {
+    const { agent, runtime, appended } = harness()
+    // The lazy resume window: the driver submits before the re-attach
+    // completes, the runtime parks the input without starting a turn, and
+    // the driver waits for a `turn.ended` that — once the dispose-time
+    // cancel discards the runtime queue — can never arrive.
+    runtime.state = 'detached'
+    runtime.submit = async (content, options) => {
+      runtime.submits.push({ content, options })
+      return {
+        inputId: brandId<InputId>('in-queued'),
+        disposition: 'queued',
+      } satisfies SubmitReceipt
+    }
+    agent.followup(textMessage('post-restart prompt'))
+    await flush(4)
+    expect(runtime.submits).toHaveLength(1)
+
+    // The teardown must not wait for the impossible turn end: dispose
+    // settles, and the phantom host turn (its `turn/start` was written
+    // optimistically at submit time) closes aborted with the disposed cause
+    // instead of dangling open.
+    await agent.dispose()
+    expect(runtime.detached).toBe(1)
     const ends = turnEnds(appended)
     expect(ends).toHaveLength(1)
     expect(ends[0]?.reason).toEqual({ kind: 'aborted', reason: { kind: 'disposed' } })
