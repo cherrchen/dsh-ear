@@ -12,9 +12,10 @@
  *       (param names `request`/`signal` become the wire contract)
  *     → ExternalAgentRuntimeRemoteService method
  *
- * Authentication mirrors the browser exactly: `connection.authenticatedUrl`
- * mints the launch-token URL, `GET /?token=…` trades it for the signed
- * session cookie, and every `/api` POST carries that cookie plus the
+ * Authentication mirrors the browser exactly: the `webserver/entry-url`
+ * collector mints the launch-token URL (the same one the `dsh web` startup
+ * print carries), the token exchange trades it for the signed session
+ * cookie, and every `/api` POST carries that cookie plus the
  * `Origin` header a real browser would send.
  *
  * Lane: `pnpm test:host` (opt-in; shares `vitest.host.config.ts`). Requires

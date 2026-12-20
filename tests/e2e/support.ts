@@ -91,14 +91,21 @@ export function originOf(host: BootedHost): string {
 }
 
 /**
- * The URL a real browser opens: `authenticatedUrl` carries the launch token;
- * the index route trades it for the signed session cookie and redirects to
- * the clean app URL. Playwright follows the redirect and keeps the cookie.
+ * The URL a real browser opens: the `webserver/entry-url` collector mints the
+ * launch-token URL exactly the way the `dsh web` startup print does (0.3.0
+ * retired `connection.authenticatedUrl`; the token plugin contributes the
+ * entry through this event). The index route trades the token for the signed
+ * session cookie and redirects to the clean app URL; Playwright follows the
+ * redirect and keeps the cookie.
  */
-export function appUrl(host: BootedHost, path = '/'): string {
+export function appUrl(host: BootedHost): string {
   const origin = originOf(host)
-  const connection = service<any>(host.ctx, 'connection')
-  return connection.authenticatedUrl(`${origin}${path}`)
+  const webServer = service<any>(host.ctx, 'webServer')
+  const entries: { label: string; url: string; open?: boolean }[] = []
+  ;(host.ctx as any).emit(webServer, 'webserver/entry-url', `${origin}/`, entries)
+  const entry = entries.find((candidate) => candidate.label === 'dsh web')
+  if (entry?.url === undefined) throw new Error('webserver/entry-url contributed no `dsh web` launch URL')
+  return entry.url
 }
 
 /** Open the app the way `dsh` tells the user to: token URL → cookie → SPA. */

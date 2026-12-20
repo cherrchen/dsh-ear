@@ -30,6 +30,8 @@
 - **Remote 方法里的 `this.ctx` 可能是调用方 shadow**：Typert 远程调用派生的 Context 会遮蔽注入面（上游注释一直如此，0.3.0 组合下真实触发 `gateway/internal`）。需要访问宿主服务的方法必须用**构造期捕获**的 context（本仓库模式：`private readonly hostCtx`），不要用 `this.ctx`。
 - **`dsh-session-store` / `dsh-session-data` 是 0.3.0 起的必需包**（`REQUIRED_CORE_PACKAGES`）：缺失判 `incomplete`，升级矩阵时二者必须同步进 peer/dev pin。
 - **持久化后端反向降为可选**：0.3.0 起服务 inject `sessionData` 而非 `sessionPersistence`——无后端组合是合法 memory-only 模式（创建可用、resume fail-closed），`dsh-session-persistence` 因此从 `REQUIRED_CORE_PACKAGES` 移入 optional/host-service。判断某包归属时看**消费方式**（inject/get 宿主服务 vs 结构必需），不要沿用旧分类。
+- **冷读 list 的投影值是缓存背书、容忍陈旧**：`sessionQuery.list` 的零 I/O 冷读直接服务 `session-projection-cache` 最后落盘的检查点行——所有写路径（含创建、`turn/end`、dispose 三个强制写点）都是 fail-soft，行缺失时 `blank` 回落 `?? false`。同一份日志在不同主机时序下冷读 list 的 `blank` 可以是 true 也可以是 false，这不是回归。测试要断言投影语义必须走**精确读路径**（`sc.projections` / observation，折叠日志本身、缓存只当 fold 捷径），不能断言冷读 list 行；live 会话的 list 行走内存精确折叠，不受此限。
+- **浏览器 launch-token 入口改为 `webserver/entry-url` 收集器**：`connection.authenticatedUrl` 在 0.3.0 退役；launch URL 由 `dsh-host-authentication-token` 通过该事件贡献（label `dsh web`），浏览器打开 `<origin>/?token=…` 后 index 路由把 token 换成签名会话 cookie 并重定向。任何需要"像浏览器一样"进入 web 应用的测试/脚本都必须经此收集器铸 URL（参照 `tests/e2e/support.ts` 的 `appUrl`），不要再找 `connection` 服务。
 
 ## 升级车道
 
