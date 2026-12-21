@@ -6,18 +6,25 @@
 
 </div>
 
-本文件记录每个**已发布**版本对使用者可见的变更。
+本项目的所有显著变更都将记录在此文件中。
 
-- 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
-- 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
-- 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/roadmap/README.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
+本文档格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，并且本项目遵循 [语义化版本规范](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+## [0.0.3] - 2026-12-21
+
+### Changed
+
+- **不兼容变更**：DSH 支持矩阵更新为精确版本 `0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 与 `0.3.0-rc.4`，`0.2.2-rc.5` 已移出支持矩阵。仍停留在 DSH 0.2.x 的宿主在升级插件后会被兼容门禁拒绝；需要先将 DSH 升级到 `0.3.0`，或继续使用旧版插件。已持久化的外部会话日志不需要迁移。
+- **不兼容变更**：从源码开发所需的最低 Node.js 版本调整为 `^24.22.3 || >=26.13.1`，Cordis 基线为 `~4.2.0`；开发基线 DSH 版本为 `0.3.0-rc.4`。
+
+### Fixed
+
+- 宿主关闭发生在惰性重连窗口、且输入已排队但 turn 尚未开始时，关闭流程不再等待永远不会出现的 `turn.ended` 而卡住；该未启动的 turn 会以 `aborted`（原因 `disposed`）关闭。
+- 在 DSH 0.3.0 下，宿主崩溃后恢复会话时，未打开 `step` 的排队输入会重新入队，不再丢失。
 
 ## [0.0.2] - 2026-12-19
-
-### 不兼容变更
-
-- Harness 进程环境默认改为 `minimal`：不再隐式继承完整 Host 环境；Harness 只收到系统基础变量、`passEnv` 显式点名变量的值与 `env` 值。依赖隐式 Host 环境的部署需要补充 `passEnv`，或显式设置 `envPolicy: inherit`。
-- 独立的「New external session」GUI 入口已移除；创建外部会话统一走原生「新建聊天」+ 原生模型选择器。`createExternalSession` Remote 保留供兼容与自动化。
 
 ### Added
 
@@ -29,9 +36,14 @@
 
 ### Changed
 
+- **不兼容变更**：Harness 进程环境默认改为 `minimal`：不再隐式继承完整 Host 环境；Harness 只收到系统基础变量、`passEnv` 显式点名变量的值与 `env` 值。依赖隐式 Host 环境的部署需要补充 `passEnv`，或显式设置 `envPolicy: inherit`。
 - 「外部 Harness」设置页对齐 DSH 原生设置界面：模型与推理等级只读展示，环境变量策略、透传变量和 `KEY=VALUE` 收入高级设置；列表行保留启用/编辑/删除，页头提供「刷新」「添加」。
 - 删除 Harness 不再因已有会话被阻止；删除只移除启动定义与虚拟模型路由。已有会话在当前 Host 运行期间仍可继续，Host 重启后不可恢复，历史仍保留。
 - 时间线进一步对齐原生 process row：计划折叠行显示 `计划 · n/m` 并展开为详情卡；命令折叠行保持单行省略，完整命令在终端卡或 IN/OUT 卡中展示；思考摘要在折叠态以省略号截断。
+
+### Removed
+
+- **不兼容变更**：独立的「New external session」GUI 入口已移除；创建外部会话统一走原生「新建聊天」+ 原生模型选择器。`createExternalSession` Remote 保留供兼容与自动化。
 
 ### Fixed
 
@@ -61,5 +73,7 @@
 - 浏览器的 Agent 选择器仅接收展示信息，启动参数、环境变量和运行时选项保留在宿主端。
 - 并发恢复同一会话时共用一个 Agent。永久恢复失败会释放空闲等待者，工具发布失败会关闭新建的端点。
 
+[Unreleased]: https://github.com/cherrchen/dsh-ear/compare/v0.0.3...HEAD
+[0.0.3]: https://github.com/cherrchen/dsh-ear/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/cherrchen/dsh-ear/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/cherrchen/dsh-ear/releases/tag/v0.0.1

@@ -6,18 +6,25 @@
 
 </div>
 
-This file records the user-visible changes of every **released** version.
+All notable changes to this project will be documented in this file.
 
-- Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
-- Installation, supported upstream runtimes, and known limitations are in the [README](./README.en.md).
-- Per-release implementation evidence, numbering, and release state live in the [roadmap progress ledger](./docs/roadmap/README.en.md#progress-ledger); GitHub Release bodies are generated from commit history by `scripts/release-notes.mjs` and are the complete raw list beyond this file.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.0.3] - 2026-12-21
+
+### Changed
+
+- **Breaking change**: The DSH support matrix is now the exact versions `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, and `0.3.0-rc.4`; `0.2.2-rc.5` has been removed. A host still on DSH 0.2.x rejects the upgraded plugin at the compatibility gate; upgrade DSH to `0.3.0` first or keep using the previous plugin release. Persisted external-session logs need no migration.
+- **Breaking change**: Developing from source now requires Node.js `^24.22.3 || >=26.13.1`, with a Cordis baseline of `~4.2.0`; the DSH development pin is `0.3.0-rc.4`.
+
+### Fixed
+
+- Host shutdown no longer hangs when it lands in the lazy re-attach window and an input has been queued but its turn has never started. Shutdown no longer waits for a `turn.ended` that cannot occur; the unstarted turn closes as `aborted` with reason `disposed`.
+- Under DSH 0.3.0, queued input whose claim belongs to an unopened `step` is returned to the queue when a crashed session is restored, instead of being lost.
 
 ## [0.0.2] - 2026-12-19
-
-### Breaking Changes
-
-- Harness process environments now default to `minimal`: they no longer implicitly inherit the full host environment. A harness receives only system base variables, the values of variables explicitly named in `passEnv`, and `env` values. Deployments that relied on implicit host variables must add them to `passEnv` or explicitly set `envPolicy: inherit`.
-- The standalone "New external session" GUI entry has been removed; external sessions are now created through the native "New chat" flow and native model picker. The `createExternalSession` Remote method remains for compatibility and automation.
 
 ### Added
 
@@ -29,9 +36,14 @@ This file records the user-visible changes of every **released** version.
 
 ### Changed
 
+- **Breaking change**: Harness process environments now default to `minimal`: they no longer implicitly inherit the full host environment. A harness receives only system base variables, the values of variables explicitly named in `passEnv`, and `env` values. Deployments that relied on implicit host variables must add them to `passEnv` or explicitly set `envPolicy: inherit`.
 - The "External Harness" settings page now follows the native DSH settings interface: models and reasoning levels are read-only, while environment policy, pass-through variables, and `KEY=VALUE` entries live under advanced settings; rows keep enable/edit/delete actions, and the header provides Refresh and Add.
 - Deleting a harness is no longer blocked by existing sessions. Deletion removes only the launch definition and virtual model routing; existing sessions continue for the current host run, cannot resume after a host restart, and keep their history.
 - The timeline now follows the native process-row language more closely: collapsed plan rows show `Plan · n/m` and expand into a details card; collapsed command rows stay single-line with an ellipsis while the full command appears in a terminal or IN/OUT card; collapsed reasoning summaries use an ellipsis.
+
+### Removed
+
+- **Breaking change**: The standalone "New external session" GUI entry has been removed; external sessions are now created through the native "New chat" flow and native model picker. The `createExternalSession` Remote method remains for compatibility and automation.
 
 ### Fixed
 
@@ -61,5 +73,7 @@ This file records the user-visible changes of every **released** version.
 - The browser agent picker now receives only display metadata. Launch arguments, environment variables and runtime options stay on the host.
 - Concurrent restores share one agent. Permanent restore failures release idle waiters, and failed tool publication closes the new endpoint.
 
+[Unreleased]: https://github.com/cherrchen/dsh-ear/compare/v0.0.3...HEAD
+[0.0.3]: https://github.com/cherrchen/dsh-ear/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/cherrchen/dsh-ear/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/cherrchen/dsh-ear/releases/tag/v0.0.1
