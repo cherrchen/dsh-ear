@@ -22,7 +22,14 @@ import type { ExternalAgentRuntimeClient } from '../src/client/rpc.ts'
 import { zh } from '../src/client/locales.ts'
 import type { ConfigOption, ExternalAgentRuntimeProjection } from '../src/client/wire.ts'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  composerState = { phase: 'plain', draft: 'unsent', attachmentIds: [], occurrences: [] }
+  usingImpl = async (_id, _options, run) => run({ ready: Promise.resolve(binding) })
+  initialize.mockClear().mockReturnValue('applied')
+  notify.mockClear()
+  vi.mocked(sessions.using).mockClear()
+})
 
 const sid = (value: string): SessionId => value as SessionId
 
@@ -80,7 +87,37 @@ const externalProjection = (
     ...over,
   }) as ExternalAgentRuntimeProjection
 
-const sessions = { list: { getSnapshot: () => ({}) } } as unknown as ISessions
+const initialize = vi.fn(() => 'applied')
+const notify = vi.fn()
+let composerState = {
+  phase: 'plain',
+  draft: 'unsent',
+  attachmentIds: [] as string[],
+  occurrences: [] as string[],
+}
+const sessionInput = {
+  state: { getSnapshot: () => composerState },
+  notify,
+}
+const conversation = {
+  input: {
+    for: () => sessionInput,
+    requestDraftInitialization: initialize,
+  },
+}
+const binding = {
+  session: { getSnapshot: () => ({ openState: 'open' }) },
+  ctx: {},
+}
+let usingImpl: (id: string, options: unknown, run: (ref: unknown) => unknown) => unknown = async (
+  _id,
+  _options,
+  run,
+) => run({ ready: Promise.resolve(binding) })
+const sessions = {
+  binding: () => binding,
+  using: vi.fn((id: string, options: unknown, run: (ref: unknown) => unknown) => usingImpl(id, options, run)),
+} as unknown as ISessions
 
 const workspace = {
   openSession: vi.fn(),
@@ -252,6 +289,7 @@ describe('ExternalRuntimeDock promotion redirect', () => {
         client: mock.client,
         workspace,
         sessions,
+        conversation,
         useProjection: projectionProp(projection),
         t,
       },
@@ -262,11 +300,138 @@ describe('ExternalRuntimeDock promotion redirect', () => {
     vi.mocked(workspace.openSession).mockClear()
     vi.mocked(workspace.archiveSession).mockClear()
     const { props } = dockProps({ isExternal: false, promotedSessionId: 'external-1' })
-    render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
+    const view = render(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false }).props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    view.rerender(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
     await waitFor(() => {
       expect(workspace.openSession).toHaveBeenCalledWith('external-1')
     })
     expect(workspace.archiveSession).toHaveBeenCalledWith('native-1')
+    expect(initialize).toHaveBeenCalledWith(binding, { prompt: 'unsent', whenDraftExists: 'keep' })
+  })
+
+  it('keeps the source session when its draft carries scoped data', async () => {
+    vi.mocked(workspace.openSession).mockClear()
+    vi.mocked(workspace.archiveSession).mockClear()
+    composerState = { phase: 'plain', draft: 'unsent', attachmentIds: ['att-1'], occurrences: [] }
+    const first = render(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false }).props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    first.rerender(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false, promotedSessionId: 'external-1' })
+          .props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    await waitFor(() => {
+      expect(workspace.openSession).toHaveBeenCalledWith('external-1')
+    })
+    // Scoped data stays in the source session; nothing is archived or transferred.
+    expect(notify).toHaveBeenCalledWith('info', zh['redirect.draftKept'])
+    expect(initialize).not.toHaveBeenCalled()
+    expect(workspace.archiveSession).not.toHaveBeenCalled()
+  })
+
+  it('does not navigate or archive when the target binding fails to open', async () => {
+    vi.mocked(workspace.openSession).mockClear()
+    vi.mocked(workspace.archiveSession).mockClear()
+    usingImpl = async (_id, _options, run) => run({ ready: Promise.reject(new Error('target gone')) })
+    const first = render(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false }).props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    first.rerender(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false, promotedSessionId: 'external-1' })
+          .props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', zh['redirect.transferFailed'])
+    })
+    expect(workspace.openSession).not.toHaveBeenCalled()
+    expect(workspace.archiveSession).not.toHaveBeenCalled()
+  })
+
+  it('aborts a pending redirect when the dock unmounts before the target opens', async () => {
+    vi.mocked(workspace.openSession).mockClear()
+    let resolveReady: ((value: unknown) => void) | undefined
+    usingImpl = async (_id, options, run) =>
+      run({ ready: new Promise((resolve) => (resolveReady = resolve)) })
+    const first = render(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false }).props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    first.rerender(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false, promotedSessionId: 'external-1' })
+          .props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    first.unmount()
+    resolveReady?.(binding)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(workspace.openSession).not.toHaveBeenCalled()
+  })
+
+  it('navigates but does not archive when the target keeps its own draft', async () => {
+    vi.mocked(workspace.openSession).mockClear()
+    vi.mocked(workspace.archiveSession).mockClear()
+    initialize.mockReturnValue('preserved')
+    const first = render(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false }).props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    first.rerender(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false, promotedSessionId: 'external-1' })
+          .props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    await waitFor(() => {
+      expect(workspace.openSession).toHaveBeenCalledWith('external-1')
+    })
+    expect(initialize).toHaveBeenCalledWith(binding, { prompt: 'unsent', whenDraftExists: 'keep' })
+    expect(workspace.archiveSession).not.toHaveBeenCalled()
+  })
+
+  it('keeps one in-flight transfer when the projection object changes for the same target', async () => {
+    let resolveReady: ((value: unknown) => void) | undefined
+    usingImpl = async (_id, _options, run) =>
+      run({ ready: new Promise((resolve) => (resolveReady = resolve)) })
+    const first = render(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false }).props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    first.rerender(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false, promotedSessionId: 'external-1' })
+          .props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    // A fresh projection object with the same target must not abort and retry.
+    first.rerender(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false, promotedSessionId: 'external-1', runtimeId: 'other' })
+          .props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    expect(vi.mocked(sessions.using)).toHaveBeenCalledTimes(1)
+    resolveReady?.(binding)
+    await waitFor(() => {
+      expect(workspace.openSession).toHaveBeenCalledWith('external-1')
+    })
+    expect(vi.mocked(sessions.using)).toHaveBeenCalledTimes(1)
   })
 
   it('does not navigate for native sessions without a promotion', async () => {
@@ -292,6 +457,7 @@ describe('ExternalRuntimeDock handoff redirect', () => {
         client: mock.client,
         workspace: noWorkspace ? undefined : workspace,
         sessions,
+        conversation,
         useProjection: projectionProp(projection),
         t,
       },
@@ -302,11 +468,34 @@ describe('ExternalRuntimeDock handoff redirect', () => {
     vi.mocked(workspace.openSession).mockClear()
     vi.mocked(workspace.archiveSession).mockClear()
     const { props } = dockProps(externalProjection({ handoffSessionId: 'session-2' }))
-    render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
+    const view = render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
+    expect(workspace.openSession).not.toHaveBeenCalled()
+    const next = dockProps(externalProjection({ handoffSessionId: 'session-3' }))
+    view.rerender(<ExternalRuntimeDock {...(next.props as unknown as ExternalRuntimeDockProps)} />)
+    await waitFor(() => {
+      expect(workspace.openSession).toHaveBeenCalledWith('session-3')
+    })
+    // The external session stays in history; nothing is archived.
+    expect(workspace.archiveSession).not.toHaveBeenCalled()
+  })
+
+  it('carries the draft onto the handed-off session before navigating', async () => {
+    vi.mocked(workspace.openSession).mockClear()
+    const first = render(
+      <ExternalRuntimeDock
+        {...(dockProps(externalProjection()).props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    first.rerender(
+      <ExternalRuntimeDock
+        {...(dockProps(externalProjection({ handoffSessionId: 'session-2' }))
+          .props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
     await waitFor(() => {
       expect(workspace.openSession).toHaveBeenCalledWith('session-2')
     })
-    // The external session stays in history; nothing is archived.
+    expect(initialize).toHaveBeenCalledWith(binding, { prompt: 'unsent', whenDraftExists: 'keep' })
     expect(workspace.archiveSession).not.toHaveBeenCalled()
   })
 

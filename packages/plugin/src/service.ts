@@ -44,7 +44,7 @@ import {
 } from '@dsh-ear/adapter-dsh'
 import type { ConfiguredRuntime, RuntimeReasoning } from '@dsh-ear/adapter-dsh'
 import { createSchemaValidator } from './schema-validator.ts'
-import { KNOWN_HARNESSES } from './known-harnesses.ts'
+import { distributionCatalog, resolveHarnessLaunch } from './distribution.ts'
 
 /** Host capabilities one agent definition may opt in to (AD-05, default off). */
 const hostCapabilitiesSchema = z
@@ -153,7 +153,7 @@ export function apply(ctx: Context, config: ServiceConfig): void {
       configured.map((entry) => [String(entry.definition.id), entry.definition]),
     )
     for (const entry of await runtimeConfig.store.list()) {
-      definitions.set(entry.id, definitionOf(entry))
+      definitions.set(entry.id, effectiveDefinition(definitionOf(entry)))
     }
     const agentSource: AgentDefinitionSource = {
       list: () => [...definitions.values()],
@@ -182,9 +182,13 @@ export function apply(ctx: Context, config: ServiceConfig): void {
       store: runtimeConfig.store,
       configured,
       discoverModels: createAcpModelDiscovery(host),
-      knownHarnesses: KNOWN_HARNESSES,
+      get knownHarnesses() {
+        return distributionCatalog()
+      },
       onDefinitionsChanged: (next) => {
-        definitions = new Map(next.map((definition) => [String(definition.id), definition]))
+        definitions = new Map(
+          next.map((definition) => [String(definition.id), effectiveDefinition(definition)]),
+        )
       },
     })
     try {
@@ -222,10 +226,16 @@ const DISCOVERY_LIST_WAIT_MS = 5_000
 /** Poll interval while waiting for a harness's asynchronously reported options. */
 const DISCOVERY_POLL_MS = 100
 
+/** Apply the same resolution to config, saved and draft definitions. */
+function effectiveDefinition(definition: AgentDefinition): AgentDefinition {
+  const launch = resolveHarnessLaunch(definition.launch)
+  return launch === definition.launch ? definition : { ...definition, launch }
+}
+
 /** Map one config entry plus its virtual-model declaration onto a runtime. */
 function toConfiguredRuntime(entry: z.infer<typeof agentDefinitionSchema>): ConfiguredRuntime {
   return {
-    definition: toAgentDefinition(entry),
+    definition: effectiveDefinition(toAgentDefinition(entry)),
     models: entry.models ?? [],
     ...(entry.reasoning === undefined ? {} : { reasoning: toRuntimeReasoning(entry.reasoning) }),
     enabled: entry.enabled ?? true,
@@ -296,7 +306,7 @@ export function createAcpModelDiscovery(
   return async (definition, signal) => {
     const runtime = createRuntime() as unknown as AgentRuntimePort
     const hostServices = host as HostServices
-    const target = definition as AgentDefinition
+    const target = effectiveDefinition(definition as AgentDefinition)
     let connection: Awaited<ReturnType<typeof runtime.connect>> | undefined
     try {
       connection = await runtime.connect(target, hostServices, signal)

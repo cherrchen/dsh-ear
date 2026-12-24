@@ -48,3 +48,12 @@ Phase B 把外部会话建模为「虚拟模型路由标签 + blank 原生会话
 - [ADR-0004](./ADR-0004-dsh-integration-plugin-owned-external-agent.md)（插件拥有的 ExternalAgent；本 ADR 修订其决策 5 中“跨边界恒拒绝”的部分）
 - [ADR-0009](./ADR-0009-native-session-integration.md)（虚拟模型路由与 blank 会话提升；其 ExternalAgent 模型面由本 ADR 修订）
 - [ADR-0010](./ADR-0010-harness-environment-inheritance.md)（环境变量设置进入设置页高级设置）
+
+## Addendum（2026-12-24）：受控承接的实测边界
+
+实现收敛后补充的限制（均为实测行为，非推断）：
+
+- 草稿承接只在源输入为 plain（无引用块/附件）时发生；带作用域数据的草稿留在源会话并通知用户，不自动转移、不归档。承接成功时只归档 blank 原生源；外部源会话永不归档。
+- 承接在打开目标绑定（`sessions.using`）**之后、导航之前**读源草稿；目标未 open 或绑定失败时不导航，只通知失败，中止的尝试不阻止重试。
+- 提升事务在提交点复查选择未被取代、caller 未中止、会话仍 open/blank；任一不满足则关闭已创建目标且不写 `promoted` 标记。在途提升期间到达的新虚拟选择先记账，收尾后重驱动。
+- 外部会话承接（handoff）仍不做历史迁移：源会话保留在历史中，目标从空开始；跨进程历史桥不存在，不会伪造。

@@ -25,7 +25,7 @@
  * DSH_EAR_COMPAT=warn pnpm verify:all
  * ```
  *
- * Reverting is `git checkout -- packages/plugin/package.json pnpm-workspace.yaml pnpm-lock.yaml`.
+ * Reverting is `git checkout -- packages/plugin/package.json packages/adapter-dsh/package.json pnpm-workspace.yaml pnpm-lock.yaml`.
  * That is safe in CI, which always runs on a clean checkout, and it is the ONLY
  * way back this script offers on purpose — a backup file would be a second
  * source of truth for "what the pin was".
@@ -46,9 +46,12 @@ import { npmOutput } from './lib/npm-cli.mjs'
 import { cordisPin } from './lib/cordis-pin.mjs'
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-// The publishable package carries every DSH pin; the workspace root is private
-// and declares none.
+// The publishable package carries every DSH pin; private workspace packages
+// that embed host surfaces (e.g. adapter-dsh) carry their own dev pins and
+// must move together — a stale private pin mixes two upstream type versions.
+// The workspace root is private and declares none.
 const MANIFEST = join(REPO_ROOT, 'packages', 'plugin', 'package.json')
+const PRIVATE_MANIFESTS = [join(REPO_ROOT, 'packages', 'adapter-dsh', 'package.json')]
 const WORKSPACE = join(REPO_ROOT, 'pnpm-workspace.yaml')
 
 /** Whether a dependency name belongs to the upstream harness. */
@@ -104,23 +107,25 @@ function cordisRequiredBy(dshVersion) {
  * @returns the packages that were changed.
  */
 function repointManifest(version, cordisVersion) {
-  const source = readFileSync(MANIFEST, 'utf8')
-  const manifest = JSON.parse(source)
   const changed = []
-  for (const name of Object.keys(manifest.devDependencies ?? {})) {
-    if (!isDshPackage(name)) continue
-    if (manifest.devDependencies[name] === version) continue
-    changed.push(`${name}: ${manifest.devDependencies[name]} → ${version}`)
-    manifest.devDependencies[name] = version
+  for (const file of [MANIFEST, ...PRIVATE_MANIFESTS]) {
+    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+    const label = file.slice(REPO_ROOT.length + 1)
+    for (const name of Object.keys(manifest.devDependencies ?? {})) {
+      if (!isDshPackage(name)) continue
+      if (manifest.devDependencies[name] === version) continue
+      changed.push(`${label} ${name}: ${manifest.devDependencies[name]} → ${version}`)
+      manifest.devDependencies[name] = version
+    }
+    const cordisName = '@deepseek-ai/cordis'
+    if (manifest.devDependencies?.[cordisName] !== cordisVersion) {
+      changed.push(`${label} ${cordisName}: ${manifest.devDependencies?.[cordisName]} → ${cordisVersion}`)
+      manifest.devDependencies[cordisName] = cordisVersion
+    }
+    // Re-serialize with the trailing newline the repository's manifest carries, so
+    // the only diff is the versions themselves.
+    writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`)
   }
-  const cordisName = '@deepseek-ai/cordis'
-  if (manifest.devDependencies?.[cordisName] !== cordisVersion) {
-    changed.push(`${cordisName}: ${manifest.devDependencies?.[cordisName]} → ${cordisVersion}`)
-    manifest.devDependencies[cordisName] = cordisVersion
-  }
-  // Re-serialize with the trailing newline the repository's manifest carries, so
-  // the only diff is the versions themselves.
-  writeFileSync(MANIFEST, `${JSON.stringify(manifest, null, 2)}\n`)
   return changed
 }
 
@@ -252,6 +257,6 @@ console.log(`[upgrade] release-age allowances rewritten: ${allowances}`)
 console.log('[upgrade] next: pnpm install --no-frozen-lockfile --config.minimumReleaseAge=0')
 console.log('[upgrade] then: DSH_EAR_COMPAT=warn pnpm verify:all')
 console.log(
-  '[upgrade] revert: git checkout -- packages/plugin/package.json pnpm-workspace.yaml pnpm-lock.yaml',
+  '[upgrade] revert: git checkout -- packages/plugin/package.json packages/adapter-dsh/package.json pnpm-workspace.yaml pnpm-lock.yaml',
 )
 console.log('[upgrade]         ^ reverts those files to HEAD entirely — commit or stash first')

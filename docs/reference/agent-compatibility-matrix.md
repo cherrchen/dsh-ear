@@ -6,15 +6,28 @@
 
 ## 1. 候选 Agent 与 ACP 入口
 
-| Agent                            | ACP 入口                                                  | 本机（macOS arm64）可用性                       | 认证                                                                                                |
-| -------------------------------- | --------------------------------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Codex                            | `npx @zed-industries/codex-acp`（Apache-2.0）             | CLI 未安装；npm 适配器存在但需用户 auth，未尝试 | `~/.codex/auth.json` 存在但未验证                                                                   |
-| Claude Code                      | `npx @agentclientprotocol/claude-agent-acp`（Apache-2.0） | CLI 未安装；npm 适配器存在但需用户 auth，未尝试 | 未确认                                                                                              |
-| Devin                            | `devin acp`                                               | 已安装 `devin 3000.14.30821`                    | 已配置（prompt 正常完成）                                                                           |
-| OpenCode                         | `opencode acp`                                            | 已安装 `opencode 1.18.32`                       | `xai`/`deepseek` provider 已配置；默认 `opencode/*` 模型的 `opencode-login` 未完成                  |
-| Antigravity                      | `agy acp`                                                 | 验证记录为 `agy 1.5.29`；本机后续升级 `1.6.0`   | `1.5.29` 已配置（prompt 正常完成；2026-12-11 起模型额度耗尽）；`1.6.0` 本机 executor BLOCKED，见 §3 |
-| ZCode / Kimi Code / MiniMax Code | 待调查                                                    | 未安装                                          | —                                                                                                   |
-| Gemini                           | 待调查                                                    | 未安装                                          | —                                                                                                   |
+| Agent        | ACP 入口                                                                        | 本机（macOS arm64）可用性                     | 认证                                                                                                                              |
+| ------------ | ------------------------------------------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Codex        | [`codex-acp`](https://github.com/agentclientprotocol/codex-acp)                 | NOT VERIFIED                                  | 登录或 API key；仅发现凭据文件不能确认认证                                                                                        |
+| Claude Code  | [`claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp)   | NOT VERIFIED                                  | 未确认；不能从桌面客户端登录态推断 SDK 可用                                                                                       |
+| Devin        | `devin acp`                                                                     | 已安装 `devin 3000.14.30821`                  | 已配置（prompt 正常完成）                                                                                                         |
+| OpenCode     | `opencode acp`                                                                  | 已安装 `opencode 1.18.32`                     | `xai`/`deepseek` provider 已配置；默认 `opencode/*` 模型的 `opencode-login` 未完成                                                |
+| Antigravity  | `agy acp`                                                                       | 验证记录为 `agy 1.5.29`；本机后续升级 `1.6.0` | `1.5.29` 已配置（prompt 正常完成；2026-12-11 起模型额度耗尽）；`1.6.0` 本机 executor BLOCKED，见 §3                               |
+| Kimi CLI     | [`kimi acp`](https://moonshotai.github.io/kimi-code/en/reference/kimi-acp.html) | NOT VERIFIED                                  | 先配置 CLI                                                                                                                        |
+| MiniMax Code | [`mcode acp`](https://code.minimax.io/docs/cli/integrations)                    | NOT VERIFIED                                  | 注意账号区域、profile；[命令参考](https://code.minimax.io/docs/cli/reference)                                                     |
+| Gemini CLI   | [`gemini --acp`](https://geminicli.com/docs/cli/acp-mode/)                      | NOT VERIFIED                                  | 旧版可能需 `--experimental-acp`，按本机帮助手动配置                                                                               |
+| Oh My Pi     | [`omp acp`](https://omp.sh/docs/acp)                                            | NOT VERIFIED                                  | 配置 provider；使用独立二进制或满足 [npm 包](https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent)要求的 Bun，不当作 Node 脚本 |
+| Pi           | [`pi-acp`](https://github.com/svkozak/pi-acp)（社区适配器）                     | NOT VERIFIED                                  | 另需已配置的 `pi`；`pi --mode rpc` 不是 ACP                                                                                       |
+| ZCode        | [`zcode-acp-server`](https://github.com/william0wang/zcode-acp)（社区适配器）   | NOT VERIFIED                                  | 另需 ZCode CLI 与凭据；`zcode app-server --stdio` 不是 ACP，不用桌面入口 `zcode-acp` 替代                                         |
+
+### 发行依赖与证据边界
+
+以下是 npm 指定版本元数据（`bin`、`dependencies`、`optionalDependencies`、`license`），不是平台实测；[ACP 入口列表](https://agentclientprotocol.com/get-started/agents)或上游能力声明也不是本插件的验证结果。
+
+- [`@agentclientprotocol/codex-acp@2.18.0`](https://www.npmjs.com/package/@agentclientprotocol/codex-acp/v/2.18.0)（Apache-2.0）→ [`@openai/codex@^0.180.0`](https://www.npmjs.com/package/@openai/codex/v/0.180.0)（Apache-2.0）。0.180.0 的可选原生包覆盖 macOS / Linux / Windows 的 x64、arm64；可按适配器文档用 `CODEX_PATH` 指向兼容的 Codex。API key 模式下 `CODEX_API_KEY` 优先于 `OPENAI_API_KEY`。
+- [`@agentclientprotocol/claude-agent-acp@0.119.2`](https://www.npmjs.com/package/@agentclientprotocol/claude-agent-acp/v/0.119.2)（Apache-2.0）→ [`@anthropic-ai/claude-agent-sdk@0.3.355`](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk/v/0.3.355)（`SEE LICENSE IN README.md`）。可选原生包覆盖上述六种组合及 Linux musl x64、arm64。**SDK 和原生包不能套用适配器的 Apache 许可**；见 [SDK 许可](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/LICENSE.md)及各包随附条款，使用和再分发前须单独核对 Anthropic 商业条款。
+
+两个适配器的 JS 入口均为 `dist/index.js`。仅有该文件不证明原生依赖完整、进程能启动、认证通过、模型有额度或支持任何特定 ACP 能力。跳过 optional dependencies、跨平台复制安装树、Desktop 的 PATH 差异都可能导致缺失。安装和回退见[安装指南](../guide/installation.md#3-注册-harness-与配置-agents)。
 
 ## 2. 验证结果（2026-12-11，macOS arm64）
 
@@ -28,12 +41,13 @@
 | Devin `3000.14.30821`                     | VERIFIED            | VERIFIED     | VERIFIED（load）   | VERIFIED                             | VERIFIED     | VERIFIED（G4 allow-once 往返） | VERIFIED       | http VERIFIED / stdio NOT VERIFIED                    | VERIFIED     | NOT VERIFIED |
 | Antigravity `1.5.29`                      | VERIFIED            | VERIFIED     | VERIFIED（resume） | VERIFIED                             | VERIFIED     | NOT VERIFIED（额度阻塞未触发） | VERIFIED       | http PARTIALLY（注入被接受，调用 BLOCKED）/ stdio N/A | BLOCKED      | NOT VERIFIED |
 | OpenCode `1.18.32`                        | VERIFIED            | VERIFIED     | VERIFIED（resume） | PARTIALLY→VERIFIED（切已认证模型后） | VERIFIED     | VERIFIED（G4 allow-once 往返） | VERIFIED       | http VERIFIED / stdio NOT VERIFIED                    | VERIFIED     | NOT VERIFIED |
-| Codex（`codex-acp`）                      | NOT VERIFIED        | NOT VERIFIED | NOT VERIFIED       | NOT VERIFIED                         | NOT VERIFIED | NOT VERIFIED                   | NOT VERIFIED   | NOT VERIFIED                                          | NOT VERIFIED | NOT VERIFIED |
-| Claude Code（`claude-agent-acp`）         | NOT VERIFIED        | NOT VERIFIED | NOT VERIFIED       | NOT VERIFIED                         | NOT VERIFIED | NOT VERIFIED                   | NOT VERIFIED   | NOT VERIFIED                                          | NOT VERIFIED | NOT VERIFIED |
+| Codex（`codex-acp` 2.18.0）               | VERIFIED（§6）      | NOT VERIFIED | NOT VERIFIED       | NOT VERIFIED                         | NOT VERIFIED | NOT VERIFIED                   | NOT VERIFIED   | NOT VERIFIED                                          | NOT VERIFIED | NOT VERIFIED |
+| Claude Code（`claude-agent-acp` 0.119.2） | VERIFIED（§6）      | NOT VERIFIED | NOT VERIFIED       | NOT VERIFIED                         | NOT VERIFIED | NOT VERIFIED                   | NOT VERIFIED   | NOT VERIFIED                                          | NOT VERIFIED | NOT VERIFIED |
 | ZCode                                     | NOT VERIFIED        | NOT VERIFIED | NOT VERIFIED       | NOT VERIFIED                         | NOT VERIFIED | NOT VERIFIED                   | NOT VERIFIED   | NOT VERIFIED                                          | NOT VERIFIED | NOT VERIFIED |
 | Kimi Code                                 | NOT VERIFIED        | NOT VERIFIED | NOT VERIFIED       | NOT VERIFIED                         | NOT VERIFIED | NOT VERIFIED                   | NOT VERIFIED   | NOT VERIFIED                                          | NOT VERIFIED | NOT VERIFIED |
 | MiniMax Code                              | NOT VERIFIED        | NOT VERIFIED | NOT VERIFIED       | NOT VERIFIED                         | NOT VERIFIED | NOT VERIFIED                   | NOT VERIFIED   | NOT VERIFIED                                          | NOT VERIFIED | NOT VERIFIED |
 | Gemini                                    | NOT VERIFIED        | NOT VERIFIED | NOT VERIFIED       | NOT VERIFIED                         | NOT VERIFIED | NOT VERIFIED                   | NOT VERIFIED   | NOT VERIFIED                                          | NOT VERIFIED | NOT VERIFIED |
+| Pi / Oh My Pi                             | NOT VERIFIED        | NOT VERIFIED | NOT VERIFIED       | NOT VERIFIED                         | NOT VERIFIED | NOT VERIFIED                   | NOT VERIFIED   | NOT VERIFIED                                          | NOT VERIFIED | NOT VERIFIED |
 
 说明：
 
@@ -41,7 +55,7 @@
 - **推理等级（`thought_level`）**：Devin 与 Antigravity 在 ACP `configOptions` 中通告 `thought_level`（本机 agy 实测 values 为 `low`/`medium`/`high`/`xhigh`，current 为 `high`）；OpenCode 1.18.32 只通告 `model`/`mode`，没有推理等级通道（2026-12-13 本机实测）。插件把 Harness 报告的 `thought_level` 暴露为原生模型选择器的 Effort 行；未报告时不显示。
 - **permission 列**：真实 Agent 的 OK 类 prompt 不触发权限请求；Devin / OpenCode 在 G4 MCP 工具调用前实测发出 `session/request_permission` 并被宿主应答 `allow-once`（§3 注）。
 - **UI E2E 列**：渲染路径与 Agent 无关（记录 fold → 节点 → 视图），fixture 覆盖全部节点类与交互；真实 Agent 的 UI 差异只可能来自其 ACP 事件内容（§2 能力已逐项验证）。
-- **未安装 Agent**：Codex / Claude Code 的 npm ACP 适配器存在但需用户登录授权；ZCode / Kimi Code / MiniMax Code / Gemini 未安装未调查——一律 `NOT VERIFIED`，本矩阵不推断。
+- **仅核对入口的候选**：§1 所列命令及发行包不改变真实能力的 `NOT VERIFIED` 状态。
 
 以下逐 Agent 记录明细证据。
 
@@ -76,8 +90,9 @@
 |                                                            | permission                                                                                 | NOT VERIFIED（真实运行未触发；fixture 覆盖）                                                                                                                                                                                                                        | `fixture-permission.jsonl`                                                            |
 |                                                            | config options（`model` 大选单 + `mode`；`set_config_option` 生效）                        | VERIFIED                                                                                                                                                                                                                                                            | `opencode.json`                                                                       |
 |                                                            | fork / steering                                                                            | NOT SUPPORTED（agent 通告 `sessionCapabilities.fork` 但稳定 v1 无 `session/fork` 方法）                                                                                                                                                                             | [ACP Adapter](../architecture/acp-adapter.md)                                         |
-| codex-acp / claude-agent-acp / claude / codex              | 全部                                                                                       | NOT VERIFIED（CLI 未安装，未尝试安装或登录）                                                                                                                                                                                                                        | —                                                                                     |
-| ZCode / Kimi Code / MiniMax Code                           | 全部                                                                                       | NOT VERIFIED（未调查）                                                                                                                                                                                                                                              | —                                                                                     |
+| codex-acp `2.18.0` / claude-agent-acp `0.119.2`            | initialize 探针                                                                            | VERIFIED（仅 initialize；macOS 隔离环境）                                                                                                                                                                                                                           | §6                                                                                    |
+| 同上两个适配器的其余能力、claude / codex CLI               | 全部其余                                                                                   | NOT VERIFIED                                                                                                                                                                                                                                                        | —                                                                                     |
+| ZCode / Kimi Code / MiniMax Code / Gemini / Pi / Oh My Pi  | 全部                                                                                       | NOT VERIFIED（未执行真实会话）                                                                                                                                                                                                                                      | —                                                                                     |
 
 ## 3. 工具贡献（G4）验证结果（2026-12-11，macOS arm64）
 
@@ -100,13 +115,13 @@ G4 期间新确认的 permission 事实：Devin 与 OpenCode 在调用 MCP 工�
 
 方法：`pnpm test:e2e`（opt-in，Playwright + 缓存 Chromium）在真实 `web` profile 上验证完整浏览器交互。E2E 使用 **ACP fixture agent**（`tests/e2e/external-session.spec.ts`，8 场景全绿）：经原生新建会话与虚拟模型创建外部会话 → 原生 composer 提示 → 流式 assistant Markdown + Harness reasoning 的 Think row + plan + 动作词工具 rows（diff/terminal 引用、execute 终端卡片、长标题换行）渲染 → 原生 ApprovalPanel 应答（approve→`allow_once`，reject→`reject_once`）→ 停止慢回合 → cancelled 通知 → 原生会话共存 → 页面重载历史重放一致节点 → host 重启后重开续聊。另覆盖：header 齿轮的配置弹窗往返（fixture 持久化存储为准）、composer mode chip 与原生 permission chip 隐藏、状态点徽标、设置页注册/获取模型/编辑/删除（`external-harness-settings.spec.ts`，含 150 个模型的大目录往返）。截图与 trace 在 `artifacts/e2e/<date>/`（gitignored）。
 
-| Agent                                              | Browser UI（M5/G5）                    | 状态                    | 备注                                                                                   |
-| -------------------------------------------------- | -------------------------------------- | ----------------------- | -------------------------------------------------------------------------------------- |
-| fixture-agent（E2E 专用 scenario）                 | 全部节点类 + 审批 + 配置 + 重放 + 重启 | VERIFIED                | `tests/e2e/external-session.spec.ts`；渲染路径与 agent 无关（记录 fold → 节点 → 视图） |
-| Devin `3000.14.30821`                              | —                                      | NOT VERIFIED（UI 层面） | ACP 层能力见 §2 VERIFIED；浏览器 lane 未对真实 harness 跑过（可选实机用例未执行）      |
-| OpenCode `1.18.32`                                 | —                                      | NOT VERIFIED（UI 层面） | 同上；另需 `EAR_MODEL` 切到已认证 provider                                             |
-| Antigravity `1.5.29`                               | —                                      | NOT VERIFIED（UI 层面） | 同上；且 G4 时模型额度耗尽                                                             |
-| 其他候选（codex/claude/zcode/kimi/minimax/gemini） | —                                      | NOT VERIFIED            | 未安装/未调查（npm 适配器需用户 auth）                                                 |
+| Agent                                                     | Browser UI（M5/G5）                    | 状态                    | 备注                                                                                   |
+| --------------------------------------------------------- | -------------------------------------- | ----------------------- | -------------------------------------------------------------------------------------- |
+| fixture-agent（E2E 专用 scenario）                        | 全部节点类 + 审批 + 配置 + 重放 + 重启 | VERIFIED                | `tests/e2e/external-session.spec.ts`；渲染路径与 agent 无关（记录 fold → 节点 → 视图） |
+| Devin `3000.14.30821`                                     | —                                      | NOT VERIFIED（UI 层面） | ACP 层能力见 §2 VERIFIED；浏览器 lane 未对真实 harness 跑过（可选实机用例未执行）      |
+| OpenCode `1.18.32`                                        | —                                      | NOT VERIFIED（UI 层面） | 同上；另需 `EAR_MODEL` 切到已认证 provider                                             |
+| Antigravity `1.5.29`                                      | —                                      | NOT VERIFIED（UI 层面） | 同上；且 G4 时模型额度耗尽                                                             |
+| 其他候选（codex/claude/zcode/kimi/minimax/gemini/pi/omp） | —                                      | NOT VERIFIED            | 未执行真实浏览器会话                                                                   |
 
 说明：UI 层（记录 → 投影 → 节点 → 视图）消费的是与 agent 无关的 `plugin:` 记录与投影字段，fixture 已覆盖全部节点类与交互路径；真实 Agent 的 UI 差异只可能来自其 ACP 事件内容差异（§2 已逐项验证）。G6 新增 packed-artifact 浏览器 lane：`tests/e2e/packed-install.spec.ts` 在 `dsh plugin add <tgz>` 安装的产物上重放创建会话 + rich turn + 重载回放（`pnpm test:e2e` 内）。如需实机 UI 证据，可对 `devin acp` 手动复现 §5 复现方式中的 host lane 后用浏览器打开同一 `$DSH_HOME`。
 
@@ -139,3 +154,18 @@ node --experimental-transform-types scripts/capture-acp-transcript.mjs \
 ```
 
 `EAR_MODEL` 为可选项：仅当 agent 提供 `model` config option 时生效（OpenCode 默认模型 provider 未认证时用于切换到已配置 provider）。录制的 Transcript 入库前还需通过 `tests/protocol-replay/transcript-sanitizer.spec.ts` 的秘密扫描（随 `pnpm test` 自动执行）。
+
+## 6. npm ACP 适配器 initialize 探针（2026-12-24，macOS arm64）
+
+方法：对本地安装的两个 npm ACP 适配器 JS 入口，在**隔离环境**（空临时 `HOME`、最小环境变量、系统 PATH）经 stdin 发送单条 `initialize`（`protocolVersion:1`，`clientCapabilities:{}`），20s 超时；仅记录通告的能力/版本/错误，未发送任何 prompt、未接触凭据。
+
+| 适配器                                          | initialize | 通告的 `sessionCapabilities.systemPrompt` |
+| ----------------------------------------------- | ---------- | ----------------------------------------- |
+| `@agentclientprotocol/codex-acp@2.18.0`         | PASS       | 通告 `systemPrompt`（含 append 路径）     |
+| `@agentclientprotocol/claude-agent-acp@0.119.2` | PASS       | 仅通告 `systemPrompt.mode.override`       |
+
+说明与边界：
+
+- 按 `@agentclientprotocol/sdk` v1 类型定义，`mode.override` 是**基线 append 之外**的附加模式；两个厂商的 initialize 通告都覆盖了 append 能力的存在，但**两者均未实际验证注入行为**（未跑 `session/new`+instructions+prompt）。
+- Claude 适配器独有的 `override` 模式**本插件从未使用**（只发送 `mode:'append'`，且仅在协商到 `systemPrompt` 时发送）。
+- 本探针结果仅限 macOS 单机 initialize；两个适配器的全部其余操作（session/new、prompt、cancel、resume、permission、MCP、工具调用）以及 Windows/Linux 一律 `NOT_RUN`/`NOT VERIFIED`，不得推断。

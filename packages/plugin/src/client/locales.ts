@@ -93,6 +93,9 @@ export type ExternalAgentKey =
   | 'status.closing'
   | 'status.closed'
   | 'status.failed'
+  /* Session redirect (promotion / handoff) draft carry-over notices. */
+  | 'redirect.draftKept'
+  | 'redirect.transferFailed'
   /* External runtime management settings section. */
   | 'runtimes.nav'
   | 'runtimes.title'
@@ -248,6 +251,8 @@ export const zh: Record<ExternalAgentKey, string> = {
   'status.closing': '关闭中',
   'status.closed': '已关闭',
   'status.failed': '失败',
+  'redirect.draftKept': '草稿包含附件等会话内数据，仍保留在原会话中',
+  'redirect.transferFailed': '草稿未能转移到新会话，仍保留在原会话中',
   'runtimes.nav': '外部 Harness',
   'runtimes.title': '外部 Harness',
   'runtimes.description': '启用后，模型会出现在原生模型选择器中。',
@@ -396,6 +401,8 @@ export const en: Record<ExternalAgentKey, string> = {
   'status.closing': 'Closing',
   'status.closed': 'Closed',
   'status.failed': 'Failed',
+  'redirect.draftKept': 'The draft carries session-scoped data and stays in the original session',
+  'redirect.transferFailed': 'The draft could not be transferred and stays in the original session',
   'runtimes.nav': 'Harnesses',
   'runtimes.title': 'External harnesses',
   'runtimes.description': 'When enabled, harness models appear in the native model picker.',

@@ -26,7 +26,7 @@ import type {
   RuntimeFailure,
   TurnOutcome,
 } from '@dsh-ear/contracts'
-import { RuntimeError, brandId, unsupported } from '@dsh-ear/contracts'
+import { RuntimeError, SUPPORTED, brandId, unsupported } from '@dsh-ear/contracts'
 import type { AgentSessionPort, NativeTurn, SessionEventSink } from '@dsh-ear/core'
 import { toPromptBlocks } from '../protocol/content.ts'
 import { toAcpFailure } from '../protocol/errors.ts'
@@ -148,6 +148,11 @@ export class AcpSession implements AgentSessionPort {
   emitUpdate(update: SessionUpdate): void {
     if (this.closed) return
     for (const event of projectSessionUpdate(update, this.projection)) {
+      // Usage is claimed only after real usage was observed — replays on the
+      // load path are history, not evidence the live session reports usage.
+      if (event.type === 'usage.reported' && !this.replaying) {
+        this.currentCapabilities = { ...this.currentCapabilities, usageReporting: SUPPORTED }
+      }
       this.sink.emit(event, this.replaying ? { replay: true } : undefined)
     }
   }

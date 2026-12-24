@@ -31,6 +31,22 @@ export interface KnownHarnessDefinition {
   readonly envKeys?: readonly string[]
   /** Declared virtual model ids, when the catalog knows them. */
   readonly models?: readonly string[]
+  /**
+   * How the catalog resolved this preset, when it knows: a plugin-local script
+   * (`local`), an executable the user puts on PATH (`path`), or nothing found
+   * (`missing`).
+   */
+  readonly source?: 'local' | 'path' | 'missing'
+  /** Authentication is never probed; detection only reports `unknown`. */
+  readonly auth?: 'unknown'
+  /** Whether the preset resolved to a runnable target at catalog build time. */
+  readonly available?: boolean
+  /**
+   * Display-only resolved target. For `source === 'local'` it is the bundled
+   * script the launch layer re-resolves at start; for `path` the executable
+   * the catalog found. It is never persisted into a launch definition.
+   */
+  readonly path?: string
 }
 
 /** One catalog entry found on this Host. */
@@ -100,7 +116,7 @@ export function detectKnownHarnesses(
 ): DetectedHarness[] {
   const found: DetectedHarness[] = []
   for (const definition of catalog) {
-    const path = resolveExecutable(definition.command, env)
+    const path = definition.source === 'local' ? definition.path : resolveExecutable(definition.command, env)
     if (path === undefined) continue
     found.push({ ...definition, path, registered: registered(definition.id) })
   }

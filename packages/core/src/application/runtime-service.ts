@@ -6,7 +6,7 @@
  * @module @dsh-ear/core/application/runtime-service
  */
 
-import { RuntimeError, brandId } from '@dsh-ear/contracts'
+import { RuntimeError, brandId, unsupported } from '@dsh-ear/contracts'
 import type {
   AgentDefinition,
   AgentDefinitionId,
@@ -17,6 +17,7 @@ import type {
   RuntimeId,
   RuntimeSessionHandle,
   RuntimeSessionId,
+  SessionInstructions,
   ToolAuditRecord,
   ToolContributionApi,
 } from '@dsh-ear/contracts'
@@ -119,6 +120,7 @@ class RuntimeServiceImpl implements RuntimeService {
     this.assertAlive()
     const definition = this.agents.get(request.agentId)
     const runtime = this.requireRuntime(definition.runtimeId)
+    const instructions = this.validatedInstructions(request.instructions)
     const sessionId = request.sessionId ?? brandId<RuntimeSessionId>(this.host.ids.mint('session'))
     if (this.sessions.has(sessionId) || this.pendingCreates.has(sessionId)) {
       throw new RuntimeError('CONFLICT', `session ${sessionId} already exists`, {
@@ -134,7 +136,7 @@ class RuntimeServiceImpl implements RuntimeService {
           details: { sessionId },
         })
       }
-      return await this.doCreate(sessionId, definition, runtime, request)
+      return await this.doCreate(sessionId, definition, runtime, request, instructions)
     } finally {
       this.pendingCreates.delete(sessionId)
     }
@@ -142,13 +144,37 @@ class RuntimeServiceImpl implements RuntimeService {
 
   async resumeSession(
     sessionId: RuntimeSessionId,
-    options?: { signal?: AbortSignal; attach?: 'eager' | 'lazy' },
+    options?: {
+      signal?: AbortSignal
+      attach?: 'eager' | 'lazy'
+      instructions?: SessionInstructions
+    },
   ): Promise<RuntimeSessionHandle> {
     this.assertAlive()
+    if (this.pendingCreates.has(sessionId)) {
+      throw new RuntimeError('INVALID_STATE', `session ${sessionId} is still being created`, {
+        details: { sessionId },
+      })
+    }
+    const instructions = this.validatedInstructions(options?.instructions)
     const live = this.sessions.get(sessionId)
     if (live !== undefined) {
       const state = live.snapshot().state
       if (state !== 'closed' && state !== 'failed') {
+        // Live re-attachment never changes instructions: an explicit set must
+        // match the retained copy exactly (version and text).
+        if (instructions !== undefined) {
+          const held = live.instructionsSnapshot()
+          if (
+            held === undefined ||
+            held.version !== instructions.version ||
+            held.text !== instructions.text
+          ) {
+            throw new RuntimeError('CONFLICT', `instructions conflict for session ${sessionId}`, {
+              details: { sessionId },
+            })
+          }
+        }
         // Eager resume of a detached (or still starting) session attaches now;
         // attached states resolve immediately inside `attach`.
         if (options?.attach !== 'lazy') await live.attach()
@@ -172,13 +198,30 @@ class RuntimeServiceImpl implements RuntimeService {
         details: { sessionId },
       })
     }
+    if (binding.instructionsVersion === undefined) {
+      if (instructions !== undefined) {
+        throw new RuntimeError('CONFLICT', `binding for ${sessionId} has no instructions`, {
+          details: { sessionId },
+        })
+      }
+    } else {
+      if (instructions === undefined || instructions.version !== binding.instructionsVersion) {
+        throw new RuntimeError(
+          'CONFLICT',
+          `instructions required for session ${sessionId} (version ${binding.instructionsVersion})`,
+          { details: { sessionId } },
+        )
+      }
+    }
     // doResume installs the handle synchronously before awaiting attach.
     // Another reader may already have installed it during our store lookup.
     if (this.sessions.get(sessionId) !== live) return this.resumeSession(sessionId, options)
-    return this.doResume(sessionId, binding, options?.attach)
+    return this.doResume(sessionId, binding, options?.attach, instructions)
   }
 
   getSession(sessionId: RuntimeSessionId): RuntimeSessionHandle | undefined {
+    // A provisional (not yet committed) create is invisible to readers.
+    if (this.pendingCreates.has(sessionId)) return undefined
     return this.sessions.get(sessionId)
   }
 
@@ -190,6 +233,13 @@ class RuntimeServiceImpl implements RuntimeService {
   listBindings(): Promise<readonly RuntimeBinding[]> {
     this.assertAlive()
     return this.bindings.list()
+  }
+
+  async manageCache(_request: { readonly action: 'keep-alive' }): Promise<void> {
+    this.assertAlive()
+    // Reserved seam: no harness has negotiated `cacheManagement` yet, so every
+    // request is refused rather than silently ignored.
+    throw unsupported('runtime.manageCache', 'no connected harness negotiated cache management')
   }
 
   dispose(): Promise<void> {
@@ -227,6 +277,7 @@ class RuntimeServiceImpl implements RuntimeService {
     definition: AgentDefinition,
     runtime: AgentRuntimePort,
     request: CreateSessionRequest,
+    instructions: SessionInstructions | undefined,
   ): Promise<RuntimeSession> {
     const now = this.host.clock.now()
     const session = new RuntimeSession({
@@ -238,6 +289,7 @@ class RuntimeServiceImpl implements RuntimeService {
         cwd: request.cwd,
         resumeStrategy: 'resume',
         ...(request.host !== undefined ? { host: request.host } : {}),
+        ...(instructions !== undefined ? { instructionsVersion: instructions.version } : {}),
         status: 'active',
         createdAt: now,
         updatedAt: now,
@@ -246,14 +298,29 @@ class RuntimeServiceImpl implements RuntimeService {
       definition,
       runtime,
       mode: 'create',
+      ...(instructions !== undefined ? { instructions } : {}),
       deps: this.sessionDeps,
     })
+    // Provisional: visible to the tool authority (attach/grant inside
+    // prepareTools) but hidden from resumeSession/getSession until committed.
     this.sessions.set(sessionId, session)
     try {
+      await request.prepareTools?.(sessionId)
+      request.signal?.throwIfAborted()
+      if (
+        this.sessionDeps.toolExposure === undefined &&
+        this.toolAuthority.attachedTools(sessionId).length > 0
+      ) {
+        throw unsupported(
+          'session.create',
+          `session ${sessionId} has contributed tools attached but no tool exposure port is configured`,
+        )
+      }
       await session.createAndAttach(request)
       return session
     } catch (error) {
       this.sessions.delete(sessionId)
+      this.toolAuthority.sessionEnded(sessionId)
       throw error
     }
   }
@@ -262,6 +329,7 @@ class RuntimeServiceImpl implements RuntimeService {
     sessionId: RuntimeSessionId,
     binding: RuntimeBinding,
     attach: 'eager' | 'lazy' | undefined,
+    instructions: SessionInstructions | undefined,
   ): Promise<RuntimeSession> {
     const definition = this.agents.find(binding.agentDefinitionId)
     if (definition === undefined) {
@@ -276,12 +344,24 @@ class RuntimeServiceImpl implements RuntimeService {
       definition,
       runtime,
       mode: 'resume',
+      ...(instructions !== undefined ? { instructions } : {}),
       deps: this.sessionDeps,
     })
     this.sessions.set(sessionId, session)
     if (attach === 'lazy') return session
     await session.attach()
     return session
+  }
+
+  /** Validate and copy caller-supplied instructions; both fields must be non-empty. */
+  private validatedInstructions(
+    instructions: SessionInstructions | undefined,
+  ): SessionInstructions | undefined {
+    if (instructions === undefined) return undefined
+    if (instructions.version.trim().length === 0 || instructions.text.trim().length === 0) {
+      throw new RuntimeError('INVALID_INPUT', 'session instructions require a non-empty version and text')
+    }
+    return { version: instructions.version, text: instructions.text }
   }
 
   private requireRuntime(runtimeId: RuntimeId): AgentRuntimePort {

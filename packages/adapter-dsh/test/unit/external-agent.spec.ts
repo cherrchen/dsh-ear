@@ -888,6 +888,20 @@ describe('ExternalAgent model routing (Phase B)', () => {
     await flush(6)
   })
 
+  it('refuses competing picks while handing off or running a turn', async () => {
+    const { agent, runtime } = modelHarness({ handoff: async () => 'target' })
+    const cross = { provider: 'other', model: 'other' }
+    agent.model.select(cross)
+    expect(() => agent.model.select({ provider: 'def-1', model: 'smart' })).toThrow(/busy/)
+    expect(() => agent.model.select(cross)).toThrow(/busy/)
+    await flush()
+    agent.followup(textMessage('go'))
+    expect(() => agent.model.select(cross)).toThrow(/busy/)
+    await flush()
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush()
+  })
+
   it('routes a cross-runtime selection through the handoff hook instead of failing', async () => {
     const handed: unknown[] = []
     const { agent } = modelHarness({
@@ -938,10 +952,208 @@ describe('ExternalAgent model routing (Phase B)', () => {
     expect(agent.model.current()).toEqual({ provider: 'def-1', model: 'fast' })
   })
 
+  it('rolls two rapid refused picks back to the last applied selection', async () => {
+    const { appended, runtime, agent } = modelHarness({
+      modelSelection: { provider: 'def-1', model: 'fast' },
+      declaredModels: () => ['fast', 'smart', 'turbo'],
+      configOptions: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'fast',
+          values: [
+            { value: 'fast', name: 'Fast' },
+            { value: 'smart', name: 'Smart' },
+            { value: 'turbo', name: 'Turbo' },
+          ],
+        },
+      ],
+    })
+    // Refuse every switch away from the applied model; the rollback write back
+    // to it must still land.
+    runtime.setConfigOption = (async (optionId: string, value: string) => {
+      if (value !== 'fast') throw new Error('harness refused')
+      runtime.configSet.push({ optionId, value })
+      return runtime.configOptionsValue
+    }) as never
+    agent.model.select({ provider: 'def-1', model: 'smart' })
+    agent.model.select({ provider: 'def-1', model: 'turbo' })
+    await flush()
+    const selections = appended.filter((input) => input[0] === 'model/selection')
+    // Durable and current both settle on the applied pick — never a refused one.
+    expect(selections.at(-1)?.[1]).toEqual({ provider: 'def-1', model: 'fast' })
+    expect(agent.model.current()).toEqual({ provider: 'def-1', model: 'fast' })
+  })
+
+  it('latches unconfirmed after a failed rollback, fails the next submit closed, recovers on a later pick', async () => {
+    const { appended, runtime, agent } = modelHarness({
+      modelSelection: { provider: 'def-1', model: 'fast' },
+      // Cloned: the fake writes below mutate advertised currentValue.
+      configOptions: structuredClone(MODEL_CONFIG),
+    })
+    const options = () => runtime.configOptionsValue as { id: string; currentValue: string }[]
+    // Partial apply: the advertised value flips, then the write reports
+    // failure — the rollback therefore has to write too, and it also fails.
+    runtime.setConfigOption = (async (optionId: string, value: string) => {
+      const opt = options().find((o) => o.id === optionId)
+      if (opt !== undefined) opt.currentValue = value
+      throw new Error('harness refused')
+    }) as never
+    agent.model.select({ provider: 'def-1', model: 'smart' })
+    await flush()
+    // Durable picker restored to the last applied pick; the tail settled
+    // without rejecting (no unhandled rejection when nothing awaits it).
+    expect(agent.model.current()).toEqual({ provider: 'def-1', model: 'fast' })
+    // A delayed follow-up must not submit under an unconfirmed model.
+    agent.followup(textMessage('go'))
+    await flush(6)
+    expect(runtime.submits).toHaveLength(0)
+    expect(turnEnds(appended).at(-1)?.reason).toMatchObject({ kind: 'error' })
+    // A later pick writes successfully, clears the latch, and submits again.
+    runtime.setConfigOption = (async (optionId: string, value: string) => {
+      const opt = options().find((o) => o.id === optionId)
+      if (opt !== undefined) opt.currentValue = value
+      runtime.configSet.push({ optionId, value })
+      return runtime.configOptionsValue
+    }) as never
+    agent.model.select({ provider: 'def-1', model: 'smart' })
+    await flush()
+    expect(agent.model.current()).toEqual({ provider: 'def-1', model: 'smart' })
+    agent.followup(textMessage('again'))
+    await flush()
+    expect(runtime.submits).toHaveLength(1)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush(6)
+  })
+
+  it('a rejected deferred pick fails the submit turn closed exactly once', async () => {
+    const { appended, runtime, agent } = modelHarness({ configOptions: [] })
+    agent.model.select({ provider: 'def-1', model: 'smart' })
+    await flush()
+    // The attach advertises options but rejects the deferred write itself.
+    runtime.configOptionsValue = [...MODEL_CONFIG] as never
+    runtime.configSetError = new Error('harness refused')
+    agent.followup(textMessage('go'))
+    await flush(8)
+    expect(runtime.submits).toHaveLength(0)
+    const ends = turnEnds(appended)
+    expect(ends).toHaveLength(1)
+    expect(ends[0]?.reason).toMatchObject({ kind: 'error', error: { code: 'INVALID_STATE' } })
+    expect(agent.status).toBe('idle')
+  })
+
   it('refuses a selection after disposal', async () => {
     const { agent } = modelHarness()
     await agent.dispose()
     expect(() => agent.model.select({ provider: 'def-1', model: 'smart' })).toThrow(/disposed/)
+  })
+
+  it('serializes config writes and holds the submit until the pending write lands', async () => {
+    const { runtime, agent } = modelHarness({ configOptions: [...MODEL_CONFIG, ...EFFORT_CONFIG] })
+    const order: string[] = []
+    let releaseModel: (() => void) | undefined
+    runtime.setConfigOption = (async (optionId: string, value: string) => {
+      order.push(`write:${optionId}=${value}`)
+      if (optionId === 'model') {
+        await new Promise<void>((resolve) => (releaseModel = resolve))
+      }
+      runtime.configSet.push({ optionId, value })
+      order.push(`written:${optionId}=${value}`)
+      return runtime.configOptionsValue
+    }) as never
+
+    agent.model.select({ provider: 'def-1', model: 'smart', reasoningEffort: 'high' as never })
+    agent.followup(textMessage('go'))
+    await flush()
+    // The model write is still pending: the submit waits on the write tail.
+    expect(order).toEqual(['write:model=smart'])
+    expect(runtime.submits).toHaveLength(0)
+
+    releaseModel?.()
+    await flush(6)
+    expect(order).toEqual([
+      'write:model=smart',
+      'written:model=smart',
+      'write:thought_level=high',
+      'written:thought_level=high',
+    ])
+    // Only after the whole write tail settled did the prompt reach the runtime.
+    expect(runtime.submits).toHaveLength(1)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush(6)
+  })
+
+  it('rejects model selection while maintenance is running', async () => {
+    const { agent } = modelHarness()
+    let release: (() => void) | undefined
+    const task = agent.runMaintenance(async () => {
+      await new Promise<void>((resolve) => (release = resolve))
+    })
+    expect(() => agent.model.select({ provider: 'def-1', model: 'smart' })).toThrow(/busy/)
+    release?.()
+    await task
+  })
+
+  it('a cancel observed during pending config writes closes the turn without submitting', async () => {
+    const { appended, runtime, agent } = modelHarness({ configOptions: [...MODEL_CONFIG] })
+    let release: (() => void) | undefined
+    runtime.setConfigOption = (async (optionId: string, value: string) => {
+      await new Promise<void>((resolve) => (release = resolve))
+      runtime.configSet.push({ optionId, value })
+      return runtime.configOptionsValue
+    }) as never
+
+    agent.model.select({ provider: 'def-1', model: 'smart' })
+    agent.followup(textMessage('go'))
+    await flush()
+    agent.cancel({ kind: 'user' })
+    release?.()
+    await flush(8)
+
+    // The prompt never left the runtime queue; the turn closed aborted.
+    expect(runtime.submits).toHaveLength(0)
+    const ends = turnEnds(appended)
+    expect(ends.at(-1)?.reason).toEqual({ kind: 'aborted', reason: { kind: 'user' } })
+  })
+
+  it('a failed config write rolls back inside the submit wait', async () => {
+    const { appended, runtime, agent } = modelHarness({ configOptions: [...MODEL_CONFIG] })
+    runtime.setConfigOption = (async (optionId: string, value: string) => {
+      runtime.configSet.push({ optionId, value })
+      if (value === 'smart') throw new Error('harness refused')
+      return runtime.configOptionsValue
+    }) as never
+
+    agent.model.select({ provider: 'def-1', model: 'fast' })
+    agent.model.select({ provider: 'def-1', model: 'smart' })
+    agent.followup(textMessage('go'))
+    await flush(8)
+
+    // The failed 'smart' write rolled the seat back to 'fast' before submit.
+    expect(runtime.submits).toHaveLength(1)
+    expect(agent.model.current()).toEqual({ provider: 'def-1', model: 'fast' })
+    const selections = appended.filter((input) => input[0] === 'model/selection')
+    expect(selections.at(-1)?.[1]).toEqual({ provider: 'def-1', model: 'fast' })
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush(6)
+  })
+
+  it('refuses input and maintenance while a cross-runtime handoff is in flight', async () => {
+    let release: (() => void) | undefined
+    const { agent } = modelHarness({
+      handoff: async () => {
+        await new Promise<void>((resolve) => (release = resolve))
+        return 'session-2'
+      },
+    })
+    agent.model.select({ provider: 'deepseek-official', model: 'deepseek-flash' })
+    await flush()
+    expect(() => agent.followup(textMessage('go'))).toThrow(/handing/)
+    expect(() => agent.steer(textMessage('steer'))).toThrow(/handing/)
+    expect(() => agent.runMaintenance(async () => {})).toThrow(/handoff/)
+    release?.()
+    await flush(6)
   })
 })
 

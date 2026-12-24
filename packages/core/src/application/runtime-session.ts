@@ -16,6 +16,7 @@ import type {
   ConfigOption,
   CreateSessionRequest,
   DeliveryMode,
+  ExecutionBoundary,
   InputContent,
   InputId,
   InputItem,
@@ -30,6 +31,7 @@ import type {
   RuntimeSessionHandle,
   RuntimeSessionId,
   RuntimeSessionSnapshot,
+  SessionInstructions,
   SessionState,
   SubmitReceipt,
   TurnId,
@@ -77,6 +79,8 @@ interface ActiveTurn {
   cancelRequested: boolean
   readonly settledPromise: Promise<void>
   readonly resolveSettled: () => void
+  /** Single awaited cancellation (settle or grace-expired force close). */
+  cancelPromise?: Promise<void>
 }
 
 interface PendingPermission {
@@ -99,6 +103,11 @@ export interface RuntimeSessionInit {
   readonly runtime: AgentRuntimePort
   /** `create` sessions attach through `createSession`; `resume` through `resumeSession`. */
   readonly mode: 'create' | 'resume'
+  /**
+   * Instructions negotiated for this session, already validated by the
+   * service. Retained privately; re-sent verbatim on every re-attachment.
+   */
+  readonly instructions?: SessionInstructions
   readonly deps: RuntimeSessionDeps
 }
 
@@ -126,8 +135,18 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   private readonly idleWaiters: (() => void)[] = []
   private seq = 0
   private attachPromise: Promise<void> | undefined
+  private execution: ExecutionBoundary = 'idle'
+  private readonly instructions: SessionInstructions | undefined
   private draining = false
-  private kickPending = false
+  /**
+   * How many times the session was detached by an external settle (crash,
+   * `detach()`, force-close). `kickPendingSeq` compares against it to tell a
+   * kick swallowed *before* the settle (stale — the queued input waits for
+   * the next `submit`) from one issued *after* (live demand — replayed).
+   */
+  private externalSettles = 0
+  /** `externalSettles` at the moment a kick was swallowed, or -1 when none. */
+  private kickPendingSeq = -1
   private lifecycleTail: Promise<unknown> = Promise.resolve()
 
   constructor(init: RuntimeSessionInit) {
@@ -136,6 +155,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     this.definition = init.definition
     this.runtime = init.runtime
     this.binding = init.binding
+    this.instructions = init.instructions
     this.bindingPersisted = init.mode === 'resume'
     this.sessionState = init.mode === 'create' ? 'starting' : 'detached'
     this.emitEvent({ type: 'session.state', state: this.sessionState })
@@ -152,6 +172,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       state: this.sessionState,
       ...(this.nativeSession !== undefined ? { capabilities: this.nativeSession.capabilities } : {}),
       ...(this.activeTurn !== undefined ? { activeTurnId: this.activeTurn.turnId } : {}),
+      execution: this.execution,
       queued: this.queue.map((item) => ({ id: item.id, content: [...item.content] })),
       ...(this.failure !== undefined ? { failure: { ...this.failure } } : {}),
     }
@@ -243,23 +264,51 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
 
   async cancel(options?: { clearQueue?: boolean }): Promise<void> {
     this.assertUsable()
+    const turn = this.initiateCancel(options)
+    if (turn === undefined) return
+    await turn.cancelPromise
+  }
+
+  requestCancel(options?: { clearQueue?: boolean }): void {
+    this.assertUsable()
+    this.initiateCancel(options)
+  }
+
+  /**
+   * Synchronous cancellation initiation shared by `cancel` (which awaits) and
+   * `requestCancel` (which returns): drops queued inputs on request, marks the
+   * turn, signals the adapter's abort, aborts in-flight contributed tool
+   * executions and arms the single awaited cancellation promise (native
+   * acknowledgement, or force-close after the grace).
+   * @returns the turn being cancelled, or `undefined` when nothing is running.
+   */
+  private initiateCancel(options?: { clearQueue?: boolean }): ActiveTurn | undefined {
     if (options?.clearQueue === true) {
       this.queue.length = 0
       this.checkIdle()
     }
     const turn = this.activeTurn
-    if (this.sessionState !== 'running' || turn === undefined || turn.settled) return
+    if (this.sessionState !== 'running' || turn === undefined || turn.settled) return undefined
+    if (turn.cancelPromise !== undefined) return turn
     const cancelCapability = this.nativeSession?.capabilities.session.cancel
     if (cancelCapability === undefined || !cancelCapability.supported) {
       const reason = cancelCapability?.supported === false ? cancelCapability.reason : 'no attached session'
       throw unsupported('session.cancel', reason)
     }
     turn.cancelRequested = true
+    this.execution = 'cancel-requested'
     turn.abort.abort()
-    await Promise.race([
+    this.deps.toolAuthority.abortExecutionsForSession(this.id)
+    // Swallow internally: `requestCancel` callers never await this promise, so
+    // a force-close failure must not surface as an unhandled rejection.
+    turn.cancelPromise = Promise.race([
       turn.settledPromise,
       this.delay(this.deps.cancelGraceMs).then(() => this.forceCloseForCancel(turn)),
-    ])
+    ]).then(
+      () => undefined,
+      () => undefined,
+    )
+    return turn
   }
 
   async setConfigOption(optionId: string, value: string): Promise<readonly ConfigOption[]> {
@@ -307,17 +356,26 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       if (turn !== undefined && !turn.settled) {
         turn.cancelRequested = true
         turn.abort.abort()
-      }
-      await this.teardownConnection()
-      if (turn !== undefined && !turn.settled) {
+        // Settle BEFORE the transport dies: an adapter synthesizing
+        // `cancelled` from abort+close must not retroactively look confirmed.
         turn.settled = true
         turn.resolveSettled()
         if (this.activeTurn === turn) this.activeTurn = undefined
         this.settleAllPermissions({ kind: 'cancelled' })
-        this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome: { kind: 'cancelled' } })
+        this.setExecution('unknown')
+        this.emitEvent({
+          type: 'turn.ended',
+          turnId: turn.turnId,
+          outcome: { kind: 'cancelled' },
+          execution: 'unknown',
+        })
       } else {
         this.settleAllPermissions({ kind: 'cancelled' })
       }
+      // Count the settle BEFORE the transport teardown: kicks recorded during
+      // the teardown window are live demand and may still be replayed.
+      this.externalSettles++
+      await this.teardownConnection()
       this.setState('detached')
       this.checkIdle()
     })
@@ -336,13 +394,20 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       }
       this.queue.length = 0
       this.checkIdle()
-      await this.teardownConnection({ closeNative: true })
       if (turn !== undefined && !turn.settled) {
+        // Settle BEFORE closing the native session — same reasoning as detach.
         turn.settled = true
         turn.resolveSettled()
         if (this.activeTurn === turn) this.activeTurn = undefined
-        this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome: { kind: 'cancelled' } })
+        this.setExecution('unknown')
+        this.emitEvent({
+          type: 'turn.ended',
+          turnId: turn.turnId,
+          outcome: { kind: 'cancelled' },
+          execution: 'unknown',
+        })
       }
+      await this.teardownConnection({ closeNative: true })
       this.settleAllPermissions({ kind: 'cancelled' })
       this.deps.toolAuthority.sessionEnded(this.id)
       await this.persistBindingClosed()
@@ -363,6 +428,10 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
 
   state(): SessionState {
     return this.sessionState
+  }
+
+  executionBoundary(): ExecutionBoundary {
+    return this.execution ?? 'idle'
   }
 
   endpointRecord(): SessionEndpointRecord | undefined {
@@ -487,9 +556,18 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         if (this.connection === connection) this.handleConnectionClosed(failure)
       })
       publish = await this.prepareEndpointForAttach(connection.capabilities)
+      this.assertInstructionsNegotiated(connection.capabilities)
+      // Tools requested for this session but impossible to expose fail the
+      // create instead of silently vanishing.
+      const port = this.deps.toolExposure
+      if (port !== undefined && this.deps.toolAuthority.attachedTools(this.id).length > 0) {
+        const blocker = toolExposureBlocker(connection.capabilities, port.transports)
+        if (blocker !== undefined) throw unsupported('tools.exposure', blocker)
+      }
       const native = await connection.createSession({
         cwd: request.cwd,
         toolEndpoints: publish.endpoints,
+        ...(this.instructions !== undefined ? { instructions: this.instructions } : {}),
         sink: this.sink,
         ...(request.signal !== undefined ? { signal: request.signal } : {}),
       })
@@ -505,6 +583,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         cwd: request.cwd,
         resumeStrategy: connection.resumeStrategy,
         ...(request.host !== undefined ? { host: request.host } : {}),
+        ...(this.instructions !== undefined ? { instructionsVersion: this.instructions.version } : {}),
         status: 'active',
         createdAt: now,
         updatedAt: now,
@@ -544,11 +623,13 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         throw new RuntimeError('RESUME_UNAVAILABLE', `binding for ${this.id} cannot resume`)
       }
       publish = await this.prepareEndpointForAttach(connection.capabilities)
+      this.assertInstructionsNegotiated(connection.capabilities)
       const native = await connection.resumeSession({
         externalSessionId,
         strategy,
         cwd: this.binding.cwd,
         toolEndpoints: publish.endpoints,
+        ...(this.instructions !== undefined ? { instructions: this.instructions } : {}),
         sink: this.sink,
       })
       this.nativeSession = native
@@ -564,6 +645,27 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       await this.handleAttachFailure(error)
       throw error
     }
+  }
+
+  /**
+   * Fail closed before the session RPC when instructions were negotiated for
+   * this session but the fresh connection cannot apply them: never create or
+   * re-attach a native session missing its negotiated instructions.
+   */
+  private assertInstructionsNegotiated(capabilities: AgentCapabilities): void {
+    if (this.instructions === undefined) return
+    const capability = capabilities.session.systemPromptAppend
+    if (capability !== undefined && capability.supported) return
+    const reason =
+      capability?.supported === false ? capability.reason : 'the harness does not accept session instructions'
+    throw unsupported('session.instructions', reason)
+  }
+
+  /** The retained instructions copy for live re-attachment checks. */
+  instructionsSnapshot(): SessionInstructions | undefined {
+    return this.instructions === undefined
+      ? undefined
+      : { version: this.instructions.version, text: this.instructions.text }
   }
 
   /**
@@ -610,6 +712,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       }
       this.setState('failed', failure)
     } else {
+      this.externalSettles++
       this.setState('detached')
     }
   }
@@ -666,8 +769,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     if (this.draining) {
       // A drain is mid-flight (e.g. settling an externally-failed turn); the
       // submit that asked for this kick must not be lost — replay it when the
-      // loop finishes.
-      this.kickPending = true
+      // loop finishes, unless an external settle has since made it stale.
+      this.kickPendingSeq = this.externalSettles
       return
     }
     if (this.queue.length === 0) return
@@ -711,10 +814,11 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       }
     } finally {
       this.draining = false
-      const hadPendingKick = this.kickPending
-      this.kickPending = false
-      // Replay a kick swallowed while the loop was exiting, and restart the
-      // drain for leftovers the session can still serve.
+      // Replay a kick swallowed while the loop was exiting — only when it was
+      // recorded after the last external settle; a kick swallowed before a
+      // detach/crash points at queued inputs that wait for the next `submit`.
+      const hadPendingKick = this.kickPendingSeq === this.externalSettles
+      this.kickPendingSeq = -1
       if (hadPendingKick || (this.queue.length > 0 && isAttachedState(this.sessionState))) {
         this.kick()
       }
@@ -732,7 +836,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   private emitGhostTurn(item: InputItem, outcome: TurnOutcome): void {
     const turnId = brandId<TurnId>(this.deps.host.ids.mint('turn'))
     this.emitEvent({ type: 'turn.started', turnId, inputIds: [item.id] })
-    this.emitEvent({ type: 'turn.ended', turnId, outcome })
+    // The input never reached the harness: nothing executed.
+    this.emitEvent({ type: 'turn.ended', turnId, outcome, execution: 'idle' })
   }
 
   /**
@@ -761,6 +866,9 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       resolveSettled,
     }
     this.activeTurn = turn
+    // Boundary first: a reentrant listener observing `session.state: running`
+    // must already see `running` in the snapshot.
+    this.setExecution('running')
     this.setState('running')
     this.emitEvent({ type: 'turn.started', turnId, inputIds: [item.id] })
     let outcome: TurnOutcome | 'external'
@@ -781,9 +889,22 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     if (turn.settled) return
     turn.settled = true
     turn.resolveSettled()
-    if (this.activeTurn === turn) this.activeTurn = undefined
+    // Only the still-current turn may move the execution boundary: a stale
+    // prompt settling after an external settle must not clobber the next turn.
+    if (this.activeTurn === turn) {
+      this.activeTurn = undefined
+      // 'confirmed' on every actual native prompt completion — including a
+      // cancelled stop reason the harness itself acknowledged; 'unknown' only
+      // when the prompt itself failed.
+      this.setExecution(outcome.kind === 'failed' ? 'unknown' : 'confirmed')
+    }
     this.settleAllPermissions({ kind: 'cancelled' })
-    this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome })
+    this.emitEvent({
+      type: 'turn.ended',
+      turnId: turn.turnId,
+      outcome,
+      execution: outcome.kind === 'failed' ? 'unknown' : 'confirmed',
+    })
     if (this.sessionState === 'running') this.setState('idle')
     this.checkIdle()
   }
@@ -808,39 +929,25 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
             },
           }
       this.settleAllPermissions({ kind: 'cancelled' })
-      this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome })
+      // Transport loss: the native prompt never acknowledged — `unknown`,
+      // even when the legacy outcome reads `cancelled`.
+      this.setExecution('unknown')
+      this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome, execution: 'unknown' })
     } else {
       this.settleAllPermissions({ kind: 'cancelled' })
     }
     void this.teardownConnection()
+    this.externalSettles++
     this.setState('detached')
     this.checkIdle()
   }
 
   private async forceCloseForCancel(turn: ActiveTurn): Promise<void> {
     if (turn.settled) return
-    const connection = this.connection
-    if (connection !== undefined) {
-      try {
-        await connection.close()
-      } catch (error) {
-        this.warn('connection close during cancel grace failed', error)
-      }
-    }
-    if (!turn.settled) {
-      this.settleTurnCancelledDetached(turn)
-      return
-    }
-    // The adapter settled the turn while the connection was closing (its
-    // pending prompt rejected on close). The connection is gone either way:
-    // release it and detach so the next submit re-attaches.
-    if (this.connection !== undefined || this.nativeSession !== undefined) {
-      await this.teardownConnection()
-    }
-    if (this.sessionState === 'running' || this.sessionState === 'idle') {
-      this.setState('detached')
-    }
-    this.checkIdle()
+    // The grace expired without a native acknowledgement: settle as `unknown`
+    // BEFORE the transport dies so a synthesized `cancelled` outcome cannot be
+    // misreported as `confirmed`. teardownConnection owns the connection close.
+    this.settleTurnCancelledDetached(turn)
   }
 
   private settleTurnCancelledDetached(turn: ActiveTurn): void {
@@ -849,8 +956,15 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     turn.resolveSettled()
     if (this.activeTurn === turn) this.activeTurn = undefined
     this.settleAllPermissions({ kind: 'cancelled' })
-    this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome: { kind: 'cancelled' } })
+    this.setExecution('unknown')
+    this.emitEvent({
+      type: 'turn.ended',
+      turnId: turn.turnId,
+      outcome: { kind: 'cancelled' },
+      execution: 'unknown',
+    })
     void this.teardownConnection()
+    this.externalSettles++
     this.setState('detached')
     this.checkIdle()
   }
@@ -938,6 +1052,10 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         this.warn('session event subscriber threw', error)
       }
     }
+  }
+
+  private setExecution(boundary: ExecutionBoundary): void {
+    this.execution = boundary
   }
 
   private setState(state: SessionState, failure?: RuntimeFailure): void {

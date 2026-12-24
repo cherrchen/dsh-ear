@@ -56,7 +56,14 @@ function stubClientContext(): { ctx: ClientContext; registrations: Registration[
 describe('client entry face', () => {
   it('shares the wire channel and declares its service seam', () => {
     expect(CHANNEL).toBe('/dsh-ear')
-    expect(clientInject).toEqual(['slots', 'locale', 'connection', 'sessions', 'uiConversation'])
+    expect(clientInject).toEqual([
+      'slots',
+      'locale',
+      'connection',
+      'sessions',
+      'uiConversation',
+      'conversation',
+    ])
   })
 
   it('applies cleanly against a stub context', () => {

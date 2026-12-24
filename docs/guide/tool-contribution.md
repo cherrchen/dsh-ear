@@ -97,6 +97,27 @@ Harness 看到的工具名是 `<贡献者id净化>__<工具名>`：贡献者 id 
 
 会话进入终态（`closed` / `failed`）或宿主卸载时，相关 grant 与注入自动失效。
 
+### 创建前组合：`prepareTools`
+
+`createSession` 接受 `prepareTools?: (sessionId) => Promise<void>`——在 provisional 会话注册后、native 会话 RPC 之前运行，是「工具必须随会话创建一起暴露」的挂载点（session-start 注入的 Harness 只在这一个时机接受 `mcpServers`）：
+
+```js
+const session = await ctx.externalAgentRuntime.createSession({
+  agentId,
+  cwd,
+  prepareTools: async (sessionId) => {
+    await contributor.attach(sessionId, toolId)
+    contributor.grant(sessionId, toolId)
+  },
+})
+```
+
+`prepareTools` 抛错（或宿主 abort）时整个 create 失败：provisional 会话被移除、attach/grant 一并作废，native 会话与连接不留残留。提交前 `resumeSession`/`getSession` 看不到这个会话。
+
+冷恢复对应「detached lazy resume 冷授权」：`resumeSession(id, { attach: 'lazy' })` 返回 detached 句柄后即可对它 attach+grant（detached 状态允许），首次输入触发真正重挂时这些工具随 `session/resume|load` 一起注入。
+
+取消确认期间（`execution === 'cancel-requested'`）新的工具调用一律以 `session-cancelling` 拒绝，已在执行中的调用被 abort——取消不是「边跑边收」的协商，而是先封口的边界。
+
 ## 安全边界（必须理解）
 
 - Session 作用域授权**只约束贡献工具**。它不限制 Harness 自身的文件、终端、网络权限，也不替代 OS sandbox，更不能阻止 Harness 调用它自己配置的 MCP Server。

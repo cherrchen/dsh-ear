@@ -353,6 +353,10 @@ export function createFakeRuntimeHandle(sessionId: string = 'rt-session-1'): Fak
       // A cancel ends the running turn; the runtime reports idle next.
       if (handle.state === 'running' || handle.state === 'starting') handle.state = 'idle'
     },
+    requestCancel() {
+      handle.cancelCalls += 1
+      if (handle.state === 'running' || handle.state === 'starting') handle.state = 'idle'
+    },
     configOptions() {
       return handle.configOptionsValue
     },

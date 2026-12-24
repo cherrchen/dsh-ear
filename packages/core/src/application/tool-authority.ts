@@ -34,6 +34,7 @@ import type {
   ToolHandler,
   ToolRegistration,
   SessionToolView,
+  ExecutionBoundary,
 } from '@dsh-ear/contracts'
 import { isAttachedState } from '../domain/session-state.ts'
 import { isValidToolName, resolveExposedNames } from '../domain/tool-names.ts'
@@ -59,6 +60,8 @@ export interface SessionEndpointRecord {
 export interface SessionToolContext {
   readonly id: RuntimeSessionId
   state(): SessionState
+  /** Execution boundary; `cancel-requested` denies new invocations. */
+  executionBoundary(): ExecutionBoundary
   capabilities(): AgentCapabilities | undefined
   endpointRecord(): SessionEndpointRecord | undefined
   /** Whether the endpoint handle is still open (not closed by detach/crash/close). */
@@ -442,6 +445,13 @@ export class ToolAuthority implements ToolInvocationGateway {
     this.abortExecutionsForSession(sessionId)
   }
 
+  /** Abort every in-flight execution of `sessionId` (cancel initiation calls this). */
+  abortExecutionsForSession(sessionId: RuntimeSessionId): void {
+    for (const execution of this.executions.values()) {
+      if (execution.sessionId === sessionId) execution.controller.abort()
+    }
+  }
+
   /** Dispose every contributor (service teardown). */
   async dispose(): Promise<void> {
     for (const contributor of [...this.contributors.values()]) {
@@ -495,6 +505,7 @@ export class ToolAuthority implements ToolInvocationGateway {
     }
     const state = session.state()
     if (state !== 'idle' && state !== 'running') return deny('session-not-active')
+    if (session.executionBoundary() === 'cancel-requested') return deny('session-cancelling')
     const toolId = endpoint.names.get(request.exposedName)
     if (toolId === undefined) return deny('unknown-tool')
     const record = this.tools.get(toolId)
@@ -673,12 +684,6 @@ export class ToolAuthority implements ToolInvocationGateway {
       if (execution.sessionId === sessionId && execution.toolId === toolId) {
         execution.controller.abort()
       }
-    }
-  }
-
-  private abortExecutionsForSession(sessionId: RuntimeSessionId): void {
-    for (const execution of this.executions.values()) {
-      if (execution.sessionId === sessionId) execution.controller.abort()
     }
   }
 

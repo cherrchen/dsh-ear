@@ -12,7 +12,7 @@ The **DSH External Agent Runtime Framework**: a hexagonal, protocol-agnostic run
 
 - **Workspace topology**: `packages/contracts` (pure TS public types, zero runtime deps), `packages/core` (domain/application/ports, depends only on contracts), and `packages/testing` (test doubles) are private packages; `packages/adapter-acp` (Generic ACP Adapter), `packages/adapter-dsh` (DSH Integration Adapter, depends only on contracts+core), and `packages/tool-bridge-mcp` (session-scoped MCP endpoints: loopback HTTP + stdio proxy) are internal packages; `packages/plugin` (`dsh-ear`) is the only publishable package — the DSH composition root;
 - **Host/browser split build**: tsdown emits the host ESM and the browser closure factory while tsc emits both declaration sets;
-- **Compatibility code contract**: an exact-version allowlist (currently `0.3.0` rc.1–rc.4), `unsupported` / `mixed` / `incomplete` verdicts, and an upgrade lane;
+- **Compatibility code contract**: an exact-version allowlist (currently `0.3.0` rc.1–rc.5), `unsupported` / `mixed` / `incomplete` verdicts, and an upgrade lane;
 - **Architecture boundary gate**: `pnpm arch:check` validates inter-package import rules and dependency declarations with the TypeScript compiler API;
 - **Full verification chain**: format, lint, typecheck, arch:check, build, test(+coverage), composition smoke, pack gate, and docs check.
 
@@ -20,11 +20,11 @@ The **DSH External Agent Runtime Framework**: a hexagonal, protocol-agnostic run
 
 **As a plugin user**: one of the DSH versions below (exact match, not a range). `dsh plugin` handles installation; no local Node toolchain is needed.
 
-| DSH line | Supported versions                                     |
-| -------- | ------------------------------------------------------ |
-| `0.3.0`  | `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4` |
+| DSH line | Supported versions                                                   |
+| -------- | -------------------------------------------------------------------- |
+| `0.3.0`  | `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5` |
 
-**For source development**: Node.js `^24.22.3 || >=26.13.1`, pnpm `11.25.0` (corepack recommended); the development DSH pin is `0.3.0-rc.4`.
+**For source development**: Node.js `^24.22.3 || >=26.13.1`, pnpm `11.25.0` (corepack recommended); the development DSH pin is `0.3.0-rc.5`.
 
 ## Quick start
 

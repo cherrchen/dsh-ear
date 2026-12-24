@@ -10,15 +10,15 @@
 
 ## What it is
 
-- **Compatibility gate**: an exact-version allowlist (`SUPPORTED_DSH_RELEASES`, currently `0.3.0` rc.1–rc.4). When the installed DSH release is not listed, the gate row refuses to start and every row injecting `externalAgentRuntimeCompat` never mounts — the plugin degrades to "not installed" instead of running on an unverified upstream shape.
+- **Compatibility gate**: an exact-version allowlist (`SUPPORTED_DSH_RELEASES`, currently `0.3.0` rc.1–rc.5). When the installed DSH release is not listed, the gate row refuses to start and every row injecting `externalAgentRuntimeCompat` never mounts — the plugin degrades to "not installed" instead of running on an unverified upstream shape.
 - **Host service** exposes `ctx.externalAgentRuntime`. The browser calls the `externalAgentRuntime` namespace over `/api`.
 - **Browser client**: `lib/client.js` ships as the closure-factory artifact the Web client-module loader accepts; the bare-package-name loader row is the only way it is discovered.
 
 ## Supported DSH releases
 
-| DSH line | Supported releases                                     |
-| -------- | ------------------------------------------------------ |
-| `0.3.0`  | `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4` |
+| DSH line | Supported releases                                                   |
+| -------- | -------------------------------------------------------------------- |
+| `0.3.0`  | `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.3.0-rc.5` |
 
 `pnpm compat:check` enforces agreement between peer dependencies and the allowlist.
 

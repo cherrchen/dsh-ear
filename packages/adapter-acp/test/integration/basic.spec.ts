@@ -111,6 +111,29 @@ describe('create + prompt', () => {
     await fixture.service.dispose()
   }, 20_000)
 
+  it('sends negotiated instructions as one append-mode systemPrompt block', async () => {
+    const fixture = makeAcpFixture({
+      scenario: 'instructions',
+      agentEnv: { FIXTURE_INSTRUCTIONS: 'stay terse' },
+    })
+    const session = await fixture.service.createSession({
+      agentId: fixture.agent.id,
+      cwd: CWD,
+      instructions: { version: 'v1', text: 'stay terse' },
+    })
+    // The fixture itself rejects anything but the exact append-mode payload;
+    // assert the wire shape too.
+    const newRequest = fixture.wire.find(
+      (entry) => entry.direction === 'out' && (entry.message as { method?: string }).method === 'session/new',
+    )
+    expect((newRequest!.message as { params: { systemPrompt?: unknown } }).params.systemPrompt).toEqual({
+      mode: 'append',
+      content: [{ type: 'text', text: 'stay terse' }],
+    })
+    await session.close()
+    await fixture.service.dispose()
+  }, 20_000)
+
   it('advertised input kinds are enforced; unadvertised kinds are refused', async () => {
     const fixture = makeAcpFixture({ scenario: 'basic' })
     const session = await fixture.service.createSession({ agentId: fixture.agent.id, cwd: CWD })

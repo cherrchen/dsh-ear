@@ -11,7 +11,13 @@ import type { AgentCapabilities } from './capabilities.ts'
 import type { ConfigOption, PermissionOutcome, RuntimeEventListener } from './events.ts'
 import type { AgentDefinitionId, InputId, PermissionRequestId, RuntimeSessionId, TurnId } from './ids.ts'
 import type { InputContent } from './content.ts'
-import type { DeliveryMode, HostSessionLink, RuntimeBinding, RuntimeSessionSnapshot } from './session.ts'
+import type {
+  DeliveryMode,
+  HostSessionLink,
+  RuntimeBinding,
+  RuntimeSessionSnapshot,
+  SessionInstructions,
+} from './session.ts'
 import type { ToolContributionApi } from './tools.ts'
 
 /** Request to create a new native session. */
@@ -22,6 +28,19 @@ export interface CreateSessionRequest {
   /** Caller-chosen identity (e.g. the host session id); minted when absent. */
   readonly sessionId?: RuntimeSessionId
   readonly host?: HostSessionLink
+  /**
+   * Session-level instructions to apply at native creation (append semantics).
+   * Only `version` is persisted; the text is retained by the live session for
+   * re-attachment. Refused with `UNSUPPORTED` when the harness did not
+   * negotiate `session.systemPromptAppend`.
+   */
+  readonly instructions?: SessionInstructions
+  /**
+   * Runs after the provisional session is registered but before the native
+   * session RPC — the point to attach contributed tools so they are exposed
+   * at session creation. A rejection discards the session and voids its tools.
+   */
+  readonly prepareTools?: (sessionId: RuntimeSessionId) => Promise<void>
   readonly signal?: AbortSignal
 }
 
@@ -52,9 +71,17 @@ export interface RuntimeSessionHandle {
   withdraw(inputId: InputId): boolean
   /**
    * Cancel the running turn. With `clearQueue`, queued inputs are discarded too.
-   * A no-op when idle. @throws RuntimeError `UNSUPPORTED` when the harness cannot cancel.
+   * A no-op when idle. Awaits the harness acknowledgement or the cancel grace.
+   * @throws RuntimeError `UNSUPPORTED` when the harness cannot cancel.
    */
   cancel(options?: { clearQueue?: boolean }): Promise<void>
+  /**
+   * Initiate the same cancellation as {@link cancel} but return immediately;
+   * the session snapshot and `turn.ended` events report the outcome. A no-op
+   * when idle.
+   * @throws RuntimeError `UNSUPPORTED` when the harness cannot cancel.
+   */
+  requestCancel(options?: { clearQueue?: boolean }): void
   /** Runtime-owned configuration currently advertised. */
   configOptions(): readonly ConfigOption[]
   /** @throws RuntimeError `UNSUPPORTED` when configuration is not supported, `INVALID_INPUT` for an unknown option/value. */
@@ -91,7 +118,16 @@ export interface ExternalAgentRuntimeApi {
    */
   resumeSession(
     sessionId: RuntimeSessionId,
-    options?: { signal?: AbortSignal; attach?: 'eager' | 'lazy' },
+    options?: {
+      signal?: AbortSignal
+      attach?: 'eager' | 'lazy'
+      /**
+       * Instructions for the re-attachment. Required when the binding records
+       * an `instructionsVersion` (must match), refused with `CONFLICT` when the
+       * binding has none.
+       */
+      instructions?: SessionInstructions
+    },
   ): Promise<RuntimeSessionHandle>
   /** The live handle, if the session is currently held in memory. */
   getSession(sessionId: RuntimeSessionId): RuntimeSessionHandle | undefined
@@ -100,4 +136,9 @@ export interface ExternalAgentRuntimeApi {
   listBindings(): Promise<readonly RuntimeBinding[]>
   /** The Tool Contribution API. */
   readonly tools: ToolContributionApi
+  /**
+   * Harness cache-management seam. Reserved: always rejects `UNSUPPORTED`
+   * until a harness's `cacheManagement` capability is actually observed.
+   */
+  manageCache(request: { readonly action: 'keep-alive' }): Promise<void>
 }

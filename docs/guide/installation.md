@@ -4,10 +4,10 @@
 
 ## 1. 前置条件
 
-- **DSH `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4`（精确版本）**：支持矩阵是精确 allowlist，不是范围。宿主版本不在清单上、或若干 `@deepseek-ai/dsh-*` 包混装了不同版本时，插件的宿主行**不会启动**，组合退化为"没装这个插件"（门禁只打一条日志说明，见[故障排查：不支持的 DSH 版本](../troubleshooting/unsupported-dsh-release.md)）。
+- **DSH `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4` / `0.3.0-rc.5`（精确版本）**：支持矩阵是精确 allowlist，不是范围。宿主版本不在清单上、或若干 `@deepseek-ai/dsh-*` 包混装了不同版本时，插件的宿主行**不会启动**，组合退化为"没装这个插件"（门禁只打一条日志说明，见[故障排查：不支持的 DSH 版本](../troubleshooting/unsupported-dsh-release.md)）。
 - **从 0.2.x 迁移**：`0.2.2-rc.5` 已不在支持矩阵（ADR-0013）。仍在 DSH 0.2.x 上的宿主升级插件后会被门禁判为 `unsupported`——要么先把 DSH 升到 `0.3.0` rc 系列，要么留在旧版插件。已持久化的外部会话日志本身不受影响（格式限制 `KNOWN_SESSION_EVENT_TYPES` 与 ignorable 语义在 0.3.0 未变），DSH 升级后插件照常恢复。
 - **`web` profile**：客户端 UI（会话列表徽标、配置弹窗、原生审批面板）只在 web 客户端存在；宿主半部在任意 profile 都能跑，但没有浏览器入口时只能走 Remote/`ctx.externalAgentRuntime`。
-- **Agent CLI 已安装并可登录**：本插件不管理 Harness 的凭据；`devin` / `opencode` / `agy` 等命令必须在 PATH 上且其自身登录态有效。未安装的候选见兼容矩阵 §1。
+- **准备要使用的 Harness**：`devin` / `opencode` / `agy` 等需在 Host 的 PATH 上或指定可执行路径。Codex 和 Claude Code 可使用插件的可选适配器（见 §3）。插件不会代你登录或购买额度。
 
 ## 2. 安装
 
@@ -87,24 +87,30 @@ agents:
     args: [acp]
 ```
 
-### 未验证的候选（照抄前请先自行验证）
+### 可选适配器与启动顺序
+
+1. 自定义路径优先。指定 `/opt/bin/codex-acp` 等路径时，插件不会根据 Harness id 另选程序；路径无效时也不会自动换用其他程序。
+2. 对裸命令 `codex-acp`、`claude-agent-acp`（兼容 `claude-code-acp`），Node Host 优先从**插件自身**解析可选 npm 依赖，以 Host 的 Node 可执行文件启动适配器 JS，后接原参数。不会在启动时运行 `npx`、下载包或经 shell 拼接命令。
+3. 找不到可读的适配器入口时回退到 Host PATH，Claude 优先查指定名称，再查另一名称。已启动的适配器若报错，不会悄悄换另一个实现重试。Windows 的 `.cmd` / `.bat` 即使能被发现也未必能直接执行，优先使用原生可执行文件或明确指定 Node 和脚本路径。
+
+自动识别只检查文件，不启动进程。`source` 表示本地适配器 `local` 或 Host `path`，`available` 只表示找到入口，`auth` 为 `unknown`。找不到的预设不会出现在自动识别列表。**发现入口、完成 ACP 握手、已通过认证是不同的事**。获取模型会实际启动 Harness 并创建临时会话，可能访问厂商服务；认证失败时先按厂商说明完成登录，或用 `passEnv` 明确放行所需变量。不要把密钥放进命令或参数。
+
+Desktop 应使用 [packed 安装而非源码链接](../troubleshooting/desktop-plugin-enable-enoent-pnpm-path.md)。若 Host 本身是 Electron，插件不把应用可执行文件当作 Node 使用；可改用绝对路径。GUI 保存的是选中时的命令和参数；升级插件或 Node 后如旧脚本路径失效，请重新选择预设，或手动填写下列裸命令以便重新解析。
+
+### 未验证的候选（只示范入口，不代表认证或模型可用）
 
 ```yaml
 agents:
-  # Codex — NOT VERIFIED：npm 适配器 @zed-industries/codex-acp 存在但需用户 auth
   - id: codex
     displayName: Codex
-    command: npx
-    args: ['@zed-industries/codex-acp']
+    command: codex-acp
 
-  # Claude Code — NOT VERIFIED：npm 适配器 @agentclientprotocol/claude-agent-acp 需用户 auth
   - id: claude-code
     displayName: Claude Code
-    command: npx
-    args: ['@agentclientprotocol/claude-agent-acp']
+    command: claude-agent-acp
 ```
 
-ZCode / Kimi Code / MiniMax Code / Gemini 未安装未调查——没有可抄的启动命令，一律 `NOT VERIFIED`（兼容矩阵 §1）。
+完整入口清单（含 Pi、ZCode、Oh My Pi、Kimi、MiniMax、Gemini）、社区适配器前提、依赖平台和许可见[兼容矩阵 §1](../reference/agent-compatibility-matrix.md#1-候选-agent-与-acp-入口)。上述示例未声明 `models`，不会直接生成可选虚拟模型。
 
 ## 4. 安装后验证
 

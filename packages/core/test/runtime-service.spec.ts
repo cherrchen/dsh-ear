@@ -14,6 +14,7 @@ import type {
   AgentDefinitionId,
   AgentProbe,
   ConfigOption,
+  ContributedToolName,
   CreateSessionRequest,
   ExternalSessionId,
   ResumeStrategy,
@@ -23,6 +24,7 @@ import type {
   RuntimeSessionHandle,
   RuntimeSessionId,
   SessionState,
+  ToolContributorId,
   TurnOutcome,
 } from '@dsh-ear/contracts'
 import { createRuntimeService } from '../src/index.ts'
@@ -126,11 +128,13 @@ class FakeNativeSession implements AgentSessionPort {
 }
 
 class FakeConnection implements RuntimeConnection {
-  readonly capabilities = CAPABILITIES
+  capabilities = CAPABILITIES
   readonly resumeStrategy: ResumeStrategy = 'resume'
   closed = false
   readonly listeners = new Set<(failure: RuntimeFailure | undefined) => void>()
   readonly owned = new Set<FakeNativeSession>()
+  readonly createRequests: CreateNativeSessionRequest[] = []
+  readonly resumeRequests: ResumeNativeSessionRequest[] = []
   createCalls = 0
   resumeCalls = 0
   createGate: Promise<void> | undefined
@@ -141,8 +145,9 @@ class FakeConnection implements RuntimeConnection {
 
   constructor(private readonly runtime: FakeRuntime) {}
 
-  async createSession(_request: CreateNativeSessionRequest): Promise<AgentSessionPort> {
+  async createSession(request: CreateNativeSessionRequest): Promise<AgentSessionPort> {
     this.createCalls += 1
+    this.createRequests.push(request)
     // The closed check runs at call time only: a gate may resolve after the
     // connection died, modelling the real race where an in-flight create
     // still answers on a dead transport.
@@ -156,6 +161,7 @@ class FakeConnection implements RuntimeConnection {
 
   async resumeSession(request: ResumeNativeSessionRequest): Promise<AgentSessionPort> {
     this.resumeCalls += 1
+    this.resumeRequests.push(request)
     if (this.closed) throw new RuntimeError('INVALID_STATE', 'connection is closed')
     if (this.resumeGate !== undefined) await this.resumeGate
     if (this.resumeError !== undefined) throw this.resumeError
@@ -204,7 +210,7 @@ class FakeConnection implements RuntimeConnection {
 
 class FakeRuntime implements AgentRuntimePort {
   readonly id = brandId<RuntimeId>('fake')
-  readonly capabilities = CAPABILITIES
+  capabilities = CAPABILITIES
   readonly resumeStrategy: ResumeStrategy = 'resume'
   readonly connections: FakeConnection[] = []
   readonly nativeCloses: ExternalSessionId[] = []
@@ -237,6 +243,7 @@ class FakeRuntime implements AgentRuntimePort {
     this.connectCalls += 1
     if (this.connectGate !== undefined) await this.connectGate
     const connection = new FakeConnection(this)
+    connection.capabilities = this.capabilities
     this.connections.push(connection)
     this.liveConnectionCount += 1
     this.onConnect?.(connection)
@@ -323,7 +330,9 @@ function testHost(): HostServices {
 
 const schemaValidator = { compile: (): CompiledSchema => () => ({ valid: true as const }) }
 
-function makeService(options: { runtime?: FakeRuntime; bindings?: MemoryBindingStore } = {}): {
+function makeService(
+  options: { runtime?: FakeRuntime; bindings?: MemoryBindingStore; cancelGraceMs?: number } = {},
+): {
   service: RuntimeService
   runtime: FakeRuntime
   bindings: MemoryBindingStore
@@ -339,6 +348,7 @@ function makeService(options: { runtime?: FakeRuntime; bindings?: MemoryBindingS
     bindings,
     host: testHost(),
     schemaValidator,
+    ...(options.cancelGraceMs === undefined ? {} : { cancelGraceMs: options.cancelGraceMs }),
   })
   return { service, runtime, bindings }
 }
@@ -559,15 +569,16 @@ describe('dispose', () => {
     runtime.connectGate = gate.promise
     const createPromise = service.createSession(createRequest(sessionId))
     await waitFor(() => runtime.connectCalls === 1)
-    const session = service.getSession(sessionId)
-    expect(session).toBeDefined()
-    const events = watchEvents(session!)
+    // A provisional create is hidden from getSession until committed.
+    expect(service.getSession(sessionId)).toBeUndefined()
     const disposePromise = service.dispose()
     gate.resolve()
     await createPromise
     await disposePromise
-    expect(events.states.at(-1)).toBe('detached')
+    // The service is disposed: snapshot() now throws; the leak invariant is
+    // observable on the connection itself.
     expect(runtime.connections[0]?.closed).toBe(true)
+    expect(runtime.liveConnections).toBe(0)
     await expect(
       service.createSession(createRequest(brandId<RuntimeSessionId>('s-after'))),
     ).rejects.toMatchObject({ code: 'INVALID_STATE' })
@@ -634,3 +645,281 @@ async function waitForConnection(runtime: FakeRuntime): Promise<FakeConnection> 
   await waitFor(() => runtime.connections.length > 0)
   return runtime.connections[0] as FakeConnection
 }
+
+// ---------------------------------------------------------------------------
+// WP4: instructions, prepareTools, execution boundary
+// ---------------------------------------------------------------------------
+
+function instructionCaps(): AgentCapabilities {
+  return { ...CAPABILITIES, session: { ...CAPABILITIES.session, systemPromptAppend: SUPPORTED } }
+}
+
+const INSTRUCTIONS = { version: 'v1', text: 'Be the bridge.' }
+
+describe('session instructions', () => {
+  it('persists only the version and forwards the text at native create', async () => {
+    const { service, runtime, bindings } = makeService()
+    runtime.capabilities = instructionCaps()
+    const sessionId = brandId<RuntimeSessionId>('s-inst')
+    await service.createSession({ ...createRequest(sessionId), instructions: INSTRUCTIONS })
+    const binding = bindings.peek(sessionId)
+    expect(binding?.instructionsVersion).toBe('v1')
+    expect(JSON.stringify(binding)).not.toContain('Be the bridge.')
+    const request = runtime.connections[0]?.createRequests[0]
+    expect(request?.instructions).toEqual(INSTRUCTIONS)
+  })
+
+  it('refuses instructions the harness cannot apply, before the session RPC', async () => {
+    const { service, runtime } = makeService()
+    // CAPABILITIES has no systemPromptAppend → fail closed.
+    const sessionId = brandId<RuntimeSessionId>('s-inst-no')
+    await expect(
+      service.createSession({ ...createRequest(sessionId), instructions: INSTRUCTIONS }),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+    expect(runtime.connections[0]?.createCalls).toBe(0)
+    expect(service.getSession(sessionId)).toBeUndefined()
+  })
+
+  it('rejects empty instruction fields', async () => {
+    const { service, runtime } = makeService()
+    runtime.capabilities = instructionCaps()
+    await expect(
+      service.createSession({ ...createRequest(), instructions: { version: ' ', text: 'x' } }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    await expect(
+      service.createSession({ ...createRequest(), instructions: { version: 'v', text: '  ' } }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    expect(runtime.connectCalls).toBe(0)
+  })
+
+  it('cold resume requires the recorded version and re-sends the text', async () => {
+    const { service, runtime, bindings } = makeService()
+    runtime.capabilities = instructionCaps()
+    const seeded = { ...seededBinding('s-inst-cold'), instructionsVersion: 'v1' }
+    bindings.seed(seeded)
+
+    await expect(
+      service.resumeSession(seeded.sessionId, {
+        attach: 'lazy',
+        instructions: { version: 'v2', text: 'Be the bridge.' },
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+    await expect(service.resumeSession(seeded.sessionId, { attach: 'lazy' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    })
+
+    const resumed = await service.resumeSession(seeded.sessionId, {
+      attach: 'lazy',
+      instructions: INSTRUCTIONS,
+    })
+    expect(resumed.id).toBe(seeded.sessionId)
+    expect(resumed.snapshot().state).toBe('detached')
+    await resumed.attach()
+    const request = runtime.connections[0]?.resumeRequests[0]
+    expect(request?.instructions).toEqual(INSTRUCTIONS)
+    expect(bindings.peek(seeded.sessionId)?.instructionsVersion).toBe('v1')
+  })
+
+  it('refuses instructions on a cold resume when the binding has none', async () => {
+    const { service, bindings } = makeService()
+    const seeded = seededBinding('s-inst-unexpected')
+    bindings.seed(seeded)
+    await expect(
+      service.resumeSession(seeded.sessionId, { attach: 'lazy', instructions: INSTRUCTIONS }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+  })
+
+  it('rejects conflicting live instructions but accepts the retained copy', async () => {
+    const { service, runtime } = makeService()
+    runtime.capabilities = instructionCaps()
+    const sessionId = brandId<RuntimeSessionId>('s-inst-live')
+    const session = await service.createSession({
+      ...createRequest(sessionId),
+      instructions: INSTRUCTIONS,
+    })
+    await expect(
+      service.resumeSession(sessionId, {
+        instructions: { version: 'v1', text: 'Different text.' },
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+    await expect(
+      service.resumeSession(sessionId, { instructions: { version: 'v9', text: 'Be the bridge.' } }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+    const same = await service.resumeSession(sessionId, { instructions: INSTRUCTIONS })
+    expect(same.id).toBe(session.id)
+  })
+})
+
+describe('prepareTools composition', () => {
+  it('exposes attached tools to the provisional session and cleans up on failure', async () => {
+    const { service, runtime } = makeService()
+    const sessionId = brandId<RuntimeSessionId>('s-prep')
+    const contributor = service.tools.contributor(brandId<ToolContributorId>('prep-contrib'))
+    const { toolId } = contributor.register(
+      {
+        name: brandId<ContributedToolName>('prep-tool'),
+        description: 'prepared',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      async () => ({ content: [] }),
+    )
+    let attachedInsideHook = false
+    await expect(
+      service.createSession({
+        ...createRequest(sessionId),
+        prepareTools: async (id) => {
+          expect(id).toBe(sessionId)
+          await contributor.attach(id, toolId)
+          attachedInsideHook = contributor.list(id).length === 1
+          throw new Error('prepare failed')
+        },
+      }),
+    ).rejects.toThrow('prepare failed')
+    expect(attachedInsideHook).toBe(true)
+    // Provisional session discarded; grants and attachments voided.
+    expect(service.getSession(sessionId)).toBeUndefined()
+    expect(contributor.list(sessionId)).toHaveLength(0)
+    expect(runtime.liveConnections).toBe(0)
+    await expect(service.resumeSession(sessionId)).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  })
+
+  it('rejects UNSUPPORTED when prepareTools attaches tools without an exposure port', async () => {
+    // makeService wires no ToolExposurePort: attached tools would silently
+    // stay `unavailable` — the create must fail closed instead.
+    const { service, runtime } = makeService()
+    const sessionId = brandId<RuntimeSessionId>('s-prep-noport')
+    const contributor = service.tools.contributor(brandId<ToolContributorId>('prep-contrib-noport'))
+    const { toolId } = contributor.register(
+      {
+        name: brandId<ContributedToolName>('prep-tool-noport'),
+        description: 'prepared',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      async () => ({ content: [] }),
+    )
+    await expect(
+      service.createSession({
+        ...createRequest(sessionId),
+        prepareTools: async (id) => {
+          await contributor.attach(id, toolId)
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+    expect(service.getSession(sessionId)).toBeUndefined()
+    expect(contributor.list(sessionId)).toHaveLength(0)
+    expect(runtime.liveConnections).toBe(0)
+  })
+
+  it('hides the provisional session from concurrent resume and getSession', async () => {
+    const { service } = makeService()
+    const sessionId = brandId<RuntimeSessionId>('s-pending')
+    const gate = deferred()
+    const seen: { get: RuntimeSessionHandle | undefined; resume: string | undefined } = {
+      get: undefined,
+      resume: undefined,
+    }
+    const create = service.createSession({
+      ...createRequest(sessionId),
+      prepareTools: async () => {
+        seen.get = service.getSession(sessionId)
+        try {
+          await service.resumeSession(sessionId)
+        } catch (error) {
+          seen.resume = error instanceof RuntimeError ? error.code : 'other'
+        }
+        await gate.promise
+      },
+    })
+    gate.resolve()
+    await create
+    expect(seen.get).toBeUndefined()
+    expect(seen.resume).toBe('INVALID_STATE')
+    expect(service.getSession(sessionId)).toBeDefined()
+  })
+})
+
+describe('execution boundary', () => {
+  it('starts idle, reports running, and confirms on native completion', async () => {
+    const { service } = makeService()
+    const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('s-exec')))
+    expect(session.snapshot().execution).toBe('idle')
+    const ended: { outcome: TurnOutcome; execution?: string }[] = []
+    session.subscribe((envelope) => {
+      const event = envelope.event
+      if (event.type === 'turn.ended') {
+        ended.push({ outcome: event.outcome, execution: event.execution })
+      }
+    })
+    await session.submit([{ type: 'text', text: 'hi' }])
+    await session.whenIdle()
+    expect(session.snapshot().execution).toBe('confirmed')
+    expect(ended).toEqual([{ outcome: { kind: 'completed' }, execution: 'confirmed' }])
+  })
+
+  it('requestCancel: cancel-requested → confirmed when the harness acks', async () => {
+    const { service, runtime } = makeService()
+    runtime.turnHandler = (turn) =>
+      new Promise<TurnOutcome>((resolve) => {
+        turn.signal.addEventListener('abort', () => resolve({ kind: 'cancelled' }), { once: true })
+      })
+    const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('s-exec-rc')))
+    await session.submit([{ type: 'text', text: 'hi' }])
+    await waitFor(() => session.snapshot().state === 'running')
+    session.requestCancel()
+    expect(session.snapshot().execution).toBe('cancel-requested')
+    await session.whenIdle()
+    expect(session.snapshot().execution).toBe('confirmed')
+  })
+
+  it('forced close after the grace reports unknown, even for a cancelled outcome', async () => {
+    const { service, runtime } = makeService({ cancelGraceMs: 30 })
+    // The harness never settles the prompt — cancel ack never arrives.
+    runtime.turnHandler = () => new Promise<TurnOutcome>(() => {})
+    const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('s-exec-f')))
+    const events = watchEvents(session)
+    await session.submit([{ type: 'text', text: 'hi' }])
+    await waitFor(() => session.snapshot().state === 'running')
+    session.requestCancel()
+    expect(session.snapshot().execution).toBe('cancel-requested')
+    await waitFor(() => session.snapshot().state === 'detached')
+    expect(session.snapshot().execution).toBe('unknown')
+    expect(events.turnOutcomes).toContainEqual({ kind: 'cancelled' })
+    expect(runtime.connections[0]?.closed).toBe(true)
+  })
+
+  it('transport loss during a turn reports unknown', async () => {
+    const { service, runtime } = makeService()
+    runtime.turnHandler = () => new Promise<TurnOutcome>(() => {})
+    const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('s-exec-x')))
+    await session.submit([{ type: 'text', text: 'hi' }])
+    await waitFor(() => session.snapshot().state === 'running')
+    runtime.connections[0]?.crash()
+    await waitFor(() => session.snapshot().state === 'detached')
+    expect(session.snapshot().execution).toBe('unknown')
+  })
+
+  it('re-initiating cancel on the same turn is a no-op', async () => {
+    const { service, runtime } = makeService({ cancelGraceMs: 30 })
+    runtime.turnHandler = () => new Promise<TurnOutcome>(() => {})
+    const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('s-exec-d')))
+    await session.submit([{ type: 'text', text: 'hi' }])
+    await waitFor(() => session.snapshot().state === 'running')
+    session.requestCancel()
+    expect(session.snapshot().execution).toBe('cancel-requested')
+    // A second initiation is a no-op on the same turn.
+    session.requestCancel()
+    await waitFor(() => session.snapshot().state === 'detached')
+    expect(session.snapshot().execution).toBe('unknown')
+  })
+})
+
+describe('manageCache seam', () => {
+  it('always rejects UNSUPPORTED until cache management is negotiated', async () => {
+    const { service } = makeService()
+    await expect(async () => {
+      await service.manageCache({ action: 'keep-alive' })
+    }).rejects.toMatchObject({
+      code: 'UNSUPPORTED',
+    })
+  })
+})

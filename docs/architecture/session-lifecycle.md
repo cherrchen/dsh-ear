@@ -88,3 +88,12 @@
 - 每个被认领 Turn 写原生 `turn/start` + `user/message`（`surfaceOp:'append'`），结局映射为 `turn/end`（`outcomes.ts`）；精确 runtime outcome 存 `plugin:…/turn` 记录。
 - 原生 Factory 对 External Session 的恢复被 serial `agent/created` veto fail-closed 拒绝（binding 存在 / parentSession binding / fork 继承前缀含插件记录三种情形）；插件启动时对 `active && host.kind==='dsh'` 的 binding 做 `attach:'lazy'` 懒恢复——首次提交前不启动 Harness 进程。
 - 显式关闭：`externalAgentDsh.closeSession` → `runtime.close()`（binding → `closed`）；宿主/插件卸载走 `detach()`（binding 保持 `active`）。
+
+### 8.1 受控承接的边界（2026-12-24 增补）
+
+blank 原生会话提升与外部会话承接都经同一条重定向效果实现；实际限制如下：
+
+- 草稿承接只发生在 `sessions.using` 引用就绪、目标 `open`、且源输入为 `plain`（无引用块、无附件）时；否则通知「草稿留在源会话」并保留源会话，绝不自动归档。承接成功后只归档 blank 原生源；外部源永不归档。
+- 目标绑定失败（未 open / 找不到源）时不导航不归档，只通知失败；中止的尝试不阻止下一次重试。
+- 提升事务在真正提交前复查所选会话未被取代、caller 未中止、会话仍 open 且仍 blank；任一不满足即关闭已创建的目标会话（`externalAgentDsh.closeSession`）且不写提升标记——被拒绝的目标不残留。
+- 在途提升期间用户的新选择先记账，事务收尾后重新驱动最新选择；延迟回退/默认恢复按身份守卫，不覆盖更新的原生选择。
