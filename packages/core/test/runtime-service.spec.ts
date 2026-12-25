@@ -943,6 +943,33 @@ describe('execution boundary', () => {
     expect(session.snapshot().execution).toBe('confirmed')
   })
 
+  it.each(['crash', 'cancel timeout'] as const)(
+    'replays input submitted synchronously from turn.ended after %s',
+    async (cause) => {
+      const { service, runtime } = makeService({ cancelGraceMs: 30 })
+      const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('s-reentrant')))
+      runtime.turnHandler = () => deferred<TurnOutcome>().promise
+      const first = await session.submit([{ type: 'text', text: 'running' }])
+      runtime.turnHandler = () => ({ kind: 'completed' })
+      let replacement: ReturnType<typeof session.submit> | undefined
+      session.subscribe(({ event }) => {
+        if (event.type === 'turn.ended' && event.execution === 'unknown') {
+          replacement = session.submit([{ type: 'text', text: 'replacement' }])
+        }
+      })
+      if (cause === 'crash') runtime.connections[0]!.crash()
+      else session.requestCancel()
+      await waitFor(() => replacement !== undefined)
+      const receipt = await replacement
+      await waitFor(() => session.snapshot().state === 'idle', 1000)
+      expect(runtime.prompts.map((turn) => turn.items[0]?.id)).toEqual([first.inputId, receipt?.inputId])
+      expect(session.snapshot().queued).toEqual([])
+      expect(runtime.connectCalls).toBe(2)
+      await service.dispose()
+      expect(runtime.liveConnections).toBe(0)
+    },
+  )
+
   it('forced close after the grace reports unknown, even for a cancelled outcome', async () => {
     const { service, runtime } = makeService({ cancelGraceMs: 30 })
     // The harness never settles the prompt — cancel ack never arrives.
@@ -951,10 +978,13 @@ describe('execution boundary', () => {
     const events = watchEvents(session)
     await session.submit([{ type: 'text', text: 'hi' }])
     await waitFor(() => session.snapshot().state === 'running')
+    const queued = await session.submit([{ type: 'text', text: 'already queued' }])
     session.requestCancel()
     expect(session.snapshot().execution).toBe('cancel-requested')
     await waitFor(() => session.snapshot().state === 'detached')
     expect(session.snapshot().execution).toBe('unknown')
+    expect(session.snapshot().queued.map((item) => item.id)).toEqual([queued.inputId])
+    expect(runtime.connectCalls).toBe(1)
     expect(events.turnOutcomes).toContainEqual({ kind: 'cancelled' })
     expect(runtime.connections[0]?.closed).toBe(true)
   })
@@ -965,9 +995,12 @@ describe('execution boundary', () => {
     const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('s-exec-x')))
     await session.submit([{ type: 'text', text: 'hi' }])
     await waitFor(() => session.snapshot().state === 'running')
+    const queued = await session.submit([{ type: 'text', text: 'already queued' }])
     runtime.connections[0]?.crash()
     await waitFor(() => session.snapshot().state === 'detached')
     expect(session.snapshot().execution).toBe('unknown')
+    expect(session.snapshot().queued.map((item) => item.id)).toEqual([queued.inputId])
+    expect(runtime.connectCalls).toBe(1)
   })
 
   it('re-initiating cancel on the same turn is a no-op', async () => {

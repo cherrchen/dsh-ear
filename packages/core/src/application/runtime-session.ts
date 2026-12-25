@@ -921,6 +921,9 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       void this.teardownConnection()
       return
     }
+    // A turn.ended listener may synchronously submit fresh input. Invalidate
+    // only demand recorded before the connection was lost.
+    this.externalSettles++
     const turn = this.activeTurn
     if (turn !== undefined && !turn.settled) {
       turn.settled = true
@@ -944,7 +947,6 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       this.settleAllPermissions({ kind: 'cancelled' })
     }
     void this.teardownConnection()
-    this.externalSettles++
     this.setState('detached')
     this.checkIdle()
   }
@@ -959,6 +961,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
 
   private settleTurnCancelledDetached(turn: ActiveTurn): void {
     if (turn.settled) return
+    // As on transport loss, advance before notifying turn.ended listeners.
+    this.externalSettles++
     turn.settled = true
     turn.resolveSettled()
     if (this.activeTurn === turn) this.activeTurn = undefined
@@ -971,7 +975,6 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       execution: 'unknown',
     })
     void this.teardownConnection()
-    this.externalSettles++
     this.setState('detached')
     this.checkIdle()
   }

@@ -40,6 +40,7 @@
 - `resumeSession(id, { attach: 'lazy' })` 校验 binding 后返回 `detached` 状态的句柄，不启动进程；首个需要原生会话的输入触发重新附着。
 - 同一会话的并发恢复共享句柄，要求立即连接的调用方等待附着完成。DSH 适配层对同一 id 只执行一次在途恢复事务，避免重复发布 Agent。
 - 连接意外关闭：运行中的 Turn 以 `failed`（`RUNTIME_EXITED`）结束；未决权限请求以 `cancelled` 结算；状态转为 `detached`；binding 保持 `active`；队列保留。之后的 `submit` 触发重新附着并继续排空队列。
+- 连接丢失或取消超时时，`turn.ended` 订阅者同步提交的输入也会触发重新附着。若没有新提交，原先排队的输入会保留，等待下次提交。
 - 重新附着失败：
   - `RESUME_UNAVAILABLE` / Harness 报告原生会话不存在 → `failed`，binding 标记 `unrecoverable`，清空无法继续处理的队列并释放 `whenIdle()` 等待者，未开始的输入不产生 Turn；
   - `AUTH_REQUIRED`、`RUNTIME_START_FAILED` 等可恢复错误 → 保持 `detached`，binding 不变，触发该次附着的 Turn 以 `failed` 结束并携带原错误码。
