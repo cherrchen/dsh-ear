@@ -157,7 +157,7 @@ node --experimental-transform-types scripts/capture-acp-transcript.mjs \
 
 ## 6. npm ACP 适配器 initialize 探针（2026-12-24，macOS arm64）
 
-方法：对本地安装的两个 npm ACP 适配器 JS 入口，在**隔离环境**（空临时 `HOME`、最小环境变量、系统 PATH）经 stdin 发送单条 `initialize`（`protocolVersion:1`，`clientCapabilities:{}`），20s 超时；仅记录通告的能力/版本/错误，未发送任何 prompt、未接触凭据。
+复现：在仓库根目录执行 `node scripts/probe-acp-distribution.mjs`。脚本核对包名、固定版本和 bin 入口，对本地安装的两个 npm ACP 适配器 JS 入口，在**隔离环境**（空临时 `HOME`、最小环境变量、PATH 仅包含 Node 所在目录）经 stdin 发送单条 `initialize`（`protocolVersion:1`，`clientCapabilities:{}`），20s 超时；仅记录通告的能力/版本/错误，未发送任何 prompt、未接触凭据。
 
 | 适配器                                          | initialize | 通告的 `sessionCapabilities.systemPrompt` |
 | ----------------------------------------------- | ---------- | ----------------------------------------- |

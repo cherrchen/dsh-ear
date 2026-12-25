@@ -21,3 +21,8 @@
 - **WP5**：独立消费者经脚本化子进程 `packages/adapter-acp/test/fixtures/fixture-agent.mjs`（**真实 ACP stdio** + 回环 HTTP MCP 端点，默认 `http:true`）跑通首轮工具调用、事件、取消、下一轮、重启恢复与撤权拒绝：`tests/integration/runtime-consumer.spec.ts` 4/4（`vitest.host.config.ts`）。**这不是真实厂商 Codex**：重启恢复场景冷启动的是 RuntimeService（共享 `InMemoryBindingStore` + 磁盘持久 fixture 会话），非完整宿主重启。限制：脚本化协议车道仅覆盖所列场景；付费调用未触发；CI 证据无。
 - **主门禁**：`pnpm install --frozen-lockfile` ✓、`compat:check`（rc.1–5 一致，pin rc.5）✓、`verify:all` 全绿（lint/format/typecheck/arch/build、coverage 861 passed/1 skipped、smoke 17/0、pack:check 46 成员、`smoke:packed`、docs:check）、`test:host` **50 passed/4 skipped**、`test:e2e` **12 passed**（native-switch promotion `{frames:27, blank:0, duplicate:0, replacements:1, draft:'unsent'}`、total `{frames:135, replacements:2, draft:'unsent'}`）。
 - **修复记录**：提交前复查暴露两处回归——(a) `pendingCreates` 隐藏 provisional create 后，tool-authority 泄漏测试的 `getSession` 等待失效，改为在 create 请求上挂 `prepareTools` 钩子（provisional 注册后、native connect 前由服务调用）确定性 attach；(b) drain 循环无条件回放被吞 kick 会让 `detach()` 期间的队列自动重挂（`starting`），改为按外部结算序号区分「结算前吞的 kick（过期，等下一次 submit）」与「结算后到达的 kick（真实需求，回放）」——`session.spec.ts`/`session-resume.spec.ts`/`tool-authority.spec.ts` 全绿。
+
+## PR #2 回归与发行验证
+
+- [首次 CI](https://github.com/cherrchen/dsh-ear/actions/runs/51601832608) 的 rc.1–5 版本矩阵及 macOS 宿主和浏览器测试通过。Ubuntu 在优雅重启后的第二轮等待 idle 超时，未进入浏览器测试。原测试只等宿主 running，无法证明 ACP 已处理首轮输入。改为等待实时 `message.delta` 并确认仍在运行后关机，保留原超时和恢复断言。macOS 生命周期测试 6/6 通过，Ubuntu 结果以新提交的 CI 为准。
+- WP3 的[初始化探针](../../reference/agent-compatibility-matrix.md)已接入独立的三平台 CI 任务。macOS arm64 本地复测 2/2 通过。探针只覆盖初始化，真实厂商会话和付费操作仍未执行。

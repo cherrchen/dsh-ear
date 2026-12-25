@@ -74,7 +74,7 @@ pnpm docs:check         # 文档结构检查
 
 运行时：Node 版本由 `.node-version`（当前 `24.22.3`）统一钉住，所有 workflow 用 `node-version-file` 读取；pnpm `11.25.0` 由 `packageManager` 字段 + `pnpm/action-setup` 固定。
 
-`ci.yml` 的 job 图：`releases`（ubuntu，checkout 后跑 `list-dsh-releases.mjs` 产出矩阵 JSON）→ `verify`（`SUPPORTED_DSH_RELEASES` × 启用 OS 笛卡尔积，每腿 `upgrade-dsh.mjs` 精确重指后跑 AGENTS.md 全量门禁清单）→ `host-e2e`（仅钉住基线版本，ubuntu+macos，跑 `pnpm test:host` + `pnpm test:e2e`，真实 Agent 用例自跳过）→ `gate`（`if: always()`，要求前三者全部恰好 `success`）。Windows 腿由仓库变量 `DSH_WINDOWS_CI` 控制，默认停放（脚手架当前无平台特定执行语义）。
+`ci.yml` 的 job 图：`releases`（ubuntu，checkout 后跑 `list-dsh-releases.mjs` 产出矩阵 JSON）→ `verify`（`SUPPORTED_DSH_RELEASES` × 启用 OS 笛卡尔积，每腿 `upgrade-dsh.mjs` 精确重指后跑 AGENTS.md 全量门禁清单）→ `host-e2e`（仅钉住基线版本，ubuntu+macos，跑 `pnpm test:host` + `pnpm test:e2e`，真实 Agent 用例自跳过）。`verify` 的 Windows 腿由仓库变量 `DSH_WINDOWS_CI` 控制，默认停放。独立的 `distribution` 在 Ubuntu、macOS 和 Windows 上运行[无凭据初始化探针](../reference/agent-compatibility-matrix.md#6-npm-acp-适配器-initialize-探针2026-12-24macos-arm64)。`gate`（`if: always()`）要求四个上游任务全部恰好为 `success`。
 
 `upgrade.yml` 是每周一次的探测：在最新候选版本上以 `DSH_EAR_COMPAT=warn` 跑完整矩阵。绿灯只证明"该候选可以被支持"，**不**自动写入 allowlist（ADR-0001）；提升是人工编辑 + 评审提交。
 
