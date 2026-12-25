@@ -46,7 +46,12 @@ import {
   unsupportedContentReason,
 } from '../domain/index.ts'
 import type { BindingPatch } from '../domain/bindings.ts'
-import type { AgentRuntimePort, AgentSessionPort, RuntimeConnection } from '../ports/agent-runtime.ts'
+import type {
+  AgentRuntimePort,
+  AgentSessionPort,
+  RuntimeConnection,
+  SessionEventSink,
+} from '../ports/agent-runtime.ts'
 import type { HostServices } from '../ports/host-capability.ts'
 import type { BindingStore } from '../ports/persistence.ts'
 import type { ToolEndpoint, ToolExposureHandle, ToolExposurePort } from '../ports/tool-exposure.ts'
@@ -150,6 +155,9 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   private externalSettles = 0
   /** `externalSettles` at the moment a kick was swallowed, or -1 when none. */
   private kickPendingSeq = -1
+  // Transport loss and cancellation settle immediately outside lifecycleTail.
+  // Keep their resource cleanup joinable even after connection fields are cleared.
+  private cleanup: Promise<void> | undefined
   private lifecycleTail: Promise<unknown> = Promise.resolve()
 
   constructor(init: RuntimeSessionInit) {
@@ -245,13 +253,14 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       if (bad !== undefined) throw unsupported('input.content', bad)
     }
 
-    this.queue.push({ id: inputId, content: [...content] })
+    const item = { id: inputId, content: [...content] }
+    this.queue.push(item)
     this.kick()
     // Let an in-flight drain finalize (its `finally` may restart for this
     // item) before deciding whether this input started a turn.
     await Promise.resolve()
     const turn = this.activeTurn
-    if (this.sessionState === 'running' && turn !== undefined && !turn.settled && turn.item.id === inputId) {
+    if (this.sessionState === 'running' && turn !== undefined && !turn.settled && turn.item === item) {
       return { inputId, disposition: 'started', turnId: turn.turnId }
     }
     return { inputId, disposition: 'queued' }
@@ -301,8 +310,6 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     }
     turn.cancelRequested = true
     this.execution = 'cancel-requested'
-    turn.abort.abort()
-    this.deps.toolAuthority.abortExecutionsForSession(this.id)
     // Swallow internally: `requestCancel` callers never await this promise, so
     // a force-close failure must not surface as an unhandled rejection.
     turn.cancelPromise = Promise.race([
@@ -312,13 +319,16 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       () => undefined,
       () => undefined,
     )
+    turn.abort.abort()
+    this.deps.toolAuthority.abortExecutionsForSession(this.id)
+    this.settleAllPermissions({ kind: 'cancelled' })
     return turn
   }
 
   async setConfigOption(optionId: string, value: string): Promise<readonly ConfigOption[]> {
     this.assertUsable()
     const native = this.nativeSession
-    if (native === undefined) {
+    if (native === undefined || !isAttachedState(this.sessionState)) {
       throw this.invalidState(`session ${this.id} has no attached native session`)
     }
     const capability = native.capabilities.configuration
@@ -326,6 +336,9 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       throw unsupported('session.setConfigOption', capability.reason)
     }
     const options = await native.setConfigOption(optionId, value)
+    if (this.nativeSession !== native || !isAttachedState(this.sessionState)) {
+      throw this.invalidState('session detached while updating configuration')
+    }
     this.advertisedConfigOptions = [...options]
     this.emitEvent({ type: 'config.updated', options: [...options] })
     return [...options]
@@ -333,12 +346,13 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
 
   respondToPermission(requestId: PermissionRequestId, outcome: PermissionOutcome): void {
     this.assertUsable()
-    if (!this.pendingPermissions.has(requestId)) {
+    const pending = this.pendingPermissions.get(requestId)
+    if (pending === undefined) {
       throw new RuntimeError('NOT_FOUND', `no pending permission request: ${requestId}`, {
         details: { requestId },
       })
     }
-    this.settlePermission(requestId, outcome)
+    this.settlePermission(requestId, pending.signal.aborted ? { kind: 'cancelled' } : outcome)
   }
 
   // ------------------------------------------------------------------
@@ -362,12 +376,12 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       const turn = this.activeTurn
       if (turn !== undefined && !turn.settled) {
         turn.cancelRequested = true
-        turn.abort.abort()
         // Settle BEFORE the transport dies: an adapter synthesizing
         // `cancelled` from abort+close must not retroactively look confirmed.
         turn.settled = true
         turn.resolveSettled()
-        if (this.activeTurn === turn) this.activeTurn = undefined
+        this.activeTurn = undefined
+        turn.abort.abort()
         this.settleAllPermissions({ kind: 'cancelled' })
         this.setExecution('unknown')
         this.emitEvent({
@@ -509,7 +523,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
 
   private ensureAttached(): Promise<void> {
     this.assertAcceptingWork()
-    if (isAttachedState(this.sessionState)) return Promise.resolve()
+    if (!this.detaching && isAttachedState(this.sessionState)) return Promise.resolve()
     this.assertServiceAlive()
     if (this.attachPromise !== undefined) return this.attachPromise
     const promise = this.serialized(() => this.attachGuarded())
@@ -522,6 +536,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   }
 
   private async attachGuarded(): Promise<void> {
+    this.assertAcceptingWork()
+    this.assertUsable()
     if (isAttachedState(this.sessionState)) return
     const binding = this.binding
     if (binding.status === 'closed') {
@@ -575,12 +591,9 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         cwd: request.cwd,
         toolEndpoints: publish.endpoints,
         ...(this.instructions !== undefined ? { instructions: this.instructions } : {}),
-        sink: this.sink,
+        sink: this.connectionSink(connection),
         ...(request.signal !== undefined ? { signal: request.signal } : {}),
       })
-      this.nativeSession = native
-      this.advertisedConfigOptions = [...native.configOptions]
-      this.emitAdvertisedConfigOptions()
       const now = this.deps.host.clock.now()
       this.binding = {
         sessionId: this.id,
@@ -596,10 +609,14 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         updatedAt: now,
         revision: 0,
       }
+      // A failed binding write must discard the newly created native session.
+      this.nativeSession = native
       await this.deps.bindings.put(this.binding, undefined)
       this.bindingPersisted = true
-      await this.finishEndpointPublish(publish)
-      await this.assertAttachConnection(connection, native)
+      if (this.connection !== connection) await this.rejectLostAttach(native)
+      this.adoptSession(native, publish)
+      publish = undefined
+      if (this.connection !== connection) throw this.lostAttachError()
       this.setState('idle')
       this.kick()
     } catch (error) {
@@ -637,13 +654,12 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         cwd: this.binding.cwd,
         toolEndpoints: publish.endpoints,
         ...(this.instructions !== undefined ? { instructions: this.instructions } : {}),
-        sink: this.sink,
+        sink: this.connectionSink(connection),
       })
-      this.nativeSession = native
-      this.advertisedConfigOptions = [...native.configOptions]
-      this.emitAdvertisedConfigOptions()
-      await this.finishEndpointPublish(publish)
-      await this.assertAttachConnection(connection, native)
+      if (this.connection !== connection) await this.rejectLostAttach(native)
+      this.adoptSession(native, publish)
+      publish = undefined
+      if (this.connection !== connection) throw this.lostAttachError()
       this.failure = undefined
       this.setState('idle')
       this.kick()
@@ -681,17 +697,18 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
    * released the connection fields, so without this check the attach would
    * adopt an orphaned native session and report `idle` on a dead transport.
    */
-  private async assertAttachConnection(
-    connection: RuntimeConnection,
-    native: AgentSessionPort,
-  ): Promise<void> {
-    if (this.connection === connection) return
+  private async rejectLostAttach(native: AgentSessionPort): Promise<never> {
+    this.nativeSession = undefined
     try {
       await native.close()
     } catch (error) {
       this.warn('native session close after connection loss failed', error)
     }
-    throw new RuntimeError('RUNTIME_EXITED', 'runtime connection closed during attach', {
+    throw this.lostAttachError()
+  }
+
+  private lostAttachError(): RuntimeError {
+    return new RuntimeError('RUNTIME_EXITED', 'runtime connection closed during attach', {
       details: { sessionId: this.id },
     })
   }
@@ -720,6 +737,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       this.setState('failed', failure)
     } else {
       this.externalSettles++
+      // A detached listener may immediately request a new attach.
+      this.attachPromise = undefined
       this.setState('detached')
     }
   }
@@ -751,7 +770,14 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     return { endpoints: [handle.endpoint], handle, content }
   }
 
-  private async finishEndpointPublish(publish: EndpointPublish): Promise<void> {
+  private adoptSession(native: AgentSessionPort, publish: EndpointPublish): void {
+    this.nativeSession = native
+    this.advertisedConfigOptions = [...native.configOptions]
+    this.finishEndpointPublish(publish)
+    this.emitAdvertisedConfigOptions()
+  }
+
+  private finishEndpointPublish(publish: EndpointPublish): void {
     if (publish.handle === undefined || publish.content === undefined) return
     this.endpointHandle = publish.handle
     this.endpointRec = { generation: publish.handle.generation, names: publish.content.names }
@@ -797,13 +823,22 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     if (this.draining) return
     this.draining = true
     try {
-      while (!this.detaching && this.queue.length > 0) {
+      // A native result may win Promise.race even after an external settle.
+      // Never let that stale drain start another turn on its own.
+      const epoch = this.externalSettles
+      while (
+        !this.detaching &&
+        !this.deps.serviceStopping() &&
+        epoch === this.externalSettles &&
+        this.queue.length > 0
+      ) {
         if (!isAttachedState(this.sessionState)) {
           if (this.sessionState === 'detached' || this.sessionState === 'starting') {
+            const pending = this.queue[0]
             try {
               await this.ensureAttached()
             } catch (error) {
-              this.failHeadForAttachError(error)
+              if (this.queue[0] === pending) this.failHeadForAttachError(error)
               break
             }
             continue
@@ -878,6 +913,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     this.setExecution('running')
     this.setState('running')
     this.emitEvent({ type: 'turn.started', turnId, inputIds: [item.id] })
+    if (turn.settled) return false
     let outcome: TurnOutcome | 'external'
     try {
       outcome = await Promise.race<TurnOutcome | 'external'>([
@@ -917,10 +953,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   }
 
   private handleConnectionClosed(failure: RuntimeFailure | undefined): void {
-    if (isTerminalState(this.sessionState)) {
-      void this.teardownConnection()
-      return
-    }
+    if (this.detaching) return
+    this.detaching = true
     // A turn.ended listener may synchronously submit fresh input. Invalidate
     // only demand recorded before the connection was lost.
     this.externalSettles++
@@ -946,51 +980,38 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     } else {
       this.settleAllPermissions({ kind: 'cancelled' })
     }
-    void this.teardownConnection()
-    this.setState('detached')
+    this.cleanup = this.teardownConnection()
+    // The in-flight attach owns failure classification and notification.
+    if (isAttachedState(this.sessionState)) this.setState('detached')
+    this.detaching = false
+    this.replayPendingKick()
     this.checkIdle()
   }
 
-  private async forceCloseForCancel(turn: ActiveTurn): Promise<void> {
+  private forceCloseForCancel(turn: ActiveTurn): void | Promise<void> {
     if (turn.settled) return
-    // The grace expired without a native acknowledgement: settle as `unknown`
-    // BEFORE the transport dies so a synthesized `cancelled` outcome cannot be
-    // misreported as `confirmed`. teardownConnection owns the connection close.
-    this.settleTurnCancelledDetached(turn)
-  }
-
-  private settleTurnCancelledDetached(turn: ActiveTurn): void {
-    if (turn.settled) return
-    // As on transport loss, advance before notifying turn.ended listeners.
-    this.externalSettles++
-    turn.settled = true
-    turn.resolveSettled()
-    if (this.activeTurn === turn) this.activeTurn = undefined
-    this.settleAllPermissions({ kind: 'cancelled' })
-    this.setExecution('unknown')
-    this.emitEvent({
-      type: 'turn.ended',
-      turnId: turn.turnId,
-      outcome: { kind: 'cancelled' },
-      execution: 'unknown',
-    })
-    void this.teardownConnection()
-    this.setState('detached')
-    this.checkIdle()
+    // Explicit close owns its grace period and native close. Never reopen
+    // input by moving a closing session back to detached.
+    if (this.sessionState === 'closing') return turn.settledPromise
+    this.handleConnectionClosed(undefined)
   }
 
   // ------------------------------------------------------------------
   // Permissions
   // ------------------------------------------------------------------
 
-  private readonly sink = {
-    emit: (event: RuntimeEvent, options?: { replay?: true }): void => {
-      this.emitEvent(event, options?.replay === true)
-    },
-    requestPermission: (
-      request: Omit<PermissionRequest, 'id'>,
-      signal: AbortSignal,
-    ): Promise<PermissionOutcome> => this.requestPermission(request, signal),
+  private connectionSink(connection: RuntimeConnection): SessionEventSink {
+    return {
+      emit: (event, options) => {
+        if (this.connection === connection) this.emitEvent(event, options?.replay === true)
+      },
+      requestPermission: (request, signal) => {
+        if (this.connection !== connection || this.detaching || isTerminalState(this.sessionState)) {
+          return Promise.resolve({ kind: 'cancelled' })
+        }
+        return this.requestPermission(request, signal)
+      },
+    }
   }
 
   private requestPermission(
@@ -1006,12 +1027,9 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         onAbort: () => this.settlePermission(id, { kind: 'cancelled' }),
       }
       this.pendingPermissions.set(id, entry)
-      this.emitEvent({ type: 'permission.requested', request: { id, ...request } })
-      if (signal.aborted) {
-        this.settlePermission(id, { kind: 'cancelled' })
-        return
-      }
       signal.addEventListener('abort', entry.onAbort, { once: true })
+      this.emitEvent({ type: 'permission.requested', request: { id, ...request } })
+      if (signal.aborted) entry.onAbort()
     })
   }
 
@@ -1112,6 +1130,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
    * adapter-local resource).
    */
   private async teardownConnection(options?: { closeNative?: boolean }): Promise<void> {
+    if (this.connection === undefined && this.nativeSession === undefined) return this.cleanup
     const native = this.nativeSession
     const connection = this.connection
     const endpoint = this.endpointHandle
@@ -1122,7 +1141,11 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     this.endpointRec = undefined
     this.advertisedConfigOptions = []
     this.unsubscribeClosed = undefined
-    unsubscribe?.()
+    try {
+      unsubscribe?.()
+    } catch (error) {
+      this.warn('connection unsubscribe failed', error)
+    }
     if (native !== undefined && options?.closeNative === true) {
       try {
         await native.close()
@@ -1147,7 +1170,14 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   }
 
   private serialized<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.lifecycleTail.then(fn, fn)
+    const run = this.lifecycleTail.then(async () => {
+      // Check at execution time, including work queued by turn.ended listeners.
+      if (this.cleanup !== undefined) {
+        await this.cleanup
+        this.cleanup = undefined
+      }
+      return fn()
+    })
     this.lifecycleTail = run.then(
       () => undefined,
       () => undefined,

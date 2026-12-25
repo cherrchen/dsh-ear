@@ -179,13 +179,13 @@ class FakeConnection implements RuntimeConnection {
     }
   }
 
-  close(): Promise<void> {
-    if (this.closed) return Promise.resolve()
+  async close(): Promise<void> {
+    if (this.closed) return
     this.closed = true
+    if (this.closeGate) await this.closeGate
     this.runtime.connectionClosed()
     this.releaseOwned()
     this.emitClosed(undefined)
-    return this.closeGate ?? Promise.resolve()
   }
 
   /** Simulate the harness process dying. */
@@ -559,6 +559,106 @@ describe('connection loss during attach', () => {
     // The binding was persisted before the attach finished; it stays active
     // and a later resume resolves it (or marks it unrecoverable on NOT_FOUND).
     expect(bindings.peek(sessionId)?.status).toBe('active')
+  })
+})
+
+describe('lifecycle ordering', () => {
+  it('keeps closing terminal when a pending cancellation times out', async () => {
+    const { service, runtime } = makeService({ cancelGraceMs: 10 })
+    const session = await service.createSession(createRequest())
+    const events = watchEvents(session)
+    runtime.turnHandler = () => deferred<TurnOutcome>().promise
+    await session.submit([{ type: 'text', text: 'running' }])
+    await Promise.all([session.cancel(), session.close()])
+    expect(events.states).toEqual(['running', 'closing', 'closed'])
+    expect(events.turnOutcomes).toEqual([{ kind: 'cancelled' }])
+    expect(runtime.nativeCloses).toHaveLength(1)
+  })
+
+  it('rejects stale configuration results after a crash', async () => {
+    const { service, runtime } = makeService()
+    const session = await service.createSession(createRequest())
+    const pending = session.setConfigOption('model', 'fast')
+    runtime.connections[0]!.crash()
+    await expect(pending).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    await service.dispose()
+  })
+
+  it('retries a submission from the detached notification of a failed eager attach', async () => {
+    const { service, runtime, bindings } = makeService()
+    const binding = seededBinding('retry')
+    bindings.seed(binding)
+    const session = await service.resumeSession(binding.sessionId, { attach: 'lazy' })
+    runtime.onConnect = (connection) => {
+      connection.resumeError = new RuntimeError('AUTH_REQUIRED', 'login')
+      runtime.onConnect = undefined
+    }
+    const unsubscribe = session.subscribe(({ event }) => {
+      if (event.type === 'session.state' && event.state === 'detached') {
+        unsubscribe()
+        void session.submit([{ type: 'text', text: 'retry' }])
+      }
+    })
+    await expect(session.attach()).rejects.toMatchObject({ code: 'AUTH_REQUIRED' })
+    await session.whenIdle()
+    expect(runtime.prompts).toHaveLength(1)
+    await service.dispose()
+  })
+
+  it.each(['dispose', 'detach', 'close', 'attach'] as const)(
+    '%s waits for asynchronous transport cleanup after a cancel timeout',
+    async (operation) => {
+      const { service, runtime } = makeService({ cancelGraceMs: 10 })
+      const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('slow-timeout')))
+      const gate = deferred()
+      runtime.connections[0]!.closeGate = gate.promise
+      runtime.turnHandler = () => deferred<TurnOutcome>().promise
+      await session.submit([{ type: 'text', text: 'running' }])
+      await session.cancel()
+      expect(session.snapshot()).toMatchObject({ state: 'detached', execution: 'unknown' })
+      const pending = operation === 'dispose' ? service.dispose() : session[operation]()
+      const first = await Promise.race([
+        pending.then(() => 'completed'),
+        new Promise((resolve) => setTimeout(() => resolve('waiting'), 0)),
+      ])
+      expect(first).toBe('waiting')
+      expect(runtime.liveConnections).toBe(1)
+      expect(runtime.connectCalls).toBe(1)
+      gate.resolve()
+      await pending
+      await service.dispose()
+      expect(runtime.liveConnections).toBe(0)
+    },
+  )
+
+  it('does not resume old queued input when a prompt resolves just before a crash', async () => {
+    const { service, runtime } = makeService()
+    const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('late-crash')))
+    const prompt = deferred<TurnOutcome>()
+    runtime.turnHandler = () => prompt.promise
+    await session.submit([{ type: 'text', text: 'first' }])
+    const old = await session.submit([{ type: 'text', text: 'queued' }])
+    prompt.resolve({ kind: 'completed' })
+    runtime.connections[0]!.crash()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(runtime.connectCalls).toBe(1)
+    expect(session.snapshot().queued.map((item) => item.id)).toEqual([old.inputId])
+    await service.dispose()
+  })
+
+  it('ignores late events and cancels permission requests from a previous connection', async () => {
+    const { service, runtime } = makeService()
+    const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('old-sink')))
+    const sink = runtime.connections[0]!.createRequests[0]!.sink
+    await session.detach()
+    await session.attach()
+    const events: string[] = []
+    session.subscribe(({ event }) => events.push(event.type))
+    sink.emit({ type: 'config.updated', options: [] })
+    const permission = sink.requestPermission({ options: [] }, new AbortController().signal)
+    expect(events).toEqual([])
+    await expect(permission).resolves.toEqual({ kind: 'cancelled' })
+    await service.dispose()
   })
 })
 
