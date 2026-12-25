@@ -35,6 +35,7 @@ import type {} from './projection/map.ts'
 import { ExternalAgent } from './agent/external-agent.ts'
 import { createExternalSession, resumeExternalSession } from './lifecycle/transactions.ts'
 import type { LifecycleDeps, LiveExternalAgent } from './lifecycle/transactions.ts'
+import { installBlankReuseGuard } from './lifecycle/blank-reuse.ts'
 import { installCreationVeto } from './lifecycle/veto.ts'
 import { installPresetSelectGuard } from './lifecycle/preset-guard.ts'
 
@@ -160,7 +161,17 @@ export class DshIntegrationService extends Service {
     this.externalRuntimeHandle = await ctx.sessionProjections.register(
       externalAgentRuntimeProjectionDefinition,
     )
-    this.disposers.push(installCreationVeto(ctx, this.bindings.store))
+    const store = this.bindings.store
+    this.disposers.push(installCreationVeto(ctx, store))
+    // The optional controller may mount after EAR or restart independently.
+    const reuse = ctx.plugin({
+      name: 'dsh-ear/blank-reuse',
+      inject: ['sessionController'],
+      apply: (child) => {
+        child.effect(() => installBlankReuseGuard(child, store), 'externalAgentDsh.blankReuse()')
+      },
+    })
+    this.disposers.push(() => reuse.dispose())
     // Blank external sessions must be declined by the native New Session
     // probe as `agent-preset/locked`; a raw dsh-scope error would fail it.
     this.disposers.push(installPresetSelectGuard(ctx, (agent) => agent instanceof ExternalAgent))

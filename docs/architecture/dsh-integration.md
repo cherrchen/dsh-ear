@@ -117,7 +117,7 @@
 - External Session 的原生 fork 不支持（veto 拒绝，AD-08）。
 - 冷会话上的原生 `session.cancel` 返回 `session/not-found`（上游 cancel 不做冷恢复）；插件侧如需冷取消语义需另行设计。
 - External Session 的 `header.agentPreset` 为**刻意未注册的哨兵**（`EXTERNAL_SESSION_AGENT_PRESET`）：原生 preset 选择器/标签会把它当未知 preset 原样展示（`presetForSession` 只读 projection、不校验注册表），对 blank external session 的 preset 挑选会被 scope 封锁拒绝（错误文案为底层 `dsh-scope` 原文，观感粗糙但语义正确）；哨兵只对哨兵引入之后创建的会话生效，旧会话仍只有 veto 一层。
-- blank external session 在插件缺席窗口内是 workspace blank-reuse 候选（§5）：UI「新建会话」点击或 cwd-only `session/create` 可经 `claim`/`reuseSetup` 原生接管——需要上游持久所有权标记（提案 1）才能根治；blank 期本就短暂（首次 prompt 后即非 blank）。插件在场时 veto + `agent-preset/locked` 转译兜底（控制器拒绝复用并新建原生会话，不再报 dsh-scope 内部错误）。
+- blank external session 在插件缺席窗口内是 workspace blank-reuse 候选（§5）：UI「新建会话」点击或 cwd-only `session/create` 可经 `claim`/`reuseSetup` 原生接管——需要上游持久所有权标记（提案 1）才能根治；blank 期本就短暂（首次 prompt 后即非 blank）。插件在场时，存活的外部 Agent 通过 `agent-preset/locked` 拒绝复用。冷复用会绕过 preset 选择，因此 `installBlankReuseGuard` 在 `sessionController.create` 入口检查可选的 `sessionId`。若它指向已关闭的 DSH 外部绑定，移除该复用提示，保留工作区、目录和 preset，由 DSH 分配新 ID。旧绑定、显式恢复路径和 `agent/created` 所有权检查均保持不变。
 - `model.select` 对 external session 只在**同一 Runtime 且 harness 提供对应 model/thought_level config 选项**时原地写入；跨 Runtime / 原生模型选择不再返回 `UNSUPPORTED`，而是由集成服务承接新会话（普通模型 → 同工作区原生会话；其他 Harness → 该 Harness 外部会话）并记录 handoff（见 [ADR-0011](../decisions/ADR-0011-cross-boundary-model-handoff.md)）。
 - 原生→外部切换只允许 blank 会话提升：非 blank 原生会话上选择虚拟模型会被回退（fail closed），同一原生会话不会原地变成外部会话；blank 会话的提升会创建并导航到新的外部会话，原 blank 壳被归档。外部→普通模型/其他 Harness 的选择则由 handoff 承接新会话，当前外部会话保留在历史。
 - 虚拟模型提升依赖原生会话仍为 blank 且 Runtime 已通过「获取模型」发现（GUI 注册表）或 `agents[]` 声明 `models`；未发现的 harness 需先在设置页「获取模型」才能出现在 picker。

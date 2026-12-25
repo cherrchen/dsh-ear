@@ -95,6 +95,7 @@ Harness 发起 `session/request_permission` 时，请求经宿主审批桥进入
 
 - **模型选择器里看不到外部 Harness**：Harness 未启用、尚未「获取模型」、provider id 与真实 LLM provider 冲突，或插件未加载。到 Settings「外部 Harness」检查状态并按「编辑 → 获取模型」刷新；`agents[]` 部署方式可 `dsh --profile web --dump-config` 核对 `models`/`reasoning`。
 - **选了虚拟模型但会话没有切换**：确认目标是**空白**原生会话（已聊过的会话不会提升，选择会被回退）；查看 Host 日志中的 `promotion … failed` 告警（常见原因：没有 cwd、Runtime 启动失败）。若新建的外部会话立即关闭，检查 `binding record failed` 和 `promotion record failed`。若刚更新了 Desktop 插件，完全退出并重启应用，排除旧模块缓存。若导航中断后原会话仍提示正在切换，可显式选择普通模型恢复原生发送。
+- **仅在某个工作区新建失败，提示 `refusing to publish a native agent` 且绑定为 `closed`**。此前切换失败留下的空白外部会话可能被选中复用。安装包含冷复用修复的插件，完全退出并重启 Desktop，在原工作区点击「新建会话」即可重试，无需删除历史记录。
 - **会话没有 Harness 徽标**：该会话不是外部会话（原生会话本就不显示）；空白期徽标被原生 chrome 隐藏，发首条消息后出现。
 - **权限请求显示 cancelled**：审批策略拒绝、turn 已关闭、或 Harness 未提供 `allow-once`/`reject-once` 选项——查 host 日志中 `approval ask … failed closed` 告警。
 - **模型选项改了不生效**：确认改的是同一 Runtime 的模型/推理等级（跨 Harness 的选择会承接新会话）；Harness 未实现该 config option 或未声明/发现该模型时以其回报为准；配置弹窗（header 齿轮）与非 model/effort 选项始终是运行时权威面。
