@@ -15,7 +15,7 @@
  * plugin package's `lib/`.
  */
 
-import { execFileSync } from 'node:child_process'
+import { realAgentEnabled } from './support/real-agent.ts'
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -32,25 +32,7 @@ import {
 
 const FIXTURE_REL = join('..', 'adapter-acp', 'test', 'fixtures', 'fixture-agent.mjs')
 
-/**
- * Real-agent lane: `devin acp` is probed synchronously at collection time
- * (`it.runIf` evaluates before `beforeAll`). When present, the overlay
- * configures a `devin-real` agent and one test drives a single short prompt
- * through the whole host stack — the same path M2 validated standalone.
- */
-function probeDevin(): boolean {
-  try {
-    execFileSync('devin', ['--version'], {
-      encoding: 'utf8',
-      timeout: 15_000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
-    return true
-  } catch {
-    return false
-  }
-}
-const devinAvailable = probeDevin()
+const devinAvailable = realAgentEnabled('devin')
 
 interface WireEvent {
   readonly seq: number

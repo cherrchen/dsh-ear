@@ -19,7 +19,7 @@
 
 **Mock 结果不得代替 Real Agent、Real Host 或 Browser E2E 证据。** Test Adapter 只用于工程测试，不属于生产后端。
 
-**操作系统证据**：开发机是 macOS（Darwin arm64）。Linux 上的 host/e2e 证据**只**来自 CI `host-e2e` 车道（`ubuntu-latest` + `macos-latest`，钉住 DSH 版本，真实 `dsh` 子进程 + Playwright chromium）；不得由 macOS 结果推断 Linux 行为，反之亦然。真实 Agent（devin/opencode/agy）用例按二进制/凭证存在性自跳过，CI 上恒为 skip——CI 永远不需要 Agent 凭证。
+**操作系统证据**：开发机是 macOS（Darwin arm64）。Linux 上的 host/e2e 证据**只**来自 CI `host-e2e` 车道（`ubuntu-latest` + `macos-latest`，钉住 DSH 版本，真实 `dsh` 子进程 + Playwright chromium）；不得由 macOS 结果推断 Linux 行为，反之亦然。`pnpm test:host` 默认跳过真实 Agent 用例。仅在允许使用本机认证并接受可能的费用时，才通过 `EAR_REAL_AGENTS` 指定逗号分隔的名单（可选 `devin`、`opencode`、`agy`）。仅探测名单内的命令，命令不可用则跳过。CI 不设置该变量。
 
 ## 2. 覆盖率
 

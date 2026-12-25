@@ -18,7 +18,7 @@
  * Lane: `pnpm test:host`. Requires `pnpm build` first.
  */
 
-import { execFileSync } from 'node:child_process'
+import { realAgentEnabled } from './support/real-agent.ts'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -54,27 +54,9 @@ let overlayPath = ''
 
 const ids = { zero: '', tools: '', real: '' }
 
-/**
- * Real-harness probes (same convention as the G3 lane): evaluated at
- * collection time so `it.runIf` skips cleanly when a binary is absent.
- * Presence of the binary is NOT proof of a working model login — a failing
- * prompt surfaces as a FAILED test, which is the honest signal.
- */
-function probeAgent(command: string): boolean {
-  try {
-    execFileSync(command, ['--version'], {
-      encoding: 'utf8',
-      timeout: 15_000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
-    return true
-  } catch {
-    return false
-  }
-}
-const devinAvailable = probeAgent('devin')
-const agyAvailable = probeAgent('agy')
-const opencodeAvailable = probeAgent('opencode')
+const devinAvailable = realAgentEnabled('devin')
+const agyAvailable = realAgentEnabled('agy')
+const opencodeAvailable = realAgentEnabled('opencode')
 
 function sig(): AbortSignal {
   return AbortSignal.timeout(170_000)

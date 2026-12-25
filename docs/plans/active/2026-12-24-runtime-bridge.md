@@ -25,4 +25,5 @@
 ## PR #2 回归与发行验证
 
 - [首次 CI](https://github.com/cherrchen/dsh-ear/actions/runs/51601832608) 的 rc.1–5 版本矩阵及 macOS 宿主和浏览器测试通过。Ubuntu 在优雅重启后的第二轮等待 idle 超时，未进入浏览器测试。原测试只等宿主 running，无法证明 ACP 已处理首轮输入。改为等待实时 `message.delta` 并确认仍在运行后关机，保留原超时和恢复断言。macOS 生命周期测试 6/6 通过，Ubuntu 结果以新提交的 CI 为准。
-- WP3 的[初始化探针](../../reference/agent-compatibility-matrix.md)已接入独立的三平台 CI 任务。macOS arm64 本地复测 2/2 通过。探针只覆盖初始化，真实厂商会话和付费操作仍未执行。
+- WP3 的[初始化探针](../../reference/agent-compatibility-matrix.md)已接入独立的三平台 CI 任务。macOS arm64 本地复测 2/2 通过。探针只覆盖初始化，Codex 和 Claude 的真实会话仍未执行。
+- 本次 macOS 宿主回归 54/54，原有测试因 PATH 内存在 Devin、agy 和 OpenCode 自动执行了四个真实用例，费用未知。宿主测试现沿用验证脚本的 `EAR_REAL_AGENTS` [显式名单](../../development/verification-strategy.md)，默认跳过真实调用。

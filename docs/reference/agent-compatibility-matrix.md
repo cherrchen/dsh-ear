@@ -2,7 +2,7 @@
 
 本矩阵按「Agent × 操作系统 × 能力」分别记录**实际验证结果**。未执行的组合一律标记 `NOT VERIFIED`；不得从 macOS 结果推导 Windows / Linux。状态词汇见 [验证策略](../development/verification-strategy.md#3-验收状态词汇)。
 
-验证环境：**仅 macOS arm64（Darwin 24.6.0）、Node v24.22.3**、`@dsh-ear/adapter-acp` + `@agentclientprotocol/sdk` 2.12.1（ACP protocolVersion 1）。Windows 与 Linux 对所有 Agent 均为 `NOT VERIFIED`，不得从 macOS 结果推导。证据明细在 gitignored 的 `artifacts/real-agents/2026-12-11/<agent>.json` 与 `artifacts/e2e/<date>/`；已入库的脱敏录制 Transcript 为 `tests/protocol-replay/fixtures/{devin,agy,opencode,fixture-*}-basic.jsonl` 等（`opencode-basic.jsonl` 于 M6 补录，录制脚本新增 `--set-config`），全部入库文件由 `tests/protocol-replay/transcript-sanitizer.spec.ts` 做秘密扫描审计。
+真实会话验证环境（独立初始化探针见 §6）：**仅 macOS arm64（Darwin 24.6.0）、Node v24.22.3**、`@dsh-ear/adapter-acp` + `@agentclientprotocol/sdk` 2.12.1（ACP protocolVersion 1）。Windows 与 Linux 的真实会话对所有 Agent 均为 `NOT VERIFIED`，不得从 macOS 结果推导。证据明细在 gitignored 的 `artifacts/real-agents/2026-12-11/<agent>.json` 与 `artifacts/e2e/<date>/`；已入库的脱敏录制 Transcript 为 `tests/protocol-replay/fixtures/{devin,agy,opencode,fixture-*}-basic.jsonl` 等（`opencode-basic.jsonl` 于 M6 补录，录制脚本新增 `--set-config`），全部入库文件由 `tests/protocol-replay/transcript-sanitizer.spec.ts` 做秘密扫描审计。
 
 ## 1. 候选 Agent 与 ACP 入口
 
@@ -33,7 +33,7 @@
 
 ### 2.0 能力总览矩阵（G6 定稿）
 
-每格一个状态词；`—` 表示该能力对该 Agent 不适用或未被选中。所有行的 OS 均为 **macOS arm64（Darwin 24.6.0）**；Windows / Linux 全部 `NOT VERIFIED`。
+每格一个状态词；`—` 表示该能力对该 Agent 不适用或未被选中。所有行的 OS 均为 **macOS arm64（Darwin 24.6.0）**；Windows / Linux 的真实会话全部 `NOT VERIFIED`。
 
 | Agent（版本）                             | launch / initialize | session/new  | resume / load      | prompt / 流式                        | cancel       | permission                     | config options | MCP 端点（http / stdio）                              | G4 工具调用  | UI E2E       |
 | ----------------------------------------- | ------------------- | ------------ | ------------------ | ------------------------------------ | ------------ | ------------------------------ | -------------- | ----------------------------------------------------- | ------------ | ------------ |
@@ -155,7 +155,7 @@ node --experimental-transform-types scripts/capture-acp-transcript.mjs \
 
 `EAR_MODEL` 为可选项：仅当 agent 提供 `model` config option 时生效（OpenCode 默认模型 provider 未认证时用于切换到已配置 provider）。录制的 Transcript 入库前还需通过 `tests/protocol-replay/transcript-sanitizer.spec.ts` 的秘密扫描（随 `pnpm test` 自动执行）。
 
-## 6. npm ACP 适配器 initialize 探针（2026-12-24，macOS arm64）
+## 6. npm ACP 适配器 initialize 探针
 
 复现：在仓库根目录执行 `node scripts/probe-acp-distribution.mjs`。脚本核对包名、固定版本和 bin 入口，对本地安装的两个 npm ACP 适配器 JS 入口，在**隔离环境**（空临时 `HOME`、最小环境变量、PATH 仅包含 Node 所在目录）经 stdin 发送单条 `initialize`（`protocolVersion:1`，`clientCapabilities:{}`），20s 超时；仅记录通告的能力/版本/错误，未发送任何 prompt、未接触凭据。
 
@@ -168,4 +168,4 @@ node --experimental-transform-types scripts/capture-acp-transcript.mjs \
 
 - 按 `@agentclientprotocol/sdk` v1 类型定义，`mode.override` 是**基线 append 之外**的附加模式；两个厂商的 initialize 通告都覆盖了 append 能力的存在，但**两者均未实际验证注入行为**（未跑 `session/new`+instructions+prompt）。
 - Claude 适配器独有的 `override` 模式**本插件从未使用**（只发送 `mode:'append'`，且仅在协商到 `systemPrompt` 时发送）。
-- 本探针结果仅限 macOS 单机 initialize；两个适配器的全部其余操作（session/new、prompt、cancel、resume、permission、MCP、工具调用）以及 Windows/Linux 一律 `NOT_RUN`/`NOT VERIFIED`，不得推断。
+- 2026-12-24 在 macOS arm64 本地验证。2026-12-25 的 [CI 运行](https://github.com/cherrchen/dsh-ear/actions/runs/51782690322)中，Ubuntu、macOS、Windows 三个 distribution 任务的探针步骤均通过。两个适配器在这三个平台的 session/new、prompt、cancel、resume、permission、MCP 和工具调用均为 `NOT VERIFIED`。
