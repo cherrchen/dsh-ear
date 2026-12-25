@@ -45,6 +45,8 @@ active: none.
 
 completed:
 
+- [2026-12-24-runtime-bridge.md](./completed/2026-12-24-runtime-bridge.md) — Runtime Bridge, native session switching and DSH rc.5 adaptation
+
 - [2026-12-20-dsh-0-3-0-adaptation.md](./completed/2026-12-20-dsh-0-3-0-adaptation.md) — DSH baseline migration `0.2.2-rc.5` → `0.3.0` rc.1–rc.4: Session Data/Store lifecycle transaction rewrite, inbox claim settlement, cordis `~4.2` (ADR-0013)
 - [2026-12-13-external-harness-settings-and-model-selection.md](./completed/2026-12-13-external-harness-settings-and-model-selection.md) — External Harness settings redesign, model/reasoning discovery, and cross-boundary handoff
 - [2026-12-13-native-session-polish.md](./completed/2026-12-13-native-session-polish.md) — Native Session experience fixes: blank external session vs New Session conflict and mode-label naming

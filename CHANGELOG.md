@@ -12,6 +12,25 @@
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-25
+
+### Added
+
+- Runtime Bridge 支持协商会话级 instructions，以 append 模式传给支持的 Harness；恢复时校验版本，只持久化版本标记。
+- 新增执行边界与非阻塞 `requestCancel`，通过会话快照和 turn 结束事件区分取消已确认与结果未知；工具在取消期间拒绝新执行。
+- 创建会话时可通过 `prepareTools` 在原生连接前发布工具；新增保留的 `manageCache` 接口，当前返回 `UNSUPPORTED`。
+- 支持从插件可选依赖解析 Codex 和 Claude ACP 入口，保存稳定的启动定义并在启动时重新解析；新增 `dsh-ear/contracts` 类型导出。
+
+### Changed
+
+- DSH 精确支持矩阵扩展至 `0.3.0-rc.5`，开发基线同步升级。
+- 原生模型切换统一通过会话重定向承接未发送草稿，跨 Harness 切换保留源外部会话。
+
+### Fixed
+
+- 修复会话提升和切换期间的竞态与草稿丢失，并在目标创建失败时保留源会话。
+- 修复取消、断线及恢复期间的执行状态和工具授权边界，避免将未确认的结束视为已确认。
+
 ## [0.0.3] - 2026-12-21
 
 ### Changed
@@ -73,7 +92,8 @@
 - 浏览器的 Agent 选择器仅接收展示信息，启动参数、环境变量和运行时选项保留在宿主端。
 - 并发恢复同一会话时共用一个 Agent。永久恢复失败会释放空闲等待者，工具发布失败会关闭新建的端点。
 
-[Unreleased]: https://github.com/cherrchen/dsh-ear/compare/v0.0.3...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-ear/compare/v0.0.4...HEAD
+[0.0.4]: https://github.com/cherrchen/dsh-ear/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/cherrchen/dsh-ear/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/cherrchen/dsh-ear/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/cherrchen/dsh-ear/releases/tag/v0.0.1

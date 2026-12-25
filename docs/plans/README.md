@@ -45,6 +45,8 @@ active：无。
 
 completed：
 
+- [2026-12-24-runtime-bridge.md](./completed/2026-12-24-runtime-bridge.md) — Runtime Bridge、原生会话切换与 DSH rc.5 适配
+
 - [2026-12-20-dsh-0-3-0-adaptation.md](./completed/2026-12-20-dsh-0-3-0-adaptation.md) — DSH 基线迁移 `0.2.2-rc.5` → `0.3.0` rc.1–rc.4：Session Data/Store 生命周期事务重写、inbox claim 结算、cordis `~4.2`（ADR-0013）
 - [2026-12-13-external-harness-settings-and-model-selection.md](./completed/2026-12-13-external-harness-settings-and-model-selection.md) — 外部 Harness 设置页重做、模型/推理等级发现与跨边界切换交接
 - [2026-12-13-native-session-polish.md](./completed/2026-12-13-native-session-polish.md) — Native Session 体验修复：blank 外部会话与 New Session 冲突、模式标签命名

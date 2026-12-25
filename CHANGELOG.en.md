@@ -12,6 +12,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-25
+
+### Added
+
+- Runtime Bridge negotiates session instructions in append mode with supporting harnesses. Resume checks the version and persists only the version marker.
+- Execution boundaries and nonblocking `requestCancel` distinguish confirmed cancellation from an unknown outcome in snapshots and turn-end events. New tool executions are denied during cancellation.
+- `prepareTools` can publish tools before the native connection opens. The reserved `manageCache` API currently returns `UNSUPPORTED`.
+- Codex and Claude ACP entry points can be resolved from optional plugin dependencies. Launch definitions remain stable and are resolved again at startup. Added the `dsh-ear/contracts` type export.
+
+### Changed
+
+- The exact DSH support matrix now includes `0.3.0-rc.5`, which is also the development pin.
+- Native model switching uses a unified session redirect to carry unsent drafts. Cross-harness switches preserve the source external session.
+
+### Fixed
+
+- Fixed races and draft loss during session promotion and switching. Failed target creation preserves the source session.
+- Fixed execution state and tool authorization boundaries during cancellation, disconnect and resume so an unconfirmed end is never reported as confirmed.
+
 ## [0.0.3] - 2026-12-21
 
 ### Changed
@@ -73,7 +92,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The browser agent picker now receives only display metadata. Launch arguments, environment variables and runtime options stay on the host.
 - Concurrent restores share one agent. Permanent restore failures release idle waiters, and failed tool publication closes the new endpoint.
 
-[Unreleased]: https://github.com/cherrchen/dsh-ear/compare/v0.0.3...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-ear/compare/v0.0.4...HEAD
+[0.0.4]: https://github.com/cherrchen/dsh-ear/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/cherrchen/dsh-ear/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/cherrchen/dsh-ear/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/cherrchen/dsh-ear/releases/tag/v0.0.1
