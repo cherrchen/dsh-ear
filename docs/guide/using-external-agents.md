@@ -42,8 +42,8 @@
 外部会话不再有独立创建入口，走**原生「新建聊天」+ 原生模型选择器**：
 
 1. 在目标 workspace 点「新建聊天」，得到原生空白会话；
-2. 打开原生模型选择器，选择 `<harness>/<model>`（例如 `devin/swe-2`）。这些虚拟模型来自已启用 Harness 的「获取模型」发现结果（GUI 注册表）或 `agents[]` 的显式声明（cordis 配置）；Harness 报告的推理等级（ACP `thought_level`，如 Devin/Antigravity）会出现在同一选择器的 Effort 行，选择后写入 Harness；
-3. 选择后 Host 会在**同一工作目录**创建 ExternalAgent 会话，浏览器自动切换过去，空白原生壳被归档。之后一切与普通 DSH 会话相同；
+2. 打开原生模型选择器，选择 `<harness>/<model>`（例如 `devin/swe-2`）。模型 ID 中的方括号会原样保留，例如 `claude-code/deepseek-flash[1m]`。实际上下文长度由 Harness 和模型服务决定。这些虚拟模型来自已启用 Harness 的「获取模型」发现结果（GUI 注册表）或 `agents[]` 的显式声明（cordis 配置）；Harness 报告的推理等级（ACP `thought_level`，如 Devin/Antigravity）会出现在同一选择器的 Effort 行，选择后写入 Harness；
+3. 选择后 Host 会在**同一工作目录**创建 ExternalAgent 会话，浏览器自动切换过去。切换完成前发送会被拒绝，不会排队或自动重发。请等外部会话打开，核对模型和草稿后再发送。普通文本草稿会随切换带过去，附件或会话内引用留在原会话，此时原会话不会被归档；
 4. 部署默认模型**不会**被虚拟模型覆盖；选择虚拟模型后默认值会自动恢复。
 
 > 语义边界：只有**空白**原生会话可以这样提升。在已聊过的原生会话里选择虚拟模型会被回退（不切换、不产生外部会话）——这是刻意 fail closed 的「未定义切换」语义（见 [ADR-0009](../decisions/ADR-0009-native-session-integration.md)）。反过来，在外部会话里选择外部模型以外的模型（普通模型或另一个 Harness 的模型）不再报错：Host 会承接一个新会话并导航过去（普通模型 → 同工作区的新原生会话；另一个 Harness → 该 Harness 的新外部会话），当前外部会话保留在历史里；虚拟模型不会成为部署默认模型（见 [ADR-0011](../decisions/ADR-0011-cross-boundary-model-handoff.md)）。
@@ -94,7 +94,8 @@ Harness 发起 `session/request_permission` 时，请求经宿主审批桥进入
 ## 排障
 
 - **模型选择器里看不到外部 Harness**：Harness 未启用、尚未「获取模型」、provider id 与真实 LLM provider 冲突，或插件未加载。到 Settings「外部 Harness」检查状态并按「编辑 → 获取模型」刷新；`agents[]` 部署方式可 `dsh --profile web --dump-config` 核对 `models`/`reasoning`。
-- **选了虚拟模型但会话没有切换**：确认目标是**空白**原生会话（已聊过的会话不会提升，选择会被回退）；查看 Host 日志中的 `promotion … failed` 告警（常见原因：没有 cwd、Runtime 启动失败）。
+- **选了虚拟模型但会话没有切换**：确认目标是**空白**原生会话（已聊过的会话不会提升，选择会被回退）；查看 Host 日志中的 `promotion … failed` 告警（常见原因：没有 cwd、Runtime 启动失败）。若新建的外部会话立即关闭，检查 `binding record failed` 和 `promotion record failed`。若刚更新了 Desktop 插件，完全退出并重启应用，排除旧模块缓存。若导航中断后原会话仍提示正在切换，可显式选择普通模型恢复原生发送。
+- **仅在某个工作区新建失败，提示 `refusing to publish a native agent` 且绑定为 `closed`**。此前切换失败留下的空白外部会话可能被选中复用。安装包含冷复用修复的插件，完全退出并重启 Desktop，在原工作区点击「新建会话」即可重试，无需删除历史记录。
 - **会话没有 Harness 徽标**：该会话不是外部会话（原生会话本就不显示）；空白期徽标被原生 chrome 隐藏，发首条消息后出现。
 - **权限请求显示 cancelled**：审批策略拒绝、turn 已关闭、或 Harness 未提供 `allow-once`/`reject-once` 选项——查 host 日志中 `approval ask … failed closed` 告警。
 - **模型选项改了不生效**：确认改的是同一 Runtime 的模型/推理等级（跨 Harness 的选择会承接新会话）；Harness 未实现该 config option 或未声明/发现该模型时以其回报为准；配置弹窗（header 齿轮）与非 model/effort 选项始终是运行时权威面。

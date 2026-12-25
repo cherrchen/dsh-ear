@@ -22,6 +22,7 @@ import type {
   RuntimeEvent,
   RuntimeFailure,
   RuntimeId,
+  SessionInstructions,
   TurnId,
   TurnOutcome,
 } from '@dsh-ear/contracts'
@@ -49,6 +50,11 @@ export interface CreateNativeSessionRequest {
   readonly cwd: string
   /** Host tool endpoints to hand to the harness; empty by default (AD-05). */
   readonly toolEndpoints: readonly ToolEndpoint[]
+  /**
+   * Session-level instructions negotiated for this session (append semantics
+   * only); adapters wire them to their native instructions field when present.
+   */
+  readonly instructions?: SessionInstructions
   readonly sink: SessionEventSink
   readonly signal?: AbortSignal
 }

@@ -28,6 +28,7 @@ const runtimeBindingSchema = z.object({
   externalSessionId: z.string().min(1).optional(),
   cwd: z.string().min(1),
   resumeStrategy: z.enum(['resume', 'load', 'none']),
+  instructionsVersion: z.string().min(1).optional(),
   host: z
     .object({
       kind: z.string().min(1),

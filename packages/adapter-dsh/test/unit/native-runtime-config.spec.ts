@@ -134,6 +134,7 @@ describe('normalizeRuntimeInput', () => {
       /variable names/,
     ],
     ['bad env policy', { envPolicy: 'sometimes' }, /environment policy/],
+    ['long bracketed model id', { models: ['a'.repeat(117) + '[1m]'] }, /model ids/],
     ['bad model id', { models: ['has space'] }, /model ids/],
     ['long flavor', { flavor: 'x'.repeat(65) }, /flavor/],
   ])('rejects %s', (_name, patch, pattern) => {
@@ -227,6 +228,13 @@ function fakeDomain() {
 }
 
 describe('RuntimeConfigStore', () => {
+  it('preserves bracketed Claude model IDs across save and reload', async () => {
+    const { domain } = fakeDomain()
+    const models = ['default', 'deepseek-flash', 'deepseek-flash[1m]', 'opus[1M]', 'a'.repeat(116) + '[1m]']
+    await new RuntimeConfigStore(domain).upsert(validInput({ id: 'claude-code', models }))
+    expect((await new RuntimeConfigStore(domain).get('claude-code'))?.models).toEqual(models)
+  })
+
   it('creates, lists in id order, updates with revision checks, and deletes', async () => {
     const { domain } = fakeDomain()
     const store = new RuntimeConfigStore(domain)

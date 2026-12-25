@@ -1142,11 +1142,27 @@ describe('endpoint lifecycle on failed attach', () => {
     }
   }
 
+  /**
+   * A `prepareTools` hook that attaches the leak tool to the provisional
+   * session: the service runs it after the provisional create is registered
+   * (visible to the tool authority) and before the native connect — so it is
+   * the deterministic seam where an endpoint gets opened for a session that is
+   * still 'starting', no polling required.
+   */
+  function prepareLeakTool(f: ReturnType<typeof setupFailingCreate>) {
+    return async (sessionId: RuntimeSessionId) => {
+      await f.contributor.attach(sessionId, f.registration.toolId)
+    }
+  }
+
   it('closes the endpoint opened for a create that fails at binding persist', async () => {
     const f = setupFailingCreate()
-    const pending = f.service.createSession({ agentId: f.agent.id, cwd: '/w', sessionId: f.sid })
-    await waitFor(() => f.service.getSession(f.sid) !== undefined)
-    await f.contributor.attach(f.sid, f.registration.toolId)
+    const pending = f.service.createSession({
+      agentId: f.agent.id,
+      cwd: '/w',
+      sessionId: f.sid,
+      prepareTools: prepareLeakTool(f),
+    })
     f.release()
     await expect(pending).rejects.toMatchObject({ code: 'INTERNAL' })
 
@@ -1161,9 +1177,12 @@ describe('endpoint lifecycle on failed attach', () => {
   it('logs and continues when closing the leaked endpoint fails', async () => {
     const f = setupFailingCreate()
     f.exposure.closeError = new Error('endpoint close boom')
-    const pending = f.service.createSession({ agentId: f.agent.id, cwd: '/w', sessionId: f.sid })
-    await waitFor(() => f.service.getSession(f.sid) !== undefined)
-    await f.contributor.attach(f.sid, f.registration.toolId)
+    const pending = f.service.createSession({
+      agentId: f.agent.id,
+      cwd: '/w',
+      sessionId: f.sid,
+      prepareTools: prepareLeakTool(f),
+    })
     f.release()
     await expect(pending).rejects.toMatchObject({ code: 'INTERNAL' })
 

@@ -2,7 +2,7 @@
  * Known ACP harnesses this distribution can offer in the Harness registry.
  *
  * Catalog entries are launch presets, not verification: detection only checks
- * that the executable exists on the Host PATH (it never runs it), and the user
+ * local adapter files and the Host PATH (it never runs them), and the user
  * still confirms the registration. A preset also carries the environment
  * variables the harness normally reads its credentials from, so the
  * registration form can ask for exactly those values instead of making the
@@ -61,13 +61,13 @@ export const KNOWN_HARNESSES: readonly KnownHarness[] = [
     id: 'gemini',
     displayName: 'Gemini CLI',
     command: 'gemini',
-    args: ['--experimental-acp'],
+    args: ['--acp'],
     envKeys: ['GEMINI_API_KEY'],
   },
   {
     id: 'claude-code',
     displayName: 'Claude Code',
-    command: 'claude-code-acp',
+    command: 'claude-agent-acp',
     args: [],
     envKeys: ['ANTHROPIC_API_KEY'],
   },
@@ -76,6 +76,11 @@ export const KNOWN_HARNESSES: readonly KnownHarness[] = [
     displayName: 'Codex',
     command: 'codex-acp',
     args: [],
-    envKeys: ['OPENAI_API_KEY'],
+    envKeys: ['CODEX_API_KEY', 'OPENAI_API_KEY'],
   },
+  { id: 'kimi', displayName: 'Kimi CLI', command: 'kimi', args: ['acp'] },
+  { id: 'minimax', displayName: 'MiniMax Code', command: 'mcode', args: ['acp'] },
+  { id: 'omp', displayName: 'Oh My Pi', command: 'omp', args: ['acp'] },
+  { id: 'pi', displayName: 'Pi (community adapter)', command: 'pi-acp', args: [] },
+  { id: 'zcode', displayName: 'ZCode (community adapter)', command: 'zcode-acp-server', args: [] },
 ]

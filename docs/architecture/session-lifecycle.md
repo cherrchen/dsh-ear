@@ -40,6 +40,7 @@
 - `resumeSession(id, { attach: 'lazy' })` 校验 binding 后返回 `detached` 状态的句柄，不启动进程；首个需要原生会话的输入触发重新附着。
 - 同一会话的并发恢复共享句柄，要求立即连接的调用方等待附着完成。DSH 适配层对同一 id 只执行一次在途恢复事务，避免重复发布 Agent。
 - 连接意外关闭：运行中的 Turn 以 `failed`（`RUNTIME_EXITED`）结束；未决权限请求以 `cancelled` 结算；状态转为 `detached`；binding 保持 `active`；队列保留。之后的 `submit` 触发重新附着并继续排空队列。
+- 连接丢失或取消超时时，`turn.ended` 订阅者同步提交的输入也会触发重新附着。若没有新提交，原先排队的输入会保留，等待下次提交。
 - 重新附着失败：
   - `RESUME_UNAVAILABLE` / Harness 报告原生会话不存在 → `failed`，binding 标记 `unrecoverable`，清空无法继续处理的队列并释放 `whenIdle()` 等待者，未开始的输入不产生 Turn；
   - `AUTH_REQUIRED`、`RUNTIME_START_FAILED` 等可恢复错误 → 保持 `detached`，binding 不变，触发该次附着的 Turn 以 `failed` 结束并携带原错误码。
@@ -72,9 +73,10 @@
 ## 7. 关闭与资源释放
 
 - `AgentSessionPort.close()`（关闭原生会话）只在两种情况下调用：显式 `close()`，以及原生会话刚创建即被丢弃（如 binding 写入失败）。`detach()`、连接意外关闭、取消收敛超时、附着失败与 `dispose()` 都只释放 `RuntimeConnection`——连接关闭负责释放其持有的全部本地资源（含各原生会话的本地句柄），但不调用原生会话的 `close()`，保证 binding 保持 `active` 时之后可以重新附着。
-- `detach()`：释放连接，原生会话保留（不关闭），binding 保持 `active`，状态 `detached`。
+- 断线和取消超时先结算 Turn，再异步释放连接与工具端点。`cancel()` 返回时清理可能仍在进行，后续附着、分离、关闭和服务销毁都会等待清理完成。旧连接迟到的事件和配置结果不会写入新会话，旧连接的权限请求直接以 `cancelled` 返回。
+- `detach()`：释放连接，原生会话保留（不关闭），binding 保持 `active`，状态 `detached`。仅有旧排队输入时保持分离。若释放连接期间收到新的 `submit`，待释放完成后重新附着，按原队列顺序处理旧输入和新输入。
 - `close()`：取消运行中 Turn 并等待收敛 → 丢弃队列 → 关闭原生会话（支持时）与连接 → 关闭工具端点并使该会话所有授权失效 → binding 标记 `closed` → 状态 `closed`。幂等。
-- `RuntimeService.dispose()`：分离所有会话（不关闭 binding、不关闭原生会话），关闭所有连接与端点；之后的调用返回 `INVALID_STATE`。
+- `RuntimeService.dispose()`：分离所有会话（不关闭 binding、不关闭原生会话），关闭所有连接与端点；关闭开始后拒绝新工作。若 `prepareTools` 此时才完成，创建以 `INVALID_STATE` 失败，不再建立连接。
 - 实现决策：每个 Runtime Session 独占一个 `RuntimeConnection`（简单、隔离、崩溃 containment）；连接池化留作后续优化，`AgentRuntimePort` 接口不变。
 - 合同测试断言：任何路径结束后，Test Adapter 记录的存活连接数与原生会话句柄数归零。
 
@@ -88,3 +90,12 @@
 - 每个被认领 Turn 写原生 `turn/start` + `user/message`（`surfaceOp:'append'`），结局映射为 `turn/end`（`outcomes.ts`）；精确 runtime outcome 存 `plugin:…/turn` 记录。
 - 原生 Factory 对 External Session 的恢复被 serial `agent/created` veto fail-closed 拒绝（binding 存在 / parentSession binding / fork 继承前缀含插件记录三种情形）；插件启动时对 `active && host.kind==='dsh'` 的 binding 做 `attach:'lazy'` 懒恢复——首次提交前不启动 Harness 进程。
 - 显式关闭：`externalAgentDsh.closeSession` → `runtime.close()`（binding → `closed`）；宿主/插件卸载走 `detach()`（binding 保持 `active`）。
+
+### 8.1 受控承接的边界（2026-12-24 增补）
+
+blank 原生会话提升与外部会话承接都经同一条重定向效果实现；实际限制如下：
+
+- 草稿承接只发生在 `sessions.using` 引用就绪、目标 `open`、且源输入为 `plain`（无引用块、无附件）时；否则通知「草稿留在源会话」并保留源会话，绝不自动归档。承接成功后只归档 blank 原生源；外部源永不归档。
+- 目标绑定失败（未 open / 找不到源）时不导航不归档，只通知失败；中止的尝试不阻止下一次重试。
+- 提升事务在真正提交前复查所选会话未被取代、caller 未中止、会话仍 open 且仍 blank；任一不满足即关闭已创建的目标会话（`externalAgentDsh.closeSession`）且不写提升标记——被拒绝的目标不残留。
+- 在途提升期间用户的新选择先记账，事务收尾后重新驱动最新选择；延迟回退/默认恢复按身份守卫，不覆盖更新的原生选择。

@@ -59,6 +59,35 @@ describe('mintExternalSessionId', () => {
 })
 
 describe('createExternalSession', () => {
+  it('logs a rejected binding record once without replaying the append', async () => {
+    const env = createFakeLifecycleEnv()
+    const append = FakeSessionData.prototype.append
+    const spy = vi.spyOn(FakeSessionData.prototype, 'append').mockImplementation(function (
+      this: FakeSessionData,
+      events,
+    ) {
+      if (events.some((event) => event.type === 'plugin:dsh-ear/binding'))
+        throw new Error('binding write refused')
+      append.call(this, events)
+    })
+    try {
+      const live = await createExternalSession(deps(env), {
+        agentId: brandId<AgentDefinitionId>('def-1'),
+        cwd: '/work',
+        sessionId: SessionId('external-rejected'),
+      })
+      expect(
+        env.host.logger.calls.filter(({ message }) => message.includes('binding write refused')),
+      ).toHaveLength(1)
+      expect(
+        spy.mock.calls.filter(([events]) => events.some((e) => e.type === 'plugin:dsh-ear/binding')),
+      ).toHaveLength(1)
+      await live.dispose()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('runs the full publication transaction in order', async () => {
     const env = createFakeLifecycleEnv()
     const sessionId = SessionId('external-create-1')

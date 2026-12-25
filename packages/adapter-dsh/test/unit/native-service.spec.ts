@@ -30,6 +30,26 @@ import type { KnownHarnessDefinition } from '../../src/native/harness-detection.
 import { ExternalAgentNativeService } from '../../src/native/service.ts'
 import type { ConfiguredRuntime } from '../../src/native/service.ts'
 
+// `appendPluginRecord` needs the real Session internals; the fake session
+// folds appended tuples into `ownEvents`, so emulate the marker write with an
+// `ignorable` event that `pluginRecordOf` still recognizes. `markerFaults`
+// lets a test make the write throw.
+const markerFaults = vi.hoisted(() => ({ fail: false }))
+vi.mock('@deepseek-ai/dsh-session-store', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@deepseek-ai/dsh-session-store')>()
+  return {
+    ...original,
+    appendPluginRecord: (
+      session: { append: (inputs: readonly (readonly [string, unknown, ...unknown[]])[]) => void },
+      type: string,
+      data: unknown,
+    ) => {
+      if (markerFaults.fail) throw new Error('marker write refused')
+      session.append([[type, data, { ignorable: true }]])
+    },
+  }
+})
+
 // ---------------------------------------------------------------------------
 // Fakes
 // ---------------------------------------------------------------------------
@@ -95,7 +115,7 @@ interface FakeSession {
   id: ReturnType<typeof SessionId>
   header: { cwd?: string }
   ownEvents(): { type: string; data: unknown; seq: number }[]
-  append(inputs: readonly (readonly [string, unknown])[]): []
+  append(inputs: readonly (readonly [string, unknown, ...unknown[]])[]): []
 }
 
 function fakeSession(id: string, options: { cwd?: string; events?: { type: string; data: unknown }[] } = {}) {
@@ -108,7 +128,12 @@ function fakeSession(id: string, options: { cwd?: string; events?: { type: strin
     append(inputs) {
       for (const input of inputs) {
         appended.push(input)
-        events.push({ type: input[0], data: input[1], seq: events.length })
+        events.push({
+          type: input[0],
+          data: input[1],
+          seq: events.length,
+          ...(typeof input[2] === 'object' && input[2] !== null ? (input[2] as object) : {}),
+        })
       }
       return []
     },
@@ -131,6 +156,7 @@ function fakeDefaults(initial = { provider: 'deepseek-official', model: 'deepsee
 
 function fakeExternalDsh() {
   const created: { agentId: unknown; cwd: string; modelSelection?: unknown }[] = []
+  const closed: string[] = []
   let counter = 0
   const bindings: { sessionId: string; agentDefinitionId: string; status: string }[] = []
   const runtime = {
@@ -152,9 +178,13 @@ function fakeExternalDsh() {
       bindings.push({ sessionId, agentDefinitionId: String(request.agentId), status: 'active' })
       return { session: { id: SessionId(sessionId) } }
     },
+    async closeSession(sessionId: unknown) {
+      closed.push(String(sessionId))
+    },
     async listBindings() {
       return bindings
     },
+    closed,
   }
   return service
 }
@@ -284,6 +314,7 @@ function emitSessionEvent(
 }
 
 afterEach(() => {
+  markerFaults.fail = false
   vi.useRealTimers()
 })
 
@@ -588,6 +619,145 @@ describe('ExternalAgentNativeService promotion', () => {
     emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
     await flush(12)
     expect(h.external.created).toHaveLength(1)
+    await h.dispose()
+  })
+
+  it('guards only waking input until the matching target opens, then restores the original method', async () => {
+    const h = await harness()
+    const { session } = seedNative(h, {})
+    const send = vi.fn()
+    const agent = { id: session.id, send }
+    h.agents.set(session.id, agent)
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    const wake = () => agent.send({}, 'next-turn', true)
+    expect(wake).toThrow(/Switching/)
+    agent.send({}, 'next-step', false)
+    expect(send).toHaveBeenCalledTimes(1)
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(wake).toThrow(/Switching/)
+    await flush(12)
+    h.native.acknowledgePromotion(session.id, 'stale')
+    expect(wake).toThrow(/Switching/)
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(agent.send).toBe(send)
+    wake()
+    expect(send).toHaveBeenCalledTimes(2)
+    await h.dispose()
+  })
+
+  it('re-arms admission if a native pick is superseded again before create settles', async () => {
+    const h = await harness()
+    const { session } = seedNative(h, {})
+    const send = vi.fn()
+    const agent = { id: session.id, send }
+    h.agents.set(session.id, agent)
+    const virtual = { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } }
+    emitSessionEvent(h, session, virtual)
+    emitSessionEvent(h, session, { type: 'model/selection', data: h.defaults.current() })
+    expect(agent.send).toBe(send)
+    emitSessionEvent(h, session, virtual)
+    expect(() => agent.send({}, 'next-turn', true)).toThrow(/Switching/)
+    await flush(12)
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(agent.send).toBe(send)
+    await h.dispose()
+  })
+
+  it('removes the instance guard on unload when the original method was inherited', async () => {
+    const h = await harness()
+    const { session } = seedNative(h, {})
+    const agent = Object.assign(Object.create({ send: vi.fn() }), { id: session.id })
+    h.agents.set(session.id, agent)
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    expect(Object.hasOwn(agent, 'send')).toBe(true)
+    await h.dispose()
+    expect(Object.hasOwn(agent, 'send')).toBe(false)
+  })
+
+  it('shares automatic promotion with explicit callers and never commits over a newer native pick', async () => {
+    const h = await harness()
+    const event = { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } }
+    const { session, appended } = seedNative(h, { events: [event] })
+    emitSessionEvent(h, session, event)
+    const explicit = h.native.promoteSession('native-1')
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'real', model: 'newer' } })
+    await expect(explicit).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    expect(h.external.created.length).toBeLessThanOrEqual(1)
+    expect(appended).toEqual([])
+    await h.dispose()
+  })
+
+  it('closes the created target when a newer pick supersedes the in-flight promotion', async () => {
+    const h = await harness()
+    const { session, appended } = seedNative(h, {})
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    // A real pick lands while the external session is still being created.
+    emitSessionEvent(h, session, {
+      type: 'model/selection',
+      data: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    })
+    await flush(12)
+
+    expect(h.external.created).toHaveLength(1)
+    // The superseded target is closed, never marked promoted.
+    expect(h.external.closed).toEqual(['external-1'])
+    // The newer native pick owns the session: no revert, no promotion marker.
+    expect(appended).toEqual([])
+    await h.dispose()
+  })
+
+  it('closes the created target when the promotion marker cannot be written', async () => {
+    markerFaults.fail = true
+    const h = await harness()
+    const { session, appended } = seedNative(h, {})
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+
+    expect(h.external.created).toHaveLength(1)
+    expect(h.host.logger.calls.some(({ message }) => message.includes('marker write refused'))).toBe(true)
+    expect(Object.hasOwn(h.agents.get(session.id) as object, 'send')).toBe(false)
+    // A session that cannot be marked is never promoted; the target is closed.
+    expect(h.external.closed).toEqual(['external-1'])
+    // The marker never landed and the virtual pick was reverted.
+    expect(appended.every((input) => input[0] !== 'plugin:dsh-ear/promotion')).toBe(true)
+    await h.dispose()
+  })
+
+  it('re-drives a second virtual pick that arrived during an in-flight promotion', async () => {
+    const h = await harness({
+      configured: [
+        { definition: CONFIG_DEFINITION, models: ['swe-2'], enabled: true },
+        {
+          definition: { ...CONFIG_DEFINITION, id: 'agy' as AgentDefinition['id'], displayName: 'Agy' },
+          models: ['m1'],
+          enabled: true,
+        },
+      ],
+    })
+    const { session } = seedNative(h, {})
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    // A second virtual pick lands while the first promotion is in flight.
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'agy', model: 'm1' } })
+    await flush(12)
+
+    // The first promotion was superseded (target closed); the latest pick is
+    // then re-driven and commits its own target.
+    expect(h.external.created.map((request) => request.agentId)).toEqual(['devin', 'agy'])
+    expect(h.external.closed).toEqual(['external-1'])
+    await h.dispose()
+  })
+
+  it('does not promote a busy native agent or replay a superseded virtual selection', async () => {
+    const h = await harness()
+    const event = { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } }
+    const { session } = seedNative(h, { events: [event] })
+    h.agents.set('native-1', { status: 'running' })
+    emitSessionEvent(h, session, event)
+    await flush(10)
+    expect(h.external.created).toHaveLength(0)
+    h.agents.set('native-1', { status: 'idle' })
+    await expect(h.native.promoteSession('native-1')).rejects.toMatchObject({ code: 'INVALID_INPUT' })
     await h.dispose()
   })
 

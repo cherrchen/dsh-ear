@@ -10,6 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { brandId } from '@dsh-ear/contracts'
 import type { AgentDefinition, AgentDefinitionId } from '@dsh-ear/contracts'
 import { Config, apply, createAcpModelDiscovery, inject } from '../src/service.ts'
+import * as distribution from '../src/distribution.ts'
 import {
   DshIntegrationService,
   ExternalAgentNativeService,
@@ -58,6 +59,7 @@ function createFakePluginContext(options: FakePluginContextOptions = {}) {
     },
   }
   const ctx = {
+    get: (name: string) => provided.get(name),
     logger: (scope = '') => ({
       scope,
       debug: () => {},
@@ -185,6 +187,42 @@ describe('service Config schema', () => {
 })
 
 describe('apply()', () => {
+  it('resolves config previews, registry refreshes and draft discovery like runtime launches', async () => {
+    const fake = createFakePluginContext()
+    const script = '/adapter path/index.js'
+    const resolver = vi
+      .spyOn(distribution, 'resolveHarnessLaunch')
+      .mockImplementation((launch) =>
+        launch.command === 'codex-acp'
+          ? { ...launch, command: process.execPath, args: [script, ...launch.args] }
+          : launch,
+      )
+    try {
+      apply(fake.ctx, { agents: [{ id: 'alias', command: 'codex-acp' }] })
+      await settle()
+      const runtime = fake.provided.get('externalAgentRuntime') as { listAgents(): AgentDefinition[] }
+      const native = fake.plugins[2]?.config as {
+        configured: { definition: AgentDefinition }[]
+        onDefinitionsChanged(next: AgentDefinition[]): void
+      }
+      const expected = { command: process.execPath, args: [script] }
+      const preview = native.configured[0]!.definition
+      expect(preview.launch).toMatchObject(expected)
+      expect(runtime.listAgents()[0]?.launch).toMatchObject(expected)
+      const saved = { ...preview, launch: { command: 'codex-acp', args: ['--flag'] } }
+      native.onDefinitionsChanged([saved])
+      expect(runtime.listAgents()[0]?.launch).toEqual({ ...expected, args: [script, '--flag'] })
+      const connect = vi.fn().mockRejectedValue(new Error('stop before handshake'))
+      const discover = createAcpModelDiscovery({}, () => ({ connect }))
+      await expect(discover(saved, new AbortController().signal)).rejects.toThrow('stop before handshake')
+      expect(connect.mock.calls[0]?.[0]).toEqual(runtime.listAgents()[0])
+      expect(saved.launch.command).toBe('codex-acp')
+    } finally {
+      resolver.mockRestore()
+      await fake.effects.at(-1)?.()
+    }
+  })
+
   it('provides the runtime service and mounts the integration and remote rows', async () => {
     const fake = createFakePluginContext()
     apply(fake.ctx, {
@@ -287,6 +325,11 @@ describe('apply()', () => {
       'gemini',
       'claude-code',
       'codex',
+      'kimi',
+      'minimax',
+      'omp',
+      'pi',
+      'zcode',
     ])
   })
 

@@ -81,7 +81,7 @@ const NS = 'external-agent'
  * without the workspace UI still mount the chat nodes and degrade the
  * create dialog to an honest notice.
  */
-export const inject = ['slots', 'locale', 'connection', 'sessions', 'uiConversation']
+export const inject = ['slots', 'locale', 'connection', 'sessions', 'uiConversation', 'conversation']
 
 /**
  * Register the browser half's contributions.
@@ -92,7 +92,7 @@ export function apply(ctx: ClientContext): void {
   const sessions = ctx.sessions as ISessions
   const workspace = ctx.get('uiWorkspace') as UiWorkspace | undefined
   const client = createExternalAgentClient(connection.rpc)
-  const face: ExternalAgentInjected = { client, workspace, sessions }
+  const face: ExternalAgentInjected = { client, workspace, sessions, conversation: ctx.conversation }
 
   /* Locale dictionaries for the plugin's lifetime. */
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'external-agent: dictionaries')

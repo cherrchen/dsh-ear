@@ -219,9 +219,27 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  distribution:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/probe-acp-distribution.mjs
+
   # Release relies on this run failing if any required lane is skipped or cancelled.
   gate:
-    needs: [releases, verify, host-e2e]
+    needs: [releases, verify, host-e2e, distribution]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -230,8 +248,9 @@ jobs:
           releases="${{ needs.releases.result }}"
           verify="${{ needs.verify.result }}"
           host_e2e="${{ needs.host-e2e.result }}"
-          echo "releases=${releases} verify=${verify} host-e2e=${host_e2e}"
-          if [ "$releases" != "success" ] || [ "$verify" != "success" ] || [ "$host_e2e" != "success" ]; then
-            echo "::error::CI gate failed: releases=${releases} verify=${verify} host-e2e=${host_e2e} (all must be exactly 'success')"
+          distribution="${{ needs.distribution.result }}"
+          echo "distribution=$distribution releases=${releases} verify=${verify} host-e2e=${host_e2e}"
+          if [ "$distribution" != "success" ] || [ "$releases" != "success" ] || [ "$verify" != "success" ] || [ "$host_e2e" != "success" ]; then
+            echo "::error::CI gate failed: distribution=${distribution} releases=${releases} verify=${verify} host-e2e=${host_e2e} (all must be exactly 'success')"
             exit 1
           fi

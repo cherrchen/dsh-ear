@@ -61,6 +61,11 @@ export interface SessionCapabilities {
   readonly steering: Capability
   /** Cancel a running turn. */
   readonly cancel: Capability
+  /**
+   * The harness accepts session-level instructions appended to its own
+   * (ACP `systemPrompt` in `append` mode). Absent means never negotiated.
+   */
+  readonly systemPromptAppend?: Capability
 }
 
 /** Capabilities of one connected external harness. */
@@ -77,6 +82,10 @@ export interface AgentCapabilities {
   readonly plans: Capability
   /** The harness exposes runtime-owned configuration (model, mode, effort, …). */
   readonly configuration: Capability
+  /** The harness reports token/cost usage for its turns. Absent until observed. */
+  readonly usageReporting?: Capability
+  /** The harness exposes a cache-management seam (keep-alive, …). Absent until negotiated. */
+  readonly cacheManagement?: Capability
 }
 
 /** An all-unsupported capability set; adapters start from it and enable only what they negotiated. */

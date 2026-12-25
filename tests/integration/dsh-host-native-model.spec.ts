@@ -1,7 +1,7 @@
 /**
  * Native-session integration acceptance lane (Phase B, real DSH host).
  *
- * Boots the REAL 0.3.0-rc.4 `web` profile with this plugin installed and a
+ * Boots the REAL pinned DSH `web` profile with this plugin installed and a
  * fixture ACP agent whose cordis config DECLARES virtual models. It then
  * drives the native surfaces only — no EAR-specific creation entry:
  *
@@ -22,6 +22,7 @@
 
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { registerHooks } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
@@ -94,12 +95,12 @@ function agentYaml(id: string, tag: string): string {
     '        args:',
     `          - ${JSON.stringify(fixtureAgent)}`,
     '        env:',
-    '          FIXTURE_SCENARIO: "stream,resume,config-categories,cancel-honor,slow"',
+    '          FIXTURE_SCENARIO: "stream,resume,config-categories,long-context,cancel-honor,slow"',
     `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, `${tag}.sessions.json`))}`,
     `          FIXTURE_PIDFILE: ${JSON.stringify(join(home, `${tag}.pid`))}`,
     '        models:',
     '          - fast',
-    '          - smart',
+    '          - "deepseek-flash[1m]"',
     '        reasoning:',
     '          efforts:',
     '            - id: low',
@@ -159,7 +160,41 @@ beforeAll(async () => {
   process.env.DSH_TELEMETRY_DISABLED = '1'
   overlayPath = writeOverlay(home, 'ear-native-model.overlay.yml', buildOverlay())
   expect(await lib.installPluginProfile('web', home), 'main plugin install').toBe(0)
-  await bootHost()
+  // Model a Desktop reload where the EAR bundle imports another ESM instance
+  // of the exact same Session Store. Never change the host or the installed files.
+  let split = false
+  let serviceUrl: string | undefined
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === 'ear-test:reloaded-store') {
+        const result = next('@deepseek-ai/dsh-session-store', context)
+        split = true
+        return { ...result, url: result.url + '?ear-profile-reload' }
+      }
+      const result = next(specifier, context)
+      if (specifier === 'dsh-ear/service') serviceUrl = result.url
+      return result
+    },
+    load(url, context, next) {
+      const result = next(url, context)
+      if (url !== serviceUrl || !result.source) return result
+      const source =
+        typeof result.source === 'string' ? result.source : new TextDecoder().decode(result.source)
+      return {
+        ...result,
+        source: source.replace(
+          /from (['"])@deepseek-ai\/dsh-session-store\1/g,
+          'from "ear-test:reloaded-store"',
+        ),
+      }
+    },
+  })
+  try {
+    await bootHost()
+    expect(split, 'EAR and DSH imported distinct Session Store instances').toBe(true)
+  } finally {
+    hooks.deregister()
+  }
 }, 600_000)
 
 afterAll(async () => {
@@ -191,7 +226,7 @@ describe('native model routing on a real DSH host', () => {
       `[native-model] catalog default=${JSON.stringify(catalog.default)} group=${JSON.stringify(group)}`,
     )
     expect(group, 'virtual provider group').toBeDefined()
-    expect(group?.models.map((model) => model.id)).toEqual(['fast', 'smart'])
+    expect(group?.models.map((model) => model.id)).toEqual(['fast', 'deepseek-flash[1m]'])
     // Declared reasoning levels reach the native Effort row through the LLM
     // adapter, so the picker can offer them for the virtual model.
     expect(group?.models[0]?.reasoning?.efforts.map((effort) => effort.id)).toEqual(['low', 'medium', 'high'])
@@ -214,9 +249,23 @@ describe('native model routing on a real DSH host', () => {
     await sc.selectModel({
       sessionId: native.sessionId,
       provider: RUNTIME_ID,
-      model: 'smart',
+      model: 'deepseek-flash[1m]',
       reasoningEffort: 'high',
     })
+
+    // Neither native submission mode may consume the first turn while
+    // session/new is outstanding or before the browser acknowledges navigation.
+    const early = (mode: 'queue' | 'steer') =>
+      sc.prompt(
+        {
+          sessionId: native.sessionId,
+          requestId: 'early-' + mode,
+          mode,
+          content: [{ type: 'text', text: 'must remain a draft' }],
+        },
+        sig(),
+      )
+    await expect(early('queue')).rejects.toThrow(/Switching to an external session/)
 
     await waitFor('promotion binding', async () => {
       const bindings = (await remote.listBindings({}, sig())) as { agentDefinitionId: string }[]
@@ -237,6 +286,9 @@ describe('native model routing on a real DSH host', () => {
       const projection = values.externalAgentRuntime as { promotedSessionId?: string } | undefined
       return projection?.promotedSessionId === state.externalSessionId
     })
+    await expect(early('steer')).rejects.toThrow(/Switching to an external session/)
+    expect((await readAllEvents(ctx, sc, native.sessionId)).some((e) => e.type === 'turn/start')).toBe(false)
+    await remote.acknowledgePromotion({ sessionId: native.sessionId, target: state.externalSessionId }, sig())
     const values = await projections(ctx, state.externalSessionId!)
     const external = values.externalAgentRuntime as
       { isExternal?: boolean; agentDefinitionId?: string } | undefined
@@ -250,7 +302,7 @@ describe('native model routing on a real DSH host', () => {
     expect(external?.agentDefinitionId).toBe(RUNTIME_ID)
     expect(modelSelection?.next).toMatchObject({
       provider: RUNTIME_ID,
-      model: 'smart',
+      model: 'deepseek-flash[1m]',
       reasoningEffort: 'high',
     })
 
@@ -266,7 +318,7 @@ describe('native model routing on a real DSH host', () => {
         projection?.configOptions?.find(
           (option) => option.id === id || (category !== undefined && option.category === category),
         )?.currentValue
-      return valueOf('model') === 'smart' && valueOf('effort', 'thought_level') === 'high'
+      return valueOf('model') === 'deepseek-flash[1m]' && valueOf('effort', 'thought_level') === 'high'
     })
 
     // The deployment default must not be overwritten by the virtual model.

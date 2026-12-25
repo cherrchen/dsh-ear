@@ -35,7 +35,13 @@ import { fileURLToPath } from 'node:url'
  * the upgrade smoke passed on that exact version — a green CI run on an
  * unlisted release is evidence, not authorization.
  */
-export const SUPPORTED_DSH_RELEASES = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4'] as const
+export const SUPPORTED_DSH_RELEASES = [
+  '0.3.0-rc.1',
+  '0.3.0-rc.2',
+  '0.3.0-rc.3',
+  '0.3.0-rc.4',
+  '0.3.0-rc.5',
+] as const
 
 /** One release this plugin claims to support. */
 export type SupportedDshRelease = (typeof SUPPORTED_DSH_RELEASES)[number]

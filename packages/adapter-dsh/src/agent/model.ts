@@ -42,6 +42,12 @@ export interface ExternalModelHooks {
   /** Record the durable `model/selection` and apply it to the harness. */
   readonly apply: (selection: ModelSelection) => void
   /**
+   * Fail a pick while the session is busy — a turn is running or a
+   * cross-runtime handoff is in flight. Checked before any routing
+   * validation so a busy agent refuses every pick the same way.
+   */
+  readonly assertSelectable?: () => void
+  /**
    * Open a Session for a model this harness does not serve (a native model or
    * another harness). Absent keeps cross-runtime selection unsupported.
    */
@@ -59,6 +65,7 @@ export function createExternalModel(hooks: ExternalModelHooks): Model {
       return hooks.current()
     },
     select(selection: ModelSelection): void {
+      hooks.assertSelectable?.()
       if (selection.provider !== hooks.providerId) {
         if (hooks.handoff !== undefined) {
           hooks.handoff(selection)

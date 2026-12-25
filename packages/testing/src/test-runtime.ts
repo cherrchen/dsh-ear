@@ -18,6 +18,7 @@ import type {
   RuntimeErrorCode,
   RuntimeFailure,
   RuntimeId,
+  SessionInstructions,
   TurnId,
   TurnOutcome,
 } from '@dsh-ear/contracts'
@@ -48,11 +49,13 @@ export interface TestRuntimeOptions {
 interface CreatedSessionRecord {
   readonly cwd: string
   readonly toolEndpoints: readonly ToolEndpoint[]
+  readonly instructions?: SessionInstructions
 }
 
 interface ResumedSessionRecord {
   readonly externalSessionId: ExternalSessionId
   readonly strategy: ResumeStrategy
+  readonly instructions?: SessionInstructions
 }
 
 /**
@@ -210,6 +213,7 @@ export class TestConnection implements RuntimeConnection {
     this.runtime.createdSessions.push({
       cwd: request.cwd,
       toolEndpoints: request.toolEndpoints,
+      ...(request.instructions !== undefined ? { instructions: request.instructions } : {}),
     })
     const session = this.runtime.newSession().withSink(request.sink, this.capabilities)
     this.ownedSessions.add(session)
@@ -230,6 +234,7 @@ export class TestConnection implements RuntimeConnection {
     this.runtime.resumedSessions.push({
       externalSessionId: request.externalSessionId,
       strategy: request.strategy,
+      ...(request.instructions !== undefined ? { instructions: request.instructions } : {}),
     })
     const session = this.runtime
       .newSession(request.externalSessionId)

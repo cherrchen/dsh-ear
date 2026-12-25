@@ -107,6 +107,7 @@ describe('ExternalAgentRuntimeRemoteService registration', () => {
     const { service } = harness()
     const methods = remoteMethods(service)
     expect(methods.map((marker) => marker.exportName ?? marker.method).sort()).toEqual([
+      'acknowledgePromotion',
       'closeSession',
       'configOptions',
       'createExternalSession',
@@ -356,6 +357,9 @@ describe('ExternalAgentRuntimeRemoteService native runtime configuration', () =>
         guard()
         return { models: ['swe-2'], reasoning: { efforts: [{ id: 'high', name: 'High' }] }, notes: [] }
       },
+      acknowledgePromotion(id: string, target: string) {
+        expect([id, target]).toEqual(['native-1', 'external-1'])
+      },
       async promoteSession(id: string) {
         calls.promoted.push(id)
         guard()
@@ -397,6 +401,7 @@ describe('ExternalAgentRuntimeRemoteService native runtime configuration', () =>
     const draft = await service.discoverDraftModels({ command: 'devin', args: ['acp'] }, SIGNAL)
     const promoted = await service.promoteSession({ sessionId: 'native-1' }, SIGNAL)
 
+    await service.acknowledgePromotion({ sessionId: 'native-1', target: promoted.sessionId }, SIGNAL)
     expect(calls.detections).toBe(1)
     expect(detected).toEqual([
       {

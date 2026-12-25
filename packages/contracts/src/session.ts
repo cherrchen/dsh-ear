@@ -35,6 +35,33 @@ import type {
  */
 export type SessionState = 'starting' | 'idle' | 'running' | 'detached' | 'closing' | 'closed' | 'failed'
 
+/**
+ * Negotiated session-level instructions the host asked the harness to apply
+ * (ACP `systemPrompt` append). `version` is the durable identity — only it is
+ * persisted in the binding; `text` is retained privately by the live session
+ * for re-attachment.
+ */
+export interface SessionInstructions {
+  /** Caller-chosen, non-empty version marker; persisted on the binding. */
+  readonly version: string
+  /** Non-empty instruction text; applied with `append` semantics only. */
+  readonly text: string
+}
+
+/**
+ * How far a running turn's end can be confirmed at an execution boundary.
+ *
+ * - `idle`: no turn is executing.
+ * - `running`: a turn is executing.
+ * - `cancel-requested`: cancellation was initiated but the harness has not
+ *   acknowledged it; new tool executions are denied.
+ * - `confirmed`: the native prompt actually completed/acknowledged the end
+ *   (including a cancelled stop reason).
+ * - `unknown`: the turn's end could not be confirmed — forced close, detach,
+ *   transport loss or a failed prompt; the native session may still be working.
+ */
+export type ExecutionBoundary = 'idle' | 'running' | 'cancel-requested' | 'confirmed' | 'unknown'
+
 /** How a persisted binding re-attaches to its native session. */
 export type ResumeStrategy =
   /** Re-attach without history replay (ACP `session/resume`). */
@@ -63,6 +90,8 @@ export interface RuntimeBinding {
   readonly cwd: string
   readonly resumeStrategy: ResumeStrategy
   readonly host?: HostSessionLink
+  /** Version of the {@link SessionInstructions} negotiated at creation, when any. */
+  readonly instructionsVersion?: string
   /** `active`: may be re-attached; `closed`: explicitly closed; `unrecoverable`: fail-closed forever. */
   readonly status: 'active' | 'closed' | 'unrecoverable'
   /** Epoch milliseconds. */
@@ -101,6 +130,8 @@ export interface RuntimeSessionSnapshot {
   /** Capabilities negotiated by the current connection; absent while not attached. */
   readonly capabilities?: AgentCapabilities
   readonly activeTurnId?: TurnId
+  /** Execution boundary of the running/last turn; `idle` before the first turn. */
+  readonly execution?: ExecutionBoundary
   /** Inputs admitted but not yet started, in delivery order. */
   readonly queued: readonly InputItem[]
   /** Present when `state` is `failed` or the last operation failed. */

@@ -25,7 +25,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { Service } from '@deepseek-ai/cordis'
-import type { ModelSelection } from '@deepseek-ai/dsh-agent'
+import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
@@ -34,6 +34,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import { RuntimeError, brandId } from '@dsh-ear/contracts'
 import type { AgentDefinition, AgentDefinitionId, AgentProbe } from '@dsh-ear/contracts'
 import { ExternalAgent } from '../agent/external-agent.ts'
+import type { LiveExternalAgent } from '../lifecycle/transactions.ts'
 import { markPromotedSession } from '../persistence/plugin-records.ts'
 import type {
   RuntimeConfigEntry,
@@ -163,6 +164,14 @@ export class ExternalAgentNativeService extends Service {
   private storedDefinitionsCache: AgentDefinition[] = []
   private readonly promoted = new Set<string>()
   private readonly promoting = new Set<string>()
+  private readonly admission = new Map<string, { release: () => void; target?: string }>()
+  /**
+   * Last `model/selection` observed per session, keyed by identity so a
+   * collected Session cannot leak entries. The event lands durable before
+   * this listener runs, so the durable log usually agrees — a listener that
+   * synthesizes events without appending is still tracked here.
+   */
+  private readonly observedSelections = new WeakMap<Session, ModelSelection>()
   private readonly restoreTimers = new Set<ReturnType<typeof setTimeout>>()
   /** Last non-virtual deployment default observed (never a virtual route). */
   private lastGoodDefault: ModelSelection | undefined
@@ -183,6 +192,7 @@ export class ExternalAgentNativeService extends Service {
       this.onSessionEvent(session, event)
     })
     const disposeDisposed = ctx.on('session/disposed', (session: Session) => {
+      this.releaseAdmission(session.id)
       this.promoted.delete(session.id)
       this.promoting.delete(session.id)
     })
@@ -191,6 +201,7 @@ export class ExternalAgentNativeService extends Service {
     this.started = true
     return async () => {
       this.started = false
+      for (const id of this.admission.keys()) this.releaseAdmission(id)
       for (const timer of this.restoreTimers) clearTimeout(timer)
       this.restoreTimers.clear()
       disposeListener()
@@ -488,9 +499,68 @@ export class ExternalAgentNativeService extends Service {
   // Promotion
   // ------------------------------------------------------------------
 
+  /**
+   * DSH 0.3 routes both followup and steer through this Agent's public send
+   * method. Reject BEFORE inbox admission (pre-step would already consume the
+   * blank turn). Scope the override to this one live native instance, leave
+   * non-waking injections alone and preserve the original property descriptor.
+   */
+  private guardAdmission(agent: Agent): void {
+    const id = String(agent.id)
+    if (this.admission.has(id)) return
+    const original = agent.send
+    const own = Object.getOwnPropertyDescriptor(agent, 'send')
+    let active = true
+    const guarded: Agent['send'] = function (this: Agent, message, target, wakeup) {
+      if (active && wakeup) {
+        throw new RuntimeError(
+          'INVALID_STATE',
+          'Switching to an external session. Wait for it to open, then send again.',
+        )
+      }
+      return original.call(this, message, target, wakeup)
+    }
+    Object.defineProperty(agent, 'send', { configurable: true, writable: true, value: guarded })
+    this.admission.set(id, {
+      release() {
+        active = false
+        if (agent.send !== guarded) return
+        if (own) Object.defineProperty(agent, 'send', own)
+        else Reflect.deleteProperty(agent, 'send')
+      },
+    })
+  }
+
+  private releaseAdmission(id: string): void {
+    this.admission.get(id)?.release()
+    this.admission.delete(id)
+  }
+
+  /** A stale client cannot unlock a pending promotion or a different target. */
+  acknowledgePromotion(sessionId: string, target: string): void {
+    if (target && this.admission.get(sessionId)?.target === target) this.releaseAdmission(sessionId)
+  }
+
   private onSessionEvent(session: Session, event: SessionEvent): void {
     if (!this.started || event.type !== 'model/selection') return
     const selection = event.data as ModelSelection
+    // The event lands durable before this listener runs; remembering the last
+    // observed pick lets an in-flight promotion detect that a newer pick
+    // superseded the one it was created for.
+    this.observedSelections.set(session, selection)
+    // The automatic fallback written inside commit must not unlock the
+    // source before the client opens the target. A later explicit real pick
+    // remains an escape hatch if the client disappeared before acknowledging.
+    if (
+      !this.isVirtualSelection(selection) &&
+      !(this.promoted.has(session.id) && this.promoting.has(session.id))
+    ) {
+      this.releaseAdmission(session.id)
+    }
+    this.handleSelection(session, selection)
+  }
+
+  private handleSelection(session: Session, selection: ModelSelection): void {
     const route = this.routes.find((candidate) => candidate.providerId === selection.provider)
     if (route === undefined || !route.models.includes(selection.model)) return
     const agent = this.hostCtx.agents.get(session.id)
@@ -504,19 +574,43 @@ export class ExternalAgentNativeService extends Service {
       return
     }
     const id = String(session.id)
-    if (this.promoted.has(id) || this.promoting.has(id)) return
+    if (this.promoted.has(id)) return
+    if (this.promoting.has(id)) {
+      // A virtual → native → virtual sequence can re-enter before the first
+      // create settles. The intermediate native choice released the guard.
+      this.guardAdmission(agent)
+      return
+    }
     if (this.wasPromoted(session)) {
       this.promoted.add(id)
       return
     }
-    const blank = this.hostCtx.agents.turnBoundaryOf(session).lastTurn === 0
     const previousDefault = this.captureDefault()
     const previousSelection = this.previousSelectionOf(session) ?? previousDefault
+    if (agent.status === 'running') {
+      // A virtual pick on a busy native session can never promote: revert the
+      // durable selection (deferred — this listener runs inside the append
+      // publication) so a later explicit promoteSession does not replay it.
+      // The revert still requires this exact pick to be the session's latest:
+      // a newer selection observed before the microtask runs owns the seat.
+      queueMicrotask(() => {
+        if (!selectionEquals(this.currentPickOf(session), selection)) return
+        this.revertSelection(
+          session,
+          previousSelection,
+          'model switching while a turn is running',
+          previousDefault,
+        )
+      })
+      return
+    }
+    const blank = this.hostCtx.agents.turnBoundaryOf(session).lastTurn === 0
     if (!blank) {
       // Session.append refuses reentry while another append is being
       // published, and this listener runs inside that publication. Defer the
       // revert to the next microtask so the fail-closed write can land.
       queueMicrotask(() => {
+        if (!selectionEquals(this.currentPickOf(session), selection)) return
         this.revertSelection(session, previousSelection, 'cross-boundary model switching', previousDefault)
       })
       return
@@ -528,7 +622,25 @@ export class ExternalAgentNativeService extends Service {
       })
       .finally(() => {
         this.promoting.delete(id)
+        this.redriveLatest(session, selection)
       })
+  }
+
+  /**
+   * A virtual pick that arrived while a promotion for this session was in
+   * flight was dropped by the in-flight guard; once that promotion settles,
+   * re-drive the latest observed pick so the newer route is not lost.
+   */
+  private redriveLatest(session: Session, driven: ModelSelection): void {
+    const latest = this.observedSelections.get(session)
+    if (
+      !this.started ||
+      this.hostCtx.sessions.get(session.id) !== session ||
+      latest === undefined ||
+      selectionEquals(latest, driven)
+    )
+      return
+    this.handleSelection(session, latest)
   }
 
   /**
@@ -559,11 +671,16 @@ export class ExternalAgentNativeService extends Service {
       })
     }
     const id = String(session.id)
+    if (this.promoting.has(id)) {
+      throw new RuntimeError('INVALID_STATE', `session "${sessionId}" already has a promotion in flight`, {
+        details: { sessionId },
+      })
+    }
     if (this.promoted.has(id) || this.wasPromoted(session)) {
       const existing = this.promotedSessionOf(session)
       if (existing !== undefined) return existing
     }
-    const selection = this.lastVirtualSelectionOf(session)
+    const selection = this.pendingVirtualSelectionOf(session)
     if (selection === undefined) {
       throw new RuntimeError('INVALID_INPUT', `session "${sessionId}" has no virtual model selection`, {
         details: { sessionId },
@@ -592,10 +709,12 @@ export class ExternalAgentNativeService extends Service {
         route,
         this.previousSelectionOf(session),
         this.captureDefault(),
+        signal,
       )
       return live
     } finally {
       this.promoting.delete(id)
+      this.redriveLatest(session, selection)
     }
   }
 
@@ -605,9 +724,19 @@ export class ExternalAgentNativeService extends Service {
     route: VirtualModelRoute,
     previousSelection: ModelSelection | undefined,
     previousDefault: ModelSelection | undefined,
+    signal?: AbortSignal,
   ): Promise<string> {
     const cwd = session.header.cwd
+    // The external session created for this promotion; closed again whenever
+    // the commit is refused so a stale target never lingers unpromoted.
+    let live: LiveExternalAgent | undefined
+    let committed = false
     try {
+      const sourceAgent = this.hostCtx.agents.get(session.id)
+      if (sourceAgent === undefined || sourceAgent instanceof ExternalAgent) {
+        throw new RuntimeError('INVALID_STATE', 'native agent is no longer available')
+      }
+      this.guardAdmission(sourceAgent)
       if (cwd === undefined || cwd === '') {
         throw new RuntimeError(
           'INVALID_INPUT',
@@ -615,36 +744,105 @@ export class ExternalAgentNativeService extends Service {
           { details: { sessionId: String(session.id) } },
         )
       }
-      const live = await this.hostCtx.externalAgentDsh.createSession({
+      live = await this.hostCtx.externalAgentDsh.createSession({
         agentId: brandId<AgentDefinitionId>(route.providerId),
         cwd,
         modelSelection: selection,
       })
-      this.promoted.add(String(session.id))
-      const marked = markPromotedSession(session, {
-        sessionId: String(live.session.id),
-        agentDefinitionId: route.providerId,
-        model: selection.model,
-      })
-      if (!marked) {
-        // The marker is the browser's navigation signal; a failure leaves the
-        // external session usable but the client may not switch to it.
-        this.hostCtx.logger.warn(
-          `native session "${String(session.id)}": promotion marker append failed; ` +
-            `external session "${String(live.session.id)}" was created but the client may not navigate`,
+      if (!selectionEquals(this.currentPickOf(session), selection)) {
+        // The user picked another model while the external session was being
+        // created; never commit over that newer native pick.
+        throw new RuntimeError(
+          'INVALID_STATE',
+          `session "${String(session.id)}" picked a newer model while promotion was in flight`,
+          { details: { sessionId: String(session.id) } },
         )
       }
+      const blocked = this.postCreateBlockReason(session, signal)
+      if (blocked !== undefined) {
+        throw new RuntimeError('INVALID_STATE', blocked, {
+          details: { sessionId: String(session.id) },
+        })
+      }
+      const marked = markPromotedSession(
+        session,
+        {
+          sessionId: String(live.session.id),
+          agentDefinitionId: route.providerId,
+          model: selection.model,
+        },
+        (error) => {
+          this.hostCtx.logger.warn(`native session "${session.id}" promotion record failed: ${String(error)}`)
+        },
+      )
+      if (!marked) {
+        // The marker is the browser's navigation signal; a session that cannot
+        // be marked is never promoted — the created target goes away with it.
+        throw new RuntimeError(
+          'INVALID_STATE',
+          `session "${String(session.id)}" refused the promotion marker`,
+          { details: { sessionId: String(session.id) } },
+        )
+      }
+      this.promoted.add(String(session.id))
+      const guard = this.admission.get(session.id)
+      if (guard) guard.target = String(live.session.id)
+      committed = true
       this.revertSelection(session, previousSelection, undefined, previousDefault)
       this.restoreDefault(previousDefault)
       return String(live.session.id)
     } catch (error: unknown) {
-      this.hostCtx.logger.warn(
-        `native session "${String(session.id)}": promotion to external runtime ` +
-          `"${route.providerId}" failed; the virtual selection was reverted: ${String(error)}`,
-      )
-      this.revertSelection(session, previousSelection, 'promotion failed', previousDefault)
+      if (live !== undefined && !committed) {
+        try {
+          await this.hostCtx.externalAgentDsh.closeSession(live.session.id)
+        } catch (closeError: unknown) {
+          this.hostCtx.logger.warn(
+            `external session "${String(live.session.id)}" could not be closed after a refused promotion: ${String(closeError)}`,
+          )
+        }
+      }
+      // Revert only while this pick is still the session's latest: a newer
+      // native pick owns the session and must never be reverted over.
+      if (selectionEquals(this.currentPickOf(session), selection)) {
+        this.hostCtx.logger.warn(
+          `native session "${String(session.id)}": promotion to external runtime ` +
+            `"${route.providerId}" failed; the virtual selection was reverted: ${String(error)}`,
+        )
+        this.revertSelection(session, previousSelection, 'promotion failed', previousDefault)
+        this.releaseAdmission(session.id)
+      } else {
+        this.hostCtx.logger.warn(
+          `native session "${String(session.id)}": promotion to external runtime ` +
+            `"${route.providerId}" was superseded by a newer native pick: ${String(error)}`,
+        )
+      }
       throw error
     }
+  }
+
+  /**
+   * Why a just-created promotion target must not commit: the caller aborted,
+   * the native session was invalidated, its agent left or turned busy, or a
+   * first turn started — all checked AFTER `createSession` returns.
+   */
+  private postCreateBlockReason(session: Session, signal?: AbortSignal): string | undefined {
+    if (!this.started || signal?.aborted === true) {
+      return `session "${String(session.id)}" promotion aborted before it could commit`
+    }
+    if (this.hostCtx.sessions.get(session.id) !== session) {
+      return `session "${String(session.id)}" was closed while promotion was in flight`
+    }
+    const agent = this.hostCtx.agents.get(session.id)
+    if (agent === undefined || agent instanceof ExternalAgent) {
+      return `session "${String(session.id)}" changed hands while promotion was in flight`
+    }
+    if (agent.status === 'running') {
+      return `session "${String(session.id)}" started a turn while promotion was in flight`
+    }
+    if (this.hostCtx.agents.turnBoundaryOf(session).lastTurn !== 0) {
+      return `session "${String(session.id)}" is no longer blank; promotion only applies before the first turn`
+    }
+    return undefined
   }
 
   /** Put a native Session's durable model selection back to a real provider route. */
@@ -690,6 +888,10 @@ export class ExternalAgentNativeService extends Service {
           this.lastGoodDefault = previousDefault
           return
         }
+        // A real selection the user chose in the meantime is never stomped:
+        // only while the default is still (incorrectly) virtual does the
+        // restore write.
+        if (!this.isVirtualSelection(current)) return
         void this.defaults()
           .saveSelection(previousDefault)
           .catch((error: unknown) => {
@@ -751,19 +953,37 @@ export class ExternalAgentNativeService extends Service {
     return typeof data?.sessionId === 'string' && data.sessionId !== '' ? data.sessionId : undefined
   }
 
-  /** The last `model/selection` whose provider is a current virtual route. */
-  private lastVirtualSelectionOf(session: Session): ModelSelection | undefined {
+  /**
+   * The pick the session currently stands on: the last selection this
+   * listener observed, else the latest durable `model/selection`. Used to
+   * detect a pick that superseded one an in-flight promotion was created for.
+   */
+  private currentPickOf(session: Session): ModelSelection | undefined {
+    return this.observedSelections.get(session) ?? this.latestSelectionOf(session)
+  }
+
+  /** The session's most recent durable `model/selection`, virtual or real. */
+  private latestSelectionOf(session: Session): ModelSelection | undefined {
     try {
       let found: ModelSelection | undefined
       for (const event of session.ownEvents()) {
         if (event.type !== 'model/selection') continue
-        const selection = event.data as ModelSelection
-        if (this.routes.some((route) => route.providerId === selection.provider)) found = selection
+        found = event.data as ModelSelection
       }
       return found
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * The promotion pick still pending on the session: its LATEST durable
+   * `model/selection`, kept only while it is a virtual route. A real pick
+   * recorded after the virtual one supersedes it and is never replayed.
+   */
+  private pendingVirtualSelectionOf(session: Session): ModelSelection | undefined {
+    const latest = this.latestSelectionOf(session)
+    return latest !== undefined && this.isVirtualSelection(latest) ? latest : undefined
   }
 
   /**

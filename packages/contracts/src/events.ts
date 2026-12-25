@@ -19,7 +19,7 @@ import type {
   TurnId,
 } from './ids.ts'
 import type { JsonValue } from './json.ts'
-import type { SessionState, TurnOutcome } from './session.ts'
+import type { ExecutionBoundary, SessionState, TurnOutcome } from './session.ts'
 
 /** Category hint for an observed tool call; drives presentation only. */
 export type ObservedToolKind =
@@ -105,7 +105,18 @@ export interface ReportedUsage {
 export type RuntimeEvent =
   | { readonly type: 'session.state'; readonly state: SessionState; readonly failure?: RuntimeFailure }
   | { readonly type: 'turn.started'; readonly turnId: TurnId; readonly inputIds: readonly InputId[] }
-  | { readonly type: 'turn.ended'; readonly turnId: TurnId; readonly outcome: TurnOutcome }
+  | {
+      readonly type: 'turn.ended'
+      readonly turnId: TurnId
+      readonly outcome: TurnOutcome
+      /**
+       * Execution boundary at turn end: `confirmed` only when the native
+       * prompt actually completed/acknowledged; `unknown` for forced close,
+       * detach, transport loss or a failed prompt — even when `outcome` reads
+       * `cancelled`. Absent on envelopes replayed from before the field existed.
+       */
+      readonly execution?: ExecutionBoundary
+    }
   | {
       readonly type: 'message.delta'
       readonly turnId?: TurnId

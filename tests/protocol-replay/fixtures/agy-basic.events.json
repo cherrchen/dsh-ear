@@ -106,7 +106,8 @@
       "turnId": "turn-3",
       "outcome": {
         "kind": "completed"
-      }
+      },
+      "execution": "confirmed"
     }
   },
   {

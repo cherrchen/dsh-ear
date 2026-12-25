@@ -22,7 +22,13 @@ import type {
   SessionNotification,
   SessionUpdate,
 } from '@agentclientprotocol/sdk'
-import type { AgentCapabilities, ConfigOption, ResumeStrategy, RuntimeFailure } from '@dsh-ear/contracts'
+import type {
+  AgentCapabilities,
+  ConfigOption,
+  ResumeStrategy,
+  RuntimeFailure,
+  SessionInstructions,
+} from '@dsh-ear/contracts'
 import { RuntimeError } from '@dsh-ear/contracts'
 import type {
   AgentSessionPort,
@@ -62,6 +68,18 @@ const PERMISSION_KIND_MAP: Record<string, 'allow-once' | 'allow-always' | 'rejec
  * only matters for an agent that closes ACP while staying alive.
  */
 const EXIT_FAILURE_GRACE_MS = 250
+
+/**
+ * The `systemPrompt` request field for negotiated instructions: always
+ * `append` mode with a single text block — never `override`, never a fallback
+ * when the capability is absent (the core refuses earlier).
+ */
+function systemPromptParam(instructions: SessionInstructions | undefined): {
+  systemPrompt?: { mode: 'append'; content: [{ type: 'text'; text: string }] }
+} {
+  if (instructions === undefined) return {}
+  return { systemPrompt: { mode: 'append', content: [{ type: 'text', text: instructions.text }] } }
+}
 
 /**
  * Bound on `session/update` notifications buffered while a
@@ -309,7 +327,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
       const mcpServers = toMcpServers(request.toolEndpoints)
       const response = await this.request<NewSessionResponse>(
         methods.agent.session.new,
-        { cwd: request.cwd, mcpServers },
+        { cwd: request.cwd, mcpServers, ...systemPromptParam(request.instructions) },
         'session/new',
       )
 
@@ -329,7 +347,12 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
       if (request.strategy === 'resume') {
         const response = await this.request<ResumeSessionResponse>(
           methods.agent.session.resume,
-          { sessionId, cwd: request.cwd, ...(mcpServers.length > 0 ? { mcpServers } : {}) },
+          {
+            sessionId,
+            cwd: request.cwd,
+            ...(mcpServers.length > 0 ? { mcpServers } : {}),
+            ...systemPromptParam(request.instructions),
+          },
           'session/resume',
         )
         return this.registerSession(sessionId, request.sink, {
@@ -349,7 +372,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
       try {
         const response = await this.request<LoadSessionResponse | undefined>(
           methods.agent.session.load,
-          { sessionId, cwd: request.cwd, mcpServers },
+          { sessionId, cwd: request.cwd, mcpServers, ...systemPromptParam(request.instructions) },
           'session/load',
         )
         const negotiated = this.negotiatedFor(response ?? {})

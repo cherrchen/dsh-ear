@@ -30,7 +30,7 @@ import type { Session, SessionEventInput, TurnEndCancelCause, TurnEndReason } fr
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
 import type { Scope, ScopeKey } from '@deepseek-ai/dsh-scope'
-import { isRuntimeError, unsupported } from '@dsh-ear/contracts'
+import { isRuntimeError, RuntimeError, unsupported } from '@dsh-ear/contracts'
 import type {
   InputContent,
   RuntimeEventEnvelope,
@@ -140,6 +140,26 @@ export class ExternalAgent implements Agent {
    * attach has advertised them.
    */
   private selectionApplyPending = false
+  /**
+   * The last selection the harness actually accepted (durable starting point:
+   * `deps.modelSelection`). Rollbacks restore this, never the pick a chained
+   * failure already replaced.
+   */
+  private appliedSelection: Readonly<ModelSelection> | undefined
+  /**
+   * Serial tail of same-harness config writes: a pick never races the write of
+   * the previous pick, and a submit joins the tail so no prompt reaches the
+   * harness before the pending switch landed (or failed).
+   */
+  private configWrites: Promise<void> = Promise.resolve()
+  /**
+   * Latched when a selection the durable log shows may not match what the
+   * harness actually holds (a refused switch whose rollback also failed, or a
+   * pending-selection retry the harness rejected). Submits fail closed until a
+   * later config write succeeds and clears it. Never cleared by a rollback to
+   * a stale pick alone.
+   */
+  private configUncertain = false
 
   private activeTurn: number | undefined
   private pendingCancelCause: TurnEndCancelCause | undefined
@@ -163,6 +183,7 @@ export class ExternalAgent implements Agent {
       model: deps.agentDefinitionId,
     })
     this.selection = deps.modelSelection
+    this.appliedSelection = deps.modelSelection
     this.model = createExternalModel({
       providerId: deps.agentDefinitionId,
       current: () => this.selection,
@@ -170,6 +191,20 @@ export class ExternalAgent implements Agent {
       configOptions: () => this.deps.runtime.configOptions(),
       apply: (selection) => {
         this.applyModelSelection(selection)
+      },
+      assertSelectable: () => {
+        if (this.disposing) {
+          throw new RuntimeError(
+            'INVALID_STATE',
+            `external agent "${this.id}" is disposed; model selection is closed`,
+          )
+        }
+        if (this.phase === 'running' || this.handoffInFlight || this.maintenance !== undefined) {
+          throw new RuntimeError(
+            'INVALID_STATE',
+            `external agent "${this.id}" is busy; model selection only applies while it is idle`,
+          )
+        }
       },
       ...(deps.handoff === undefined
         ? {}
@@ -222,6 +257,12 @@ export class ExternalAgent implements Agent {
 
   send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
     this.assertAlive()
+    if (this.handoffInFlight) {
+      throw new RuntimeError(
+        'INVALID_STATE',
+        `external agent "${this.id}" is handing this session off to another runtime; input is refused`,
+      )
+    }
     this.inboxImpl.splice(target, Number.POSITIVE_INFINITY, 0, [message])
     if (wakeup) this.wake()
   }
@@ -232,6 +273,12 @@ export class ExternalAgent implements Agent {
 
   steer(message: UserMessage): void {
     this.assertAlive()
+    if (this.handoffInFlight) {
+      throw new RuntimeError(
+        'INVALID_STATE',
+        `external agent "${this.id}" is handing this session off to another runtime; input is refused`,
+      )
+    }
     const steering = this.deps.runtime.capabilities()?.session.steering
     const reason =
       steering !== undefined && steering.supported === false
@@ -285,8 +332,8 @@ export class ExternalAgent implements Agent {
 
   runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
     this.assertAlive()
-    if (this.phase !== 'idle' || this.maintenance !== undefined) {
-      throw new Error(`agent "${this.id}" cannot run maintenance while a turn or task is active`)
+    if (this.phase !== 'idle' || this.maintenance !== undefined || this.handoffInFlight) {
+      throw new Error(`agent "${this.id}" cannot run maintenance while a turn, task or handoff is active`)
     }
     const abort = new AbortController()
     let resolveSettled!: () => void
@@ -372,35 +419,72 @@ export class ExternalAgent implements Agent {
    */
   private applyModelSelection(selection: ModelSelection): void {
     this.assertAlive()
+    // While `configUncertain` a re-pick of the same selection must still queue
+    // a write — it is the only way to confirm (and clear) the harness state.
     if (
+      !this.configUncertain &&
       this.selection?.provider === selection.provider &&
       this.selection.model === selection.model &&
       this.selection.reasoningEffort === selection.reasoningEffort
     ) {
       return
     }
-    const previous = this.selection
     this.session.append([['model/selection', selection]])
     this.selection = selection
     this.selectionApplyPending = false
-    void applyHarnessSelection(this.deps.runtime, selection)
-      .then((match) => {
-        if (match === 'unavailable' && this.selection === selection) this.selectionApplyPending = true
-      })
-      .catch((error: unknown) => {
+    // The apply plus its outcome handling live INSIDE the awaited tail: a
+    // submit joining `configWrites` therefore also waits for a failed write's
+    // rollback, and each rollback restores `appliedSelection` — the last pick
+    // the harness actually accepted — never one a chained failure already
+    // replaced. The tail never rejects — a refused write that cannot be
+    // rolled back latches `configUncertain`, and submits fail closed on that
+    // latch instead; a later successful pick clears it. Rejecting the tail
+    // would leak an unobserved rejection and poison every future pick.
+    this.configWrites = this.configWrites.then(async () => {
+      try {
+        const match = await applyHarnessSelection(this.deps.runtime, selection)
+        if (match === 'unavailable' && this.selection === selection) {
+          this.selectionApplyPending = true
+        } else if (match !== 'unavailable') {
+          this.appliedSelection = selection
+          this.configUncertain = false
+        }
+      } catch (error: unknown) {
         this.deps.hostCtx.logger.warn(
           `external agent "${this.id}": harness model switch to "${selection.model}" failed: ${String(error)}`,
         )
-        if (this.selection?.model !== selection.model) return
+        // Identity, not model equality: a newer pick that happens to share the
+        // model id still owns the selection and must not be reverted over.
+        if (this.selection !== selection) return
+        const previous = this.appliedSelection
         this.selection = previous
-        if (previous !== undefined) {
-          try {
-            this.session.append([['model/selection', previous]])
-          } catch {
-            // The durable picker stays stale, never wrong about the harness.
-          }
+        if (previous === undefined) {
+          // Nothing applied before this pick — what the harness holds is
+          // unknown, so submits must fail closed until a write succeeds.
+          this.configUncertain = true
+          return
         }
-      })
+        try {
+          this.session.append([['model/selection', previous]])
+        } catch {
+          // The durable picker stays stale, never wrong about the harness.
+        }
+        // A partial apply may have left the model option switched while the
+        // effort write failed: drive the harness back to the last accepted
+        // selection (a no-op when its advertised values never drifted). A
+        // failed rollback leaves the applied state unconfirmed — latch
+        // `configUncertain` so submits fail closed rather than running under
+        // a model the harness may not hold.
+        try {
+          await applyHarnessSelection(this.deps.runtime, previous)
+        } catch (rollbackError: unknown) {
+          this.deps.hostCtx.logger.warn(
+            `external agent "${this.id}": rolling back to "${previous.model}" failed: ${String(rollbackError)}`,
+          )
+          this.configUncertain = true
+        }
+      }
+    })
   }
 
   /**
@@ -562,7 +646,37 @@ export class ExternalAgent implements Agent {
       }
       let receiptTurnId: string | undefined
       try {
-        await this.applyPendingSelection()
+        // A same-harness config write in flight must land before the prompt:
+        // the tail is already settled-or-swallowed so this never throws.
+        await this.configWrites
+        // A cancel that landed while the tail was pending never reaches the
+        // harness: close the claimed host turn as aborted with its cause.
+        if (this.pendingCancelCause !== undefined) {
+          await close({ kind: 'aborted', reason: this.takeCancelCause() ?? { kind: 'user' } })
+          return
+        }
+        // A detached pick's deferred write retries here (skipped while already
+        // unconfirmed); a retry the harness rejects only latches — the check
+        // below fails this turn closed exactly once.
+        if (!this.configUncertain) await this.applyPendingSelection()
+        // The retry window is async: a cancel that landed during it still
+        // aborts the turn before the prompt reaches the harness.
+        if (this.pendingCancelCause !== undefined) {
+          await close({ kind: 'aborted', reason: this.takeCancelCause() ?? { kind: 'user' } })
+          return
+        }
+        // A config write whose rollback also failed leaves the applied model
+        // unconfirmed — fail closed instead of submitting under a model the
+        // harness may not hold. Closed like the empty-input path (no claim
+        // return): a returned claim would be re-driven into the same failing
+        // check forever.
+        if (this.configUncertain) {
+          await close({
+            kind: 'error',
+            error: { message: 'Runtime model selection is unconfirmed', code: 'INVALID_STATE' },
+          })
+          return
+        }
         // One harness submission is the external agent's single model-step
         // boundary. The inbox projection settles its claim at `step/start`;
         // without it crash recovery would re-drive input the harness already
@@ -624,11 +738,19 @@ export class ExternalAgent implements Agent {
     if (!this.selectionApplyPending || selection === undefined) return
     try {
       const match = await applyHarnessSelection(this.deps.runtime, selection, { waitMs: 2_000 })
-      if (match !== 'unavailable') this.selectionApplyPending = false
+      if (match !== 'unavailable') {
+        this.selectionApplyPending = false
+        this.appliedSelection = selection
+        this.configUncertain = false
+      }
     } catch (error: unknown) {
       this.deps.hostCtx.logger.warn(
         `external agent "${this.id}": applying the pending model selection failed: ${String(error)}`,
       )
+      // A retry the harness actually rejected means its state never matched
+      // the durable pick — latch unconfirmed; the caller's post-retry check
+      // fails this turn closed without re-driving the claimed input.
+      this.configUncertain = true
     }
   }
 

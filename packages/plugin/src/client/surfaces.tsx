@@ -30,11 +30,12 @@
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 // Type-only: the SlotMap merges for the slot keys this file registers against.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { IConversation } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   Button,
@@ -52,6 +53,13 @@ import { externalProjectionOf, runtimeStateKey } from './projection.ts'
 import { describeError, groupConfigOptions, modeConfigOptions, stateDot } from './surface-utils.ts'
 import css from './surfaces.module.css'
 
+declare module '@deepseek-ai/dsh-api-session-controller/client' {
+  interface SessionReferenceSourceMap {
+    /** The session redirect's composer-draft carry-over reference. */
+    externalAgentRuntime: unknown
+  }
+}
+
 /** Translate function of this plugin's locale namespace. */
 type T = TranslateNS<'external-agent'>
 
@@ -66,6 +74,11 @@ export interface ExternalAgentInjected {
   readonly client: ExternalAgentRuntimeClient
   readonly workspace: UiWorkspace | undefined
   readonly sessions: ISessions
+  /**
+   * The host input hub (`ctx.conversation`): reached through the plugin's own
+   * injected context — a Session binding's agent ctx does NOT inject it.
+   */
+  readonly conversation: IConversation
 }
 
 /* ------------------------------------------------------------------------ */
@@ -410,60 +423,126 @@ export function ExternalModeSelect({ sessionId, useProjection, client, t }: Exte
 }
 
 /* ------------------------------------------------------------------------ */
-/* Promotion navigation — a promoted native session opens its replacement.    */
+/* Session redirect — a promoted native Session or a handed-off external one  */
+/* opens its replacement, carrying an unsent composer draft before the        */
+/* navigation publishes the target.                                          */
 /* ------------------------------------------------------------------------ */
 
 /**
- * A promoted native Session's projection carries the external session id the
- * host created for it. This effect opens that session and archives the blank
- * native one — the user's selection continues in the external session, and the
- * native new-chat flow never has to know the runtime existed.
+ * The projection's redirect target for the mounted source Session: the
+ * `promotedSessionId` of a native Session the host promoted, or the
+ * `handoffSessionId` an external Session recorded when the user picked a
+ * model outside the harness.
  */
-function usePromotionRedirect(
+function redirectTargetOf(projection: ExternalAgentRuntimeProjection | undefined): string | undefined {
+  if (projection === undefined) return undefined
+  if (projection.isExternal === true) return projection.handoffSessionId
+  return projection.promotedSessionId
+}
+
+/**
+ * One shared redirect effect for promotion and handoff.
+ *
+ * The first REAL projection only primes the tracker — a redirect id already
+ * recorded on it is history, not a navigation request — so reopening an old
+ * Session never re-navigates. On a new target the composer draft moves onto
+ * the target binding BEFORE `workspace.openSession` publishes it: an unsafe
+ * draft (attachments, occurrences, a non-plain phase) stays in the source
+ * with a localized notice, a failed carry leaves navigation and archiving
+ * undone, and only a native blank source whose draft carried cleanly (or
+ * had none) is archived — an external source stays in history either way.
+ */
+function useSessionRedirect(
+  client: ExternalAgentRuntimeClient,
   projection: ExternalAgentRuntimeProjection | undefined,
   sessionId: SessionId,
   workspace: UiWorkspace | undefined,
+  sessions: ISessions | undefined,
+  conversation: IConversation | undefined,
+  t: T,
 ): void {
-  const redirected = useRef<string | undefined>(undefined)
-  const promoted =
-    projection !== undefined && projection.isExternal !== true ? projection.promotedSessionId : undefined
+  const connection = useRef(client)
+  connection.current = client
+  const tracker = useRef<{ source: SessionId; primed: boolean; redirected: string | undefined }>({
+    source: sessionId,
+    primed: false,
+    redirected: undefined,
+  })
+  const external = projection?.isExternal === true
+  const target = redirectTargetOf(projection)
+  const ready = projection !== undefined
+  const draftKept = t('redirect.draftKept')
+  const transferFailed = t('redirect.transferFailed')
   useEffect(() => {
-    if (promoted === undefined || promoted === '' || workspace === undefined) return
-    if (redirected.current === promoted) return
-    redirected.current = promoted
-    workspace.openSession(promoted as SessionId)
-    // The promoted native Session is a blank leftover; archive it so the
-    // sidebar shows one conversation, not an empty shell. Best effort: a
-    // refusal (e.g. no Workspace) leaves the navigation intact.
-    void workspace.archiveSession(sessionId).catch(() => {})
-  }, [promoted, sessionId, workspace])
-}
-
-/* ------------------------------------------------------------------------ */
-/* Handoff navigation — an external session opens the session it handed off to. */
-/* ------------------------------------------------------------------------ */
-
-/**
- * An external Session's projection carries the id of the Session the plugin
- * opened when the user picked a model outside the harness (a native model or
- * another harness). This effect opens it once; the external Session stays in
- * history, so nothing is archived here.
- * @param projection - the session's external-runtime projection.
- * @param workspace - workspace navigation capability, when composed.
- */
-function useHandoffRedirect(
-  projection: ExternalAgentRuntimeProjection | undefined,
-  workspace: UiWorkspace | undefined,
-): void {
-  const redirected = useRef<string | undefined>(undefined)
-  const target =
-    projection !== undefined && projection.isExternal === true ? projection.handoffSessionId : undefined
-  useEffect(() => {
-    if (target === undefined || target === '' || workspace === undefined) return
-    if (redirected.current === target) return
-    redirected.current = target
-    workspace.openSession(target as SessionId)
-  }, [target, workspace])
+    const state = tracker.current
+    if (state.source !== sessionId) {
+      state.source = sessionId
+      state.primed = false
+      state.redirected = undefined
+    }
+    if (!ready) return
+    if (!state.primed) {
+      state.primed = true
+      state.redirected = target
+      return
+    }
+    if (target === undefined || target === '' || workspace === undefined || sessions === undefined) return
+    if (state.redirected === target) return
+    const controller = new AbortController()
+    const navigate = () => {
+      workspace.openSession(target as SessionId)
+      state.redirected = target
+      if (!external) void connection.current.acknowledgePromotion(sessionId, target).catch(() => {})
+    }
+    void sessions
+      .using(
+        target as SessionId,
+        { source: 'externalAgentRuntime', signal: controller.signal },
+        async (reference: SessionReference) => {
+          const binding = await reference.ready
+          if (controller.signal.aborted) return
+          if (binding.session.getSnapshot().openState !== 'open') {
+            throw new Error(`session "${target}" did not reach the open state`)
+          }
+          const source = sessions.binding(sessionId)
+          if (source === undefined || conversation === undefined) {
+            navigate()
+            return
+          }
+          const input = conversation.input.for(source.ctx)
+          const composer = input.state.getSnapshot()
+          let archive = false
+          if (
+            composer.phase !== 'plain' ||
+            composer.occurrences.length > 0 ||
+            composer.attachmentIds.length > 0
+          ) {
+            // Scoped draft data cannot transfer; keep the source and say so.
+            input.notify('info', draftKept)
+          } else if (composer.draft !== undefined && composer.draft !== '') {
+            const result = conversation.input.requestDraftInitialization(binding, {
+              prompt: composer.draft,
+              whenDraftExists: 'keep',
+            })
+            archive = result === 'applied' && !external
+          } else {
+            archive = !external
+          }
+          // Commit only here: an attempt aborted before this point stays
+          // retriable on the next projection change for the same target.
+          navigate()
+          if (archive) void workspace.archiveSession(sessionId).catch(() => {})
+        },
+      )
+      .catch(() => {
+        if (controller.signal.aborted) return
+        const source = sessions.binding(sessionId)
+        if (source !== undefined && conversation !== undefined) {
+          conversation.input.for(source.ctx).notify('error', transferFailed)
+        }
+      })
+    return () => controller.abort()
+  }, [ready, external, target, sessionId, workspace, sessions, conversation, draftKept, transferFailed])
 }
 
 /* ------------------------------------------------------------------------ */
@@ -479,11 +558,18 @@ export type ExternalRuntimeDockProps = PropsRuntime<'conversation.input.dock'> &
  * state because promotion and handoff navigation are effects owned here;
  * the only visible output is a compact handoff failure line.
  */
-export function ExternalRuntimeDock({ sessionId, useProjection, workspace }: ExternalRuntimeDockProps) {
+export function ExternalRuntimeDock({
+  client,
+  sessionId,
+  useProjection,
+  workspace,
+  sessions,
+  conversation,
+  t,
+}: ExternalRuntimeDockProps) {
   const projection = useProjection('externalAgentRuntime')
   const external = externalProjectionOf(projection)
-  usePromotionRedirect(projection, sessionId, workspace)
-  useHandoffRedirect(projection, workspace)
+  useSessionRedirect(client, projection, sessionId, workspace, sessions, conversation, t)
   if (external?.handoffError === undefined) return null
   return (
     <div className={css.error} role="alert" data-external-runtime-error>

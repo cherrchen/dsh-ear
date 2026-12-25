@@ -133,6 +133,7 @@ export type ToolDenialReason =
   | 'grant-expired'
   | 'grant-exhausted'
   | 'session-not-active'
+  | 'session-cancelling'
   | 'contributor-disposed'
   | 'invalid-arguments'
 

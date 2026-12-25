@@ -87,7 +87,8 @@ export interface RuntimeReasoning {
 }
 
 const envKey = /^[A-Za-z_][A-Za-z0-9_]*$/
-const modelId = /^[\w.:@/+~-]{1,120}$/
+// Preserve context-window suffixes such as Claude Code's [1m] verbatim.
+const modelId = /^[\w.:@/+~[\]-]{1,120}$/
 const effortId = /^[\w.:@/+~-]{1,120}$/
 
 /**

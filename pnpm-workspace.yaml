@@ -19,7 +19,9 @@ allowBuilds:
   node-pty: true
   protobufjs: false
 
-# No minimumReleaseAgeExclude entries: the pinned DSH release (0.3.0-rc.4) and
-# its dependency tree are all well past pnpm's default one-day release-age
-# gate, so nothing needs an allowance today. When a fresher release is pinned,
-# its promotion commit adds the entries it needs — never speculatively.
+# Targeted release-age allowance — NOT a global bypass. codex-acp 2.18.0 is
+# the pinned optional ACP adapter (an exact version, so no newer build can
+# slip in) and was published inside the default one-day gate. Only this exact
+# package@version is let through; everything else keeps the gate.
+minimumReleaseAgeExclude:
+  - '@agentclientprotocol/codex-acp@2.18.0'

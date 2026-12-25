@@ -498,19 +498,32 @@ describe('plugin lifecycle hardening (G6.1)', () => {
     )) as { sessionId: string }
     ids.slow = created.sessionId
 
-    await sc.prompt(
-      {
-        requestId: 'req-lc-slow-1',
-        sessionId: ids.slow,
-        mode: 'queue',
-        content: [{ type: 'text', text: 'slow turn before restart' }],
-      },
-      sig(),
-    )
-    await waitFor(async () => {
-      const state = (await sc.state({ sessionId: ids.slow }, sig())) as { running: boolean }
-      return state.running
-    }, 30_000)
+    // Host status can be running before ACP receives the prompt. Observe
+    // live output because the persisted log coalesces deltas until turn end.
+    let streamed = false
+    const unsubscribe = runtime(ctx)
+      .getSession(ids.slow)
+      .subscribe(({ event }: { event: { type: string } }) => {
+        if (event.type === 'message.delta') streamed = true
+      })
+    try {
+      await sc.prompt(
+        {
+          requestId: 'req-lc-slow-1',
+          sessionId: ids.slow,
+          mode: 'queue',
+          content: [{ type: 'text', text: 'slow turn before restart' }],
+        },
+        sig(),
+      )
+      await waitFor(async () => {
+        if (!streamed) return false
+        const state = (await sc.state({ sessionId: ids.slow }, sig())) as { running: boolean }
+        return state.running
+      }, 30_000)
+    } finally {
+      unsubscribe()
+    }
 
     // Graceful shutdown mid-turn: cordis disposal cancels the agent, the
     // turn closes `aborted`, and the persisted log is BALANCED — so the

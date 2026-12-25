@@ -304,6 +304,25 @@ describe('B0 native-seams probes on a real DSH host', () => {
     expect(list.items.find((item) => item.sessionId === ids.native)?.blank).toBe(false)
   }, 300_000)
 
+  it('mints a fresh chat when the workspace suggests a closed blank external session', async () => {
+    const ctx = hosts[0]!.ctx
+    const sc = sessionController(ctx)
+    const remote = externalRemote(ctx)
+    const { sessionId } = await remote.createExternalSession(
+      { agentId: 'fixture-probe', cwd: workspacePath },
+      sig(),
+    )
+    await remote.closeSession({ sessionId }, sig())
+    const closed = await remote.getBinding({ sessionId }, sig())
+    expect(closed.status).toBe('closed')
+    const fresh = await sc.create({ workspaceId, sessionId })
+    expect(fresh.sessionId).not.toBe(sessionId)
+    expect(agents(ctx).get(fresh.sessionId)).toBeDefined()
+    expect(agents(ctx).get(sessionId)).toBeUndefined()
+    expect(await remote.getBinding({ sessionId }, sig())).toEqual(closed)
+    expect((await sc.create({ workspaceId, sessionId: fresh.sessionId })).sessionId).toBe(fresh.sessionId)
+  })
+
   it('P3: model selection on an ExternalAgent', async () => {
     const ctx = hosts[0]!.ctx
     const sc = sessionController(ctx)

@@ -276,17 +276,18 @@ describe('spawnAcpProcess', () => {
       writeFileSync(
         script,
         `import {spawn} from 'node:child_process';
-         import {writeFileSync} from 'node:fs';
-         const gc = spawn(process.execPath, ['-e', 'process.on("SIGTERM",()=>{});setInterval(()=>{},1000)'], {stdio:'ignore'});
-         gc.unref();
-         writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid));
          process.on('SIGTERM', () => {});
+         const gc = spawn(process.execPath, ['-e',
+           'process.on("SIGTERM",()=>{});require("node:fs").writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000)',
+           ${JSON.stringify(pidFile)}
+         ], {stdio:'ignore'});
+         gc.unref();
          setInterval(() => {}, 1000);`,
       )
       const proc = spawnAcpProcess(definition({ launch: { command: process.execPath, args: [script] } }), {
         shutdownGraceMs: 200,
       })
-      // Wait for the grandchild pid file.
+      // The grandchild publishes its own PID only after both SIGTERM handlers are installed.
       const deadline = Date.now() + 5_000
       let gcPid = 0
       while (Date.now() < deadline) {

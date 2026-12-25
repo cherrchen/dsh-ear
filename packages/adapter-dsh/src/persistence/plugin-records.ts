@@ -27,6 +27,19 @@ import type {
   RuntimeEventEnvelope,
 } from '@dsh-ear/contracts'
 
+// appendPluginRecord calls Session.#appendRecord. Even byte-identical module
+// copies have different private brands. Choose once BEFORE append, never retry
+// a failed publication or share one mutable "current host" across profiles.
+const writers = new WeakMap<object, typeof appendPluginRecord>()
+
+export function registerSessionRecordStore(store: typeof import('@deepseek-ai/dsh-session-store')): void {
+  writers.set(store.Session.prototype, store.appendPluginRecord)
+}
+
+function writerFor(session: Session): typeof appendPluginRecord {
+  return writers.get(Object.getPrototypeOf(session)) ?? appendPluginRecord
+}
+
 declare module '@deepseek-ai/dsh-session' {
   interface PluginRecordMap {
     /** Coalesced or point-in-time external output: deltas, tool calls, plans. */
@@ -151,14 +164,19 @@ export const DELTA_FLUSH_MS = 250
  * `appendPluginRecord` callers to it.
  * @param session - the promoted native session (must already be announced).
  * @param record - external session id + selected runtime/model.
+ * @param onError - report the original failure to the host log.
  * @returns whether the marker was written; append failures are contained.
  */
-export function markPromotedSession(session: Session, record: ExternalPromotionRecord): boolean {
+export function markPromotedSession(
+  session: Session,
+  record: ExternalPromotionRecord,
+  onError?: (error: unknown) => void,
+): boolean {
   try {
-    appendPluginRecord(session, RECORD_TYPE.promotion, record)
+    writerFor(session)(session, RECORD_TYPE.promotion, record)
     return true
-  } catch {
-    // Contained: the marker is a navigation hint, never a gate.
+  } catch (error) {
+    onError?.(error)
     return false
   }
 }
@@ -240,6 +258,7 @@ export class SessionRecordWriter {
   constructor(
     private readonly session: Session,
     private readonly flushMs: number = DELTA_FLUSH_MS,
+    private readonly onBindingError?: (error: unknown) => void,
   ) {}
 
   /**
@@ -289,7 +308,7 @@ export class SessionRecordWriter {
   markBound(binding: RuntimeBinding): void {
     if (this.closed) return
     try {
-      appendPluginRecord(this.session, RECORD_TYPE.binding, {
+      writerFor(this.session)(this.session, RECORD_TYPE.binding, {
         binding: {
           sessionId: String(binding.sessionId),
           runtimeId: String(binding.runtimeId),
@@ -302,7 +321,8 @@ export class SessionRecordWriter {
           revision: binding.revision,
         },
       })
-    } catch {
+    } catch (error) {
+      this.onBindingError?.(error)
       // Contained: the marker is a durable hint, never a gate.
     }
   }
@@ -316,7 +336,7 @@ export class SessionRecordWriter {
   writeHandoff(record: ExternalHandoffRecord): void {
     if (this.closed) return
     try {
-      appendPluginRecord(this.session, RECORD_TYPE.handoff, record)
+      writerFor(this.session)(this.session, RECORD_TYPE.handoff, record)
     } catch {
       // Contained: the marker is a navigation hint, never a gate.
     }
@@ -335,7 +355,7 @@ export class SessionRecordWriter {
     if (json === this.lastConfigOptionsJson) return
     this.lastConfigOptionsJson = json
     try {
-      appendPluginRecord(this.session, RECORD_TYPE.session, {
+      writerFor(this.session)(this.session, RECORD_TYPE.session, {
         event: { type: 'config.updated', options: [...options] },
       })
     } catch {
@@ -354,7 +374,7 @@ export class SessionRecordWriter {
     if (json === this.lastCapabilitiesJson) return
     this.lastCapabilitiesJson = json
     try {
-      appendPluginRecord(this.session, RECORD_TYPE.capabilities, { capabilities })
+      writerFor(this.session)(this.session, RECORD_TYPE.capabilities, { capabilities })
     } catch {
       // Contained like every record: capabilities are a durable hint.
     }
@@ -406,7 +426,7 @@ export class SessionRecordWriter {
     // Records are best-effort durable hints; a rejected append (e.g. session
     // already detached during teardown) must not break the event pipeline.
     try {
-      appendPluginRecord(this.session, recordType, stream === undefined ? { event } : { event, stream })
+      writerFor(this.session)(this.session, recordType, stream === undefined ? { event } : { event, stream })
     } catch {
       // Contained: plugin records never gate the driver or the runtime.
     }

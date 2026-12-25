@@ -20,6 +20,7 @@ const FULL: AcpAgentCapabilities = {
     delete: {},
     resume: {},
     close: {},
+    systemPrompt: {},
   },
 }
 
@@ -33,6 +34,7 @@ describe('mapAgentCapabilities', () => {
     expect(caps.session.fork.supported).toBe(false)
     expect(caps.session.steering.supported).toBe(false)
     expect(caps.session.cancel.supported).toBe(true)
+    expect(caps.session.systemPromptAppend?.supported).toBe(true)
     expect(caps.input.image.supported).toBe(true)
     expect(caps.input.audio.supported).toBe(true)
     expect(caps.input.embeddedResource.supported).toBe(true)
@@ -42,6 +44,12 @@ describe('mapAgentCapabilities', () => {
     expect(caps.permissionRequests.supported).toBe(true)
     expect(caps.plans.supported).toBe(true)
     expect(caps.configuration.supported).toBe(false)
+    // Usage is only ever claimed after a live `usage.reported` update.
+    expect(caps.usageReporting).toMatchObject({ supported: false, reason: 'no usage observed' })
+    expect(caps.cacheManagement).toMatchObject({
+      supported: false,
+      reason: 'no negotiated cache operation',
+    })
   })
 
   it('maps a minimal agent (no capabilities object at all)', () => {
@@ -56,6 +64,7 @@ describe('mapAgentCapabilities', () => {
     expect(caps.tools.injection).toBe('session-start')
     expect(caps.tools.transports).toEqual(['stdio'])
     expect(caps.session.cancel.supported).toBe(true)
+    expect(caps.session.systemPromptAppend?.supported).toBe(false)
   })
 
   it('maps load-without-resume and neither', () => {
@@ -72,6 +81,7 @@ describe('mapAgentCapabilities', () => {
     const caps = mapAgentCapabilities({})
     expect(caps.session.steering).toMatchObject({ supported: false })
     expect(caps.session.fork).toMatchObject({ supported: false })
+    expect(caps.session.systemPromptAppend).toMatchObject({ supported: false })
     expect(caps.input.image).toMatchObject({ supported: false })
   })
 })

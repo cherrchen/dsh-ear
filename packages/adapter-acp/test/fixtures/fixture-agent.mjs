@@ -7,6 +7,9 @@
  *   tool           – prompt emits a tool_call + completed update, then text
  *   permission     – prompt asks session/request_permission, honors the answer
  *   cancel-honor   – prompt streams slowly and answers `cancelled` on cancel
+ *                    (with mcp: a call with value "hold" waits for session/cancel)
+ *   instructions   – require exactly FIXTURE_INSTRUCTIONS as one append-mode
+ *                    text block on session/new, session/resume and session/load
  *   cancel-ignore  – prompt ignores session/cancel and runs to completion
  *   crash          – exits(42) mid-prompt after one chunk
  *   ignore-sigterm – ignores SIGTERM (pair with cancel-ignore for SIGKILL path)
@@ -53,6 +56,7 @@
 import { Writable, Readable } from 'node:stream'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
+import { isDeepStrictEqual } from 'node:util'
 import process from 'node:process'
 import { agent, methods, ndJsonStream, RequestError, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 
@@ -84,6 +88,7 @@ function persist() {
 }
 
 const cancelled = new Set()
+const pendingMcpCancel = new Map()
 
 if (process.env.FIXTURE_PIDFILE) {
   writeFileSync(process.env.FIXTURE_PIDFILE, String(process.pid))
@@ -106,11 +111,21 @@ function agentCapabilities() {
     sessionCapabilities: { list: {}, delete: {}, close: {} },
   }
   if (has('resume') || has('not-found')) caps.sessionCapabilities.resume = {}
+  if (has('instructions')) caps.sessionCapabilities.systemPrompt = {}
   if (has('legacy')) {
     delete caps.sessionCapabilities.resume
     delete caps.sessionCapabilities.close
   }
   return caps
+}
+
+function requireInstructions(params) {
+  if (!has('instructions')) return
+  const text = process.env.FIXTURE_INSTRUCTIONS
+  const expected = { mode: 'append', content: [{ type: 'text', text }] }
+  if (!text || !isDeepStrictEqual(params.systemPrompt, expected)) {
+    throw RequestError.invalidParams(undefined, 'Expected exact append-mode fixture instructions')
+  }
 }
 
 function sessionConfig() {
@@ -149,7 +164,7 @@ function sessionConfig() {
         currentValue: 'fast',
         options: [
           { value: 'fast', name: 'Fast' },
-          { value: 'smart', name: 'Smart' },
+          { value: has('long-context') ? 'deepseek-flash[1m]' : 'smart', name: 'Smart' },
         ],
       },
       {
@@ -362,8 +377,18 @@ app
     authMethods: has('auth') ? [{ type: 'agent', id: 'fixture-login', name: 'Fixture Login' }] : [],
   }))
   .onRequest(methods.agent.session.new, async ({ params, client }) => {
+    if (has('gate-create') && STORE) {
+      writeFileSync(STORE + '.waiting', '1')
+      const deadline = Date.now() + 30000
+      while (!existsSync(STORE + '.release')) {
+        if (Date.now() > deadline) throw new Error('Timed out waiting for test to release session/new')
+        await sleep(20)
+      }
+    }
     if (has('auth')) throw RequestError.authRequired()
+    requireInstructions(params)
     const sessionId = nextSessionId()
+    if (has('instructions')) mcpLog('instructions', { sessionId, method: 'new' })
     sessions.set(sessionId, { history: [], mcpServers: params.mcpServers, ...sessionConfig() })
     await syncMcpServers(sessionId, params.mcpServers)
     if (has('early-update')) {
@@ -380,6 +405,8 @@ app
     return { sessionId, ...sessionConfig() }
   })
   .onRequest(methods.agent.session.resume, async ({ params, client }) => {
+    requireInstructions(params)
+    if (has('instructions')) mcpLog('instructions', { sessionId: params.sessionId, method: 'resume' })
     if (has('not-found') || !sessions.has(params.sessionId)) {
       throw RequestError.sessionNotFound(params.sessionId)
     }
@@ -396,6 +423,8 @@ app
     return sessionConfig()
   })
   .onRequest(methods.agent.session.load, async ({ params, client }) => {
+    requireInstructions(params)
+    if (has('instructions')) mcpLog('instructions', { sessionId: params.sessionId, method: 'load' })
     const record = sessions.get(params.sessionId)
     if (has('not-found') || record === undefined) {
       throw RequestError.sessionNotFound(params.sessionId)
@@ -437,6 +466,10 @@ app
   })
   .onNotification(methods.agent.session.cancel, async ({ params }) => {
     cancelled.add(params.sessionId)
+    if (has('mcp')) {
+      mcpLog('cancel', { sessionId: params.sessionId })
+      pendingMcpCancel.get(params.sessionId)?.()
+    }
   })
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     const { sessionId } = params
@@ -531,6 +564,7 @@ app
     }
 
     if (has('mcp')) {
+      cancelled.delete(sessionId)
       const text = promptText(params.prompt)
       const callMatch = /mcp-call\s+([A-Za-z0-9_-]+)(?:\s+(\{[\s\S]*\}))?/.exec(text)
       if (callMatch === null) {
@@ -591,6 +625,17 @@ app
           content: [{ type: 'content', content: { type: 'text', text: message } }],
         })
         await send(chunk(`mcp-call-error:${message}`))
+      }
+      if (has('cancel-honor')) {
+        // Handler abort and the ACP notification travel on separate transports.
+        // Never infer cancellation from the MCP response, even if it arrives first.
+        if (args.value === 'hold' && !cancelled.has(sessionId)) {
+          await new Promise((resolve) => pendingMcpCancel.set(sessionId, resolve))
+          pendingMcpCancel.delete(sessionId)
+        }
+        const stopReason = cancelled.delete(sessionId) ? 'cancelled' : 'end_turn'
+        mcpLog('mcp-stop', { sessionId, stopReason })
+        return { stopReason }
       }
       return { stopReason: 'end_turn' }
     }

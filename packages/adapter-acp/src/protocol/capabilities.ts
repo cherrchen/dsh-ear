@@ -51,6 +51,10 @@ export function mapAgentCapabilities(acp: AcpAgentCapabilities | undefined): Age
         : unsupported('agent did not advertise sessionCapabilities.close'),
     steering: unsupported('ACP v1 has no mid-turn input channel'),
     cancel: supported(),
+    systemPromptAppend:
+      sessionCaps?.systemPrompt !== undefined && sessionCaps?.systemPrompt !== null
+        ? supported()
+        : unsupported('agent did not advertise sessionCapabilities.systemPrompt'),
   }
 
   const transports: ToolEndpointTransport[] = ['stdio']
@@ -83,6 +87,11 @@ export function mapAgentCapabilities(acp: AcpAgentCapabilities | undefined): Age
     },
     permissionRequests: supported(),
     plans: supported(),
+    // Claimed only when a live session actually reports usage — see
+    // `AcpSession.emitUpdate` for the refinement.
+    usageReporting: unsupported('no usage observed'),
+    // ACP v1 negotiates no cache-management operation.
+    cacheManagement: unsupported('no negotiated cache operation'),
     // Refined per session: only sessions that return configOptions/modes get it.
     configuration: unsupported('no configuration options or modes reported for this session'),
   }

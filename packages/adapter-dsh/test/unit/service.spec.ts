@@ -108,6 +108,37 @@ function harness(options: { bindings?: RuntimeBinding[]; ownStore?: boolean } = 
 }
 
 describe('DshIntegrationService startup', () => {
+  it('drops only closed DSH reuse hints and restores the controller on disposal', async () => {
+    const { host } = harness({
+      bindings: [
+        binding('closed', { host: 'dsh', status: 'closed' }),
+        binding('other', { host: 'cli', status: 'closed' }),
+        binding('live', { host: 'dsh' }),
+      ],
+    })
+    await flush(8)
+    const create = async (request: { sessionId?: string; workspaceId: string }) => request
+    const controller = { create }
+    host.ctx.provide('sessionController', controller)
+    const child = host.plugins.find(
+      ({ plugin }) => (plugin as { name?: string }).name === 'dsh-ear/blank-reuse',
+    )
+    const { apply } = child!.plugin as { apply(ctx: typeof host.ctx): void }
+    apply(host.ctx)
+    await flush(2)
+    const base = { workspaceId: 'w', cwd: '/work', agentPreset: 'minimal' }
+    const closed = Object.freeze({ ...base, sessionId: 'closed' })
+    expect(await controller.create(closed)).toEqual(base)
+    for (const request of [
+      base,
+      ...['other', 'live', 'native'].map((sessionId) => ({ ...base, sessionId })),
+    ]) {
+      expect(await controller.create(request)).toBe(request)
+    }
+    await host.effects.at(-1)?.()
+    expect(controller.create).toBe(create)
+  })
+
   it('registers the inbox projection, installs the veto and re-registers active dsh bindings', async () => {
     const { env, host, service } = harness({
       bindings: [
