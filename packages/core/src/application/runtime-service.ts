@@ -68,8 +68,8 @@ class RuntimeServiceImpl implements RuntimeService {
   private readonly sessions = new Map<RuntimeSessionId, RuntimeSession>()
   private readonly pendingCreates = new Set<RuntimeSessionId>()
   private disposal?: Promise<void>
-  private readonly sessionDeps: RuntimeSessionDeps
   private disposed = false
+  private readonly sessionDeps: RuntimeSessionDeps
 
   constructor(options: RuntimeServiceOptions) {
     this.agents = new AgentRegistry(options.agents)
@@ -92,6 +92,7 @@ class RuntimeServiceImpl implements RuntimeService {
       toolAuthority: this.toolAuthority,
       ...(options.toolExposure !== undefined ? { toolExposure: options.toolExposure } : {}),
       cancelGraceMs: options.cancelGraceMs ?? 10_000,
+      serviceStopping: () => this.disposal !== undefined,
       serviceDisposed: () => this.disposed,
     }
   }
@@ -306,6 +307,9 @@ class RuntimeServiceImpl implements RuntimeService {
     this.sessions.set(sessionId, session)
     try {
       await request.prepareTools?.(sessionId)
+      // Disposal may already have detached this provisional session. No await
+      // may separate this check from queueing createAndAttach below.
+      this.assertAlive()
       request.signal?.throwIfAborted()
       if (
         this.sessionDeps.toolExposure === undefined &&

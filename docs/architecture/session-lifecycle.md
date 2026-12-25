@@ -72,9 +72,9 @@
 ## 7. 关闭与资源释放
 
 - `AgentSessionPort.close()`（关闭原生会话）只在两种情况下调用：显式 `close()`，以及原生会话刚创建即被丢弃（如 binding 写入失败）。`detach()`、连接意外关闭、取消收敛超时、附着失败与 `dispose()` 都只释放 `RuntimeConnection`——连接关闭负责释放其持有的全部本地资源（含各原生会话的本地句柄），但不调用原生会话的 `close()`，保证 binding 保持 `active` 时之后可以重新附着。
-- `detach()`：释放连接，原生会话保留（不关闭），binding 保持 `active`，状态 `detached`。
+- `detach()`：释放连接，原生会话保留（不关闭），binding 保持 `active`，状态 `detached`。仅有旧排队输入时保持分离。若释放连接期间收到新的 `submit`，待释放完成后重新附着，按原队列顺序处理旧输入和新输入。
 - `close()`：取消运行中 Turn 并等待收敛 → 丢弃队列 → 关闭原生会话（支持时）与连接 → 关闭工具端点并使该会话所有授权失效 → binding 标记 `closed` → 状态 `closed`。幂等。
-- `RuntimeService.dispose()`：分离所有会话（不关闭 binding、不关闭原生会话），关闭所有连接与端点；之后的调用返回 `INVALID_STATE`。
+- `RuntimeService.dispose()`：分离所有会话（不关闭 binding、不关闭原生会话），关闭所有连接与端点；关闭开始后拒绝新工作。若 `prepareTools` 此时才完成，创建以 `INVALID_STATE` 失败，不再建立连接。
 - 实现决策：每个 Runtime Session 独占一个 `RuntimeConnection`（简单、隔离、崩溃 containment）；连接池化留作后续优化，`AgentRuntimePort` 接口不变。
 - 合同测试断言：任何路径结束后，Test Adapter 记录的存活连接数与原生会话句柄数归零。
 

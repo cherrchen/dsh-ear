@@ -68,6 +68,8 @@ export interface RuntimeSessionDeps {
   readonly toolAuthority: ToolAuthority
   readonly toolExposure?: ToolExposurePort
   readonly cancelGraceMs: number
+  /** Stop new connections and input while existing handles are still needed for cleanup. */
+  readonly serviceStopping: () => boolean
   readonly serviceDisposed: () => boolean
 }
 
@@ -138,6 +140,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   private execution: ExecutionBoundary = 'idle'
   private readonly instructions: SessionInstructions | undefined
   private draining = false
+  private detaching = false
   /**
    * How many times the session was detached by an external settle (crash,
    * `detach()`, force-close). `kickPendingSeq` compares against it to tell a
@@ -211,6 +214,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     content: readonly InputContent[],
     options?: { mode?: DeliveryMode; inputId?: InputId },
   ): Promise<SubmitReceipt> {
+    this.assertAcceptingWork()
     this.assertUsable()
     const mode = options?.mode ?? 'queue'
     const inputId = options?.inputId ?? brandId<InputId>(this.deps.host.ids.mint('input'))
@@ -352,6 +356,9 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     await this.serialized(async () => {
       if (this.sessionState === 'closed' || this.sessionState === 'failed') return
       if (this.sessionState === 'detached' && this.connection === undefined) return
+      // Invalidate older kicks before abort or event listeners can submit again.
+      this.externalSettles++
+      this.detaching = true
       const turn = this.activeTurn
       if (turn !== undefined && !turn.settled) {
         turn.cancelRequested = true
@@ -372,11 +379,10 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       } else {
         this.settleAllPermissions({ kind: 'cancelled' })
       }
-      // Count the settle BEFORE the transport teardown: kicks recorded during
-      // the teardown window are live demand and may still be replayed.
-      this.externalSettles++
       await this.teardownConnection()
       this.setState('detached')
+      this.detaching = false
+      this.replayPendingKick()
       this.checkIdle()
     })
   }
@@ -502,6 +508,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   // ------------------------------------------------------------------
 
   private ensureAttached(): Promise<void> {
+    this.assertAcceptingWork()
     if (isAttachedState(this.sessionState)) return Promise.resolve()
     this.assertServiceAlive()
     if (this.attachPromise !== undefined) return this.attachPromise
@@ -765,11 +772,10 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   }
 
   private kick(): void {
-    if (this.deps.serviceDisposed()) return
-    if (this.draining) {
-      // A drain is mid-flight (e.g. settling an externally-failed turn); the
-      // submit that asked for this kick must not be lost — replay it when the
-      // loop finishes, unless an external settle has since made it stale.
+    if (this.deps.serviceStopping()) return
+    if (this.draining || this.detaching) {
+      // Remember demand until both drain and teardown finish. Another
+      // external settle invalidates the request to restart the queue.
       this.kickPendingSeq = this.externalSettles
       return
     }
@@ -779,11 +785,19 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     }
   }
 
+  /** Only the last of drain and detach to finish can restart the queue. */
+  private replayPendingKick(): void {
+    if (this.draining || this.detaching) return
+    const requested = this.kickPendingSeq === this.externalSettles
+    this.kickPendingSeq = -1
+    if (requested || (this.queue.length > 0 && isAttachedState(this.sessionState))) this.kick()
+  }
+
   private async drainQueue(): Promise<void> {
     if (this.draining) return
     this.draining = true
     try {
-      while (this.queue.length > 0) {
+      while (!this.detaching && this.queue.length > 0) {
         if (!isAttachedState(this.sessionState)) {
           if (this.sessionState === 'detached' || this.sessionState === 'starting') {
             try {
@@ -814,14 +828,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       }
     } finally {
       this.draining = false
-      // Replay a kick swallowed while the loop was exiting — only when it was
-      // recorded after the last external settle; a kick swallowed before a
-      // detach/crash points at queued inputs that wait for the next `submit`.
-      const hadPendingKick = this.kickPendingSeq === this.externalSettles
-      this.kickPendingSeq = -1
-      if (hadPendingKick || (this.queue.length > 0 && isAttachedState(this.sessionState))) {
-        this.kick()
-      }
+      this.replayPendingKick()
       this.checkIdle()
     }
   }
@@ -1168,6 +1175,10 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
 
   private invalidState(message: string): RuntimeError {
     return new RuntimeError('INVALID_STATE', message)
+  }
+
+  private assertAcceptingWork(): void {
+    if (this.deps.serviceStopping()) throw this.invalidState('runtime service is stopping')
   }
 
   private assertServiceAlive(): void {

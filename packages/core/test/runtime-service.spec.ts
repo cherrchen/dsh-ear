@@ -137,6 +137,7 @@ class FakeConnection implements RuntimeConnection {
   readonly resumeRequests: ResumeNativeSessionRequest[] = []
   createCalls = 0
   resumeCalls = 0
+  closeGate: Promise<void> | undefined
   createGate: Promise<void> | undefined
   resumeGate: Promise<void> | undefined
   createError: unknown
@@ -184,7 +185,7 @@ class FakeConnection implements RuntimeConnection {
     this.runtime.connectionClosed()
     this.releaseOwned()
     this.emitClosed(undefined)
-    return Promise.resolve()
+    return this.closeGate ?? Promise.resolve()
   }
 
   /** Simulate the harness process dying. */
@@ -562,6 +563,48 @@ describe('connection loss during attach', () => {
 })
 
 describe('dispose', () => {
+  it('never connects when prepareTools completes during disposal', async () => {
+    const { service, runtime, bindings } = makeService()
+    const sessionId = brandId<RuntimeSessionId>('s-dispose-prepare')
+    const entered = deferred()
+    const release = deferred()
+    const creating = service.createSession({
+      ...createRequest(sessionId),
+      prepareTools: async () => {
+        entered.resolve()
+        await release.promise
+      },
+    })
+    await entered.promise
+    const disposing = service.dispose()
+    release.resolve()
+    await expect(creating).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    await disposing
+    expect(runtime.connectCalls).toBe(0)
+    expect(runtime.liveConnections).toBe(0)
+    expect(bindings.peek(sessionId)).toBeUndefined()
+  })
+
+  it('suppresses pending reattachment when disposal starts during detach', async () => {
+    const { service, runtime } = makeService()
+    const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('s-dispose-detach')))
+    const connection = await waitForConnection(runtime)
+    const gate = deferred()
+    connection.closeGate = gate.promise
+    const detaching = session.detach()
+    await waitFor(() => connection.closed)
+    await session.submit([{ type: 'text', text: 'pending' }])
+    const disposing = service.dispose()
+    await expect(session.submit([{ type: 'text', text: 'late' }])).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    })
+    gate.resolve()
+    await Promise.all([detaching, disposing])
+    expect(runtime.connectCalls).toBe(1)
+    expect(runtime.liveConnections).toBe(0)
+    expect(runtime.prompts).toHaveLength(0)
+  })
+
   it('detaches an in-flight create instead of leaking the connection', async () => {
     const { service, runtime } = makeService()
     const sessionId = brandId<RuntimeSessionId>('s-dispose-create')
@@ -620,6 +663,35 @@ describe('turn interruption', () => {
     expect(session.snapshot().state).toBe('closed')
     expect(runtime.nativeCloses).toHaveLength(1)
     expect(bindings.peek(session.id)?.status).toBe('closed')
+  })
+
+  it.each([true, false])('restarts after a slow detach only for fresh demand (submit=%s)', async (submit) => {
+    const { service, runtime } = makeService()
+    const session = await service.createSession(createRequest(brandId<RuntimeSessionId>('s-slow-detach')))
+    const connection = await waitForConnection(runtime)
+    const gate = deferred()
+    connection.closeGate = gate.promise
+    runtime.turnHandler = () => deferred<TurnOutcome>().promise
+    await session.submit([{ type: 'text', text: 'running' }])
+    const old = await session.submit([{ type: 'text', text: 'old' }])
+    const detaching = session.detach()
+    await waitFor(() => connection.closed)
+    runtime.turnHandler = () => ({ kind: 'completed' })
+    const fresh = submit ? await session.submit([{ type: 'text', text: 'fresh' }]) : undefined
+    expect(runtime.connectCalls).toBe(1)
+    gate.resolve()
+    await detaching
+    if (fresh) {
+      await waitFor(() => runtime.prompts.length === 3, 1000)
+      expect(runtime.prompts.slice(1).map((turn) => turn.items[0]?.id)).toEqual([old.inputId, fresh.inputId])
+      expect(runtime.connectCalls).toBe(2)
+    } else {
+      expect(session.snapshot().state).toBe('detached')
+      expect(session.snapshot().queued.map((item) => item.id)).toEqual([old.inputId])
+      expect(runtime.connectCalls).toBe(1)
+    }
+    await service.dispose()
+    expect(runtime.liveConnections).toBe(0)
   })
 
   it('detach during a running turn cancels it but keeps the binding active', async () => {
