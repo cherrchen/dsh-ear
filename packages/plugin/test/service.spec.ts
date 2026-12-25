@@ -59,6 +59,7 @@ function createFakePluginContext(options: FakePluginContextOptions = {}) {
     },
   }
   const ctx = {
+    get: (name: string) => provided.get(name),
     logger: (scope = '') => ({
       scope,
       debug: () => {},

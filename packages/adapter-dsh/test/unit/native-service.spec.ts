@@ -622,6 +622,59 @@ describe('ExternalAgentNativeService promotion', () => {
     await h.dispose()
   })
 
+  it('guards only waking input until the matching target opens, then restores the original method', async () => {
+    const h = await harness()
+    const { session } = seedNative(h, {})
+    const send = vi.fn()
+    const agent = { id: session.id, send }
+    h.agents.set(session.id, agent)
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    const wake = () => agent.send({}, 'next-turn', true)
+    expect(wake).toThrow(/Switching/)
+    agent.send({}, 'next-step', false)
+    expect(send).toHaveBeenCalledTimes(1)
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(wake).toThrow(/Switching/)
+    await flush(12)
+    h.native.acknowledgePromotion(session.id, 'stale')
+    expect(wake).toThrow(/Switching/)
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(agent.send).toBe(send)
+    wake()
+    expect(send).toHaveBeenCalledTimes(2)
+    await h.dispose()
+  })
+
+  it('re-arms admission if a native pick is superseded again before create settles', async () => {
+    const h = await harness()
+    const { session } = seedNative(h, {})
+    const send = vi.fn()
+    const agent = { id: session.id, send }
+    h.agents.set(session.id, agent)
+    const virtual = { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } }
+    emitSessionEvent(h, session, virtual)
+    emitSessionEvent(h, session, { type: 'model/selection', data: h.defaults.current() })
+    expect(agent.send).toBe(send)
+    emitSessionEvent(h, session, virtual)
+    expect(() => agent.send({}, 'next-turn', true)).toThrow(/Switching/)
+    await flush(12)
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(agent.send).toBe(send)
+    await h.dispose()
+  })
+
+  it('removes the instance guard on unload when the original method was inherited', async () => {
+    const h = await harness()
+    const { session } = seedNative(h, {})
+    const agent = Object.assign(Object.create({ send: vi.fn() }), { id: session.id })
+    h.agents.set(session.id, agent)
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    expect(Object.hasOwn(agent, 'send')).toBe(true)
+    await h.dispose()
+    expect(Object.hasOwn(agent, 'send')).toBe(false)
+  })
+
   it('shares automatic promotion with explicit callers and never commits over a newer native pick', async () => {
     const h = await harness()
     const event = { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } }
@@ -662,6 +715,8 @@ describe('ExternalAgentNativeService promotion', () => {
     await flush(12)
 
     expect(h.external.created).toHaveLength(1)
+    expect(h.host.logger.calls.some(({ message }) => message.includes('marker write refused'))).toBe(true)
+    expect(Object.hasOwn(h.agents.get(session.id) as object, 'send')).toBe(false)
     // A session that cannot be marked is never promoted; the target is closed.
     expect(h.external.closed).toEqual(['external-1'])
     // The marker never landed and the virtual pick was reverted.

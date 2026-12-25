@@ -135,6 +135,7 @@ interface ClientMock {
 function clientMock(fail: ClientMock['fail'] = {}): ClientMock {
   const calls: ClientMock['calls'] = { setConfigOption: [] }
   const client = {
+    acknowledgePromotion: vi.fn(async () => {}),
     setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
       calls.setConfigOption.push({ sessionId, optionId, value })
       if (fail.setConfig !== undefined) throw fail.setConfig
@@ -309,6 +310,7 @@ describe('ExternalRuntimeDock promotion redirect', () => {
     await waitFor(() => {
       expect(workspace.openSession).toHaveBeenCalledWith('external-1')
     })
+    expect(props.client.acknowledgePromotion).toHaveBeenCalledWith('native-1', 'external-1')
     expect(workspace.archiveSession).toHaveBeenCalledWith('native-1')
     expect(initialize).toHaveBeenCalledWith(binding, { prompt: 'unsent', whenDraftExists: 'keep' })
   })

@@ -377,6 +377,14 @@ app
     authMethods: has('auth') ? [{ type: 'agent', id: 'fixture-login', name: 'Fixture Login' }] : [],
   }))
   .onRequest(methods.agent.session.new, async ({ params, client }) => {
+    if (has('gate-create') && STORE) {
+      writeFileSync(STORE + '.waiting', '1')
+      const deadline = Date.now() + 30000
+      while (!existsSync(STORE + '.release')) {
+        if (Date.now() > deadline) throw new Error('Timed out waiting for test to release session/new')
+        await sleep(20)
+      }
+    }
     if (has('auth')) throw RequestError.authRequired()
     requireInstructions(params)
     const sessionId = nextSessionId()

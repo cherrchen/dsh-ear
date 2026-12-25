@@ -105,6 +105,7 @@ export interface ExternalAgentRuntimeClient {
   discoverRuntimeModels(id: string, signal?: AbortSignal): Promise<ModelDiscoveryResult>
   /** Discover models and reasoning levels for an unsaved launch spec. */
   discoverDraftModels(launch: DraftRuntimeLaunch, signal?: AbortSignal): Promise<ModelDiscoveryResult>
+  acknowledgePromotion(sessionId: string, target: string): Promise<void>
   /** Explicitly promote a native session that recorded a virtual model selection. */
   promoteSession(sessionId: string, signal?: AbortSignal): Promise<string>
 }
@@ -172,6 +173,7 @@ export function createExternalAgentClient(rpc: ClientConnectionRpc): ExternalAge
       call<ModelDiscoveryResult>('discoverRuntimeModels', { id }, signal),
     discoverDraftModels: (launch, signal) =>
       call<ModelDiscoveryResult>('discoverDraftModels', { ...launch }, signal),
+    acknowledgePromotion: (sessionId, target) => call<void>('acknowledgePromotion', { sessionId, target }),
     promoteSession: async (sessionId, signal) => {
       const value = await call<{ sessionId: string }>('promoteSession', { sessionId }, signal)
       return value.sessionId

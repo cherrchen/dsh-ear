@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import {
@@ -42,14 +42,14 @@ test('native picker keeps a single composer through promotion and handoff', asyn
           home,
           join(lib.REPO_ROOT, FIXTURE_REL),
           id,
-          'resume,config-categories,config-mode,modes',
+          'resume,config-categories,config-mode,modes' + (id === 'switch-a' ? ',gate-create' : ''),
           id,
           ['fast', 'smart'],
         ),
       ),
     ) + E2E_OVERLAY_TAIL,
   )
-  expect(await lib.installPluginProfile('web', home)).toBe(0)
+  expect(await lib.installPluginProfile('web', home, process.env.DSH_SMOKE_PLUGIN_SOURCE)).toBe(0)
   const host = await bootWebHost({ home, overlayPath, workdir })
   try {
     await openApp(page, host)
@@ -81,6 +81,12 @@ test('native picker keeps a single composer through promotion and handoff', asyn
       return counts
     })
     await pick(page, 'switch-a', 'fast')
+    const gate = join(home, 'switch-a.sessions.json')
+    await expect.poll(() => existsSync(gate + '.waiting'), { timeout: 15000 }).toBe(true)
+    await composer.press('Enter')
+    await expect(page.getByText(/Switching to an external session/).first()).toBeVisible()
+    await expect(composer).toContainText('unsent')
+    writeFileSync(gate + '.release', '1')
     await expect(page.locator('[data-external-mode-select]').first()).toBeVisible({ timeout: 20000 })
     const promotion = { ...(await probe.jsonValue()), draft: await composer.innerText() }
     console.log({ promotion })

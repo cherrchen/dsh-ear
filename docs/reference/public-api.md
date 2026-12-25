@@ -133,6 +133,7 @@ wire 通道 `/api` → namespace `externalAgentRuntime`（`packages/adapter-dsh/
 | `discoverRuntimeModels` | `{id}`                                                  | `ModelDiscoveryResult` | 经短期 ACP 探针读取 `model`/`thought_level`；只返回结果，不落库                                          |
 | `discoverDraftModels`   | `{command, args?, env?, envPolicy?, passEnv?, flavor?}` | `ModelDiscoveryResult` | 对未保存草稿做同上发现                                                                                   |
 | `promoteSession`        | `{sessionId}`                                           | `{sessionId}`          | 显式提升 blank 原生会话；正常 GUI 路径由原生模型选择自动触发                                             |
+| `acknowledgePromotion`  | `{sessionId, target}`                                   | void                   | 在打开已提升的目标后确认导航，解除原生会话发送保护。未提交、目标不匹配或重复确认均无效                   |
 
 **错误映射**（`toRemoteError`）：runtime `NOT_FOUND`/`UNSUPPORTED`/`INVALID_INPUT` → `external-agent/not-found` / `external-agent/unsupported` / `gateway/bad-request`；其余一切（含 `UNAUTHORIZED`、`RUNTIME_*`、非 RuntimeError）→ `gateway/internal`。`getBinding`/`runtimeHandle` 的冷会话查找直接抛 `external-agent/not-found`（details `{sessionId, kind}`）。
 

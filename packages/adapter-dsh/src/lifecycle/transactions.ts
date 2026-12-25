@@ -272,7 +272,9 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
   let scope: Scope | undefined
   try {
     const lastTurn = deps.agents.turnBoundaryOf(session).lastTurn
-    const records = new SessionRecordWriter(session)
+    const records = new SessionRecordWriter(session, undefined, (error) => {
+      deps.hostCtx.logger.warn(`external session "${session.id}" binding record failed: ${String(error)}`)
+    })
     agent = new ExternalAgent({
       hostCtx: deps.hostCtx,
       session,

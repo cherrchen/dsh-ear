@@ -377,6 +377,16 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
     }
   }
 
+  /** Release the native send guard after navigation to this exact target. */
+  @Remote('acknowledgePromotion')
+  async acknowledgePromotion(
+    request: SessionRefRequest & { readonly target: string },
+    signal: AbortSignal,
+  ): Promise<void> {
+    signal.throwIfAborted()
+    this.nativeService().acknowledgePromotion(request.sessionId, request.target)
+  }
+
   /** The native integration service, or a wire-visible refusal when it is not mounted. */
   private nativeService(): ExternalAgentNativeService {
     const service = this.hostCtx.get('externalAgentNative')

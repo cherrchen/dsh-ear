@@ -25,7 +25,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { Service } from '@deepseek-ai/cordis'
-import type { ModelSelection } from '@deepseek-ai/dsh-agent'
+import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
@@ -164,6 +164,7 @@ export class ExternalAgentNativeService extends Service {
   private storedDefinitionsCache: AgentDefinition[] = []
   private readonly promoted = new Set<string>()
   private readonly promoting = new Set<string>()
+  private readonly admission = new Map<string, { release: () => void; target?: string }>()
   /**
    * Last `model/selection` observed per session, keyed by identity so a
    * collected Session cannot leak entries. The event lands durable before
@@ -191,6 +192,7 @@ export class ExternalAgentNativeService extends Service {
       this.onSessionEvent(session, event)
     })
     const disposeDisposed = ctx.on('session/disposed', (session: Session) => {
+      this.releaseAdmission(session.id)
       this.promoted.delete(session.id)
       this.promoting.delete(session.id)
     })
@@ -199,6 +201,7 @@ export class ExternalAgentNativeService extends Service {
     this.started = true
     return async () => {
       this.started = false
+      for (const id of this.admission.keys()) this.releaseAdmission(id)
       for (const timer of this.restoreTimers) clearTimeout(timer)
       this.restoreTimers.clear()
       disposeListener()
@@ -496,6 +499,48 @@ export class ExternalAgentNativeService extends Service {
   // Promotion
   // ------------------------------------------------------------------
 
+  /**
+   * DSH 0.3 routes both followup and steer through this Agent's public send
+   * method. Reject BEFORE inbox admission (pre-step would already consume the
+   * blank turn). Scope the override to this one live native instance, leave
+   * non-waking injections alone and preserve the original property descriptor.
+   */
+  private guardAdmission(agent: Agent): void {
+    const id = String(agent.id)
+    if (this.admission.has(id)) return
+    const original = agent.send
+    const own = Object.getOwnPropertyDescriptor(agent, 'send')
+    let active = true
+    const guarded: Agent['send'] = function (this: Agent, message, target, wakeup) {
+      if (active && wakeup) {
+        throw new RuntimeError(
+          'INVALID_STATE',
+          'Switching to an external session. Wait for it to open, then send again.',
+        )
+      }
+      return original.call(this, message, target, wakeup)
+    }
+    Object.defineProperty(agent, 'send', { configurable: true, writable: true, value: guarded })
+    this.admission.set(id, {
+      release() {
+        active = false
+        if (agent.send !== guarded) return
+        if (own) Object.defineProperty(agent, 'send', own)
+        else Reflect.deleteProperty(agent, 'send')
+      },
+    })
+  }
+
+  private releaseAdmission(id: string): void {
+    this.admission.get(id)?.release()
+    this.admission.delete(id)
+  }
+
+  /** A stale client cannot unlock a pending promotion or a different target. */
+  acknowledgePromotion(sessionId: string, target: string): void {
+    if (target && this.admission.get(sessionId)?.target === target) this.releaseAdmission(sessionId)
+  }
+
   private onSessionEvent(session: Session, event: SessionEvent): void {
     if (!this.started || event.type !== 'model/selection') return
     const selection = event.data as ModelSelection
@@ -503,6 +548,15 @@ export class ExternalAgentNativeService extends Service {
     // observed pick lets an in-flight promotion detect that a newer pick
     // superseded the one it was created for.
     this.observedSelections.set(session, selection)
+    // The automatic fallback written inside commit must not unlock the
+    // source before the client opens the target. A later explicit real pick
+    // remains an escape hatch if the client disappeared before acknowledging.
+    if (
+      !this.isVirtualSelection(selection) &&
+      !(this.promoted.has(session.id) && this.promoting.has(session.id))
+    ) {
+      this.releaseAdmission(session.id)
+    }
     this.handleSelection(session, selection)
   }
 
@@ -520,7 +574,13 @@ export class ExternalAgentNativeService extends Service {
       return
     }
     const id = String(session.id)
-    if (this.promoted.has(id) || this.promoting.has(id)) return
+    if (this.promoted.has(id)) return
+    if (this.promoting.has(id)) {
+      // A virtual → native → virtual sequence can re-enter before the first
+      // create settles. The intermediate native choice released the guard.
+      this.guardAdmission(agent)
+      return
+    }
     if (this.wasPromoted(session)) {
       this.promoted.add(id)
       return
@@ -573,7 +633,13 @@ export class ExternalAgentNativeService extends Service {
    */
   private redriveLatest(session: Session, driven: ModelSelection): void {
     const latest = this.observedSelections.get(session)
-    if (latest === undefined || selectionEquals(latest, driven)) return
+    if (
+      !this.started ||
+      this.hostCtx.sessions.get(session.id) !== session ||
+      latest === undefined ||
+      selectionEquals(latest, driven)
+    )
+      return
     this.handleSelection(session, latest)
   }
 
@@ -666,6 +732,11 @@ export class ExternalAgentNativeService extends Service {
     let live: LiveExternalAgent | undefined
     let committed = false
     try {
+      const sourceAgent = this.hostCtx.agents.get(session.id)
+      if (sourceAgent === undefined || sourceAgent instanceof ExternalAgent) {
+        throw new RuntimeError('INVALID_STATE', 'native agent is no longer available')
+      }
+      this.guardAdmission(sourceAgent)
       if (cwd === undefined || cwd === '') {
         throw new RuntimeError(
           'INVALID_INPUT',
@@ -693,11 +764,17 @@ export class ExternalAgentNativeService extends Service {
           details: { sessionId: String(session.id) },
         })
       }
-      const marked = markPromotedSession(session, {
-        sessionId: String(live.session.id),
-        agentDefinitionId: route.providerId,
-        model: selection.model,
-      })
+      const marked = markPromotedSession(
+        session,
+        {
+          sessionId: String(live.session.id),
+          agentDefinitionId: route.providerId,
+          model: selection.model,
+        },
+        (error) => {
+          this.hostCtx.logger.warn(`native session "${session.id}" promotion record failed: ${String(error)}`)
+        },
+      )
       if (!marked) {
         // The marker is the browser's navigation signal; a session that cannot
         // be marked is never promoted — the created target goes away with it.
@@ -708,6 +785,8 @@ export class ExternalAgentNativeService extends Service {
         )
       }
       this.promoted.add(String(session.id))
+      const guard = this.admission.get(session.id)
+      if (guard) guard.target = String(live.session.id)
       committed = true
       this.revertSelection(session, previousSelection, undefined, previousDefault)
       this.restoreDefault(previousDefault)
@@ -730,6 +809,7 @@ export class ExternalAgentNativeService extends Service {
             `"${route.providerId}" failed; the virtual selection was reverted: ${String(error)}`,
         )
         this.revertSelection(session, previousSelection, 'promotion failed', previousDefault)
+        this.releaseAdmission(session.id)
       } else {
         this.hostCtx.logger.warn(
           `native session "${String(session.id)}": promotion to external runtime ` +
@@ -746,7 +826,7 @@ export class ExternalAgentNativeService extends Service {
    * first turn started — all checked AFTER `createSession` returns.
    */
   private postCreateBlockReason(session: Session, signal?: AbortSignal): string | undefined {
-    if (signal?.aborted === true) {
+    if (!this.started || signal?.aborted === true) {
       return `session "${String(session.id)}" promotion aborted before it could commit`
     }
     if (this.hostCtx.sessions.get(session.id) !== session) {

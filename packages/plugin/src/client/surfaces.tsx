@@ -453,6 +453,7 @@ function redirectTargetOf(projection: ExternalAgentRuntimeProjection | undefined
  * had none) is archived — an external source stays in history either way.
  */
 function useSessionRedirect(
+  client: ExternalAgentRuntimeClient,
   projection: ExternalAgentRuntimeProjection | undefined,
   sessionId: SessionId,
   workspace: UiWorkspace | undefined,
@@ -460,6 +461,8 @@ function useSessionRedirect(
   conversation: IConversation | undefined,
   t: T,
 ): void {
+  const connection = useRef(client)
+  connection.current = client
   const tracker = useRef<{ source: SessionId; primed: boolean; redirected: string | undefined }>({
     source: sessionId,
     primed: false,
@@ -486,6 +489,11 @@ function useSessionRedirect(
     if (target === undefined || target === '' || workspace === undefined || sessions === undefined) return
     if (state.redirected === target) return
     const controller = new AbortController()
+    const navigate = () => {
+      workspace.openSession(target as SessionId)
+      state.redirected = target
+      if (!external) void connection.current.acknowledgePromotion(sessionId, target).catch(() => {})
+    }
     void sessions
       .using(
         target as SessionId,
@@ -498,8 +506,7 @@ function useSessionRedirect(
           }
           const source = sessions.binding(sessionId)
           if (source === undefined || conversation === undefined) {
-            state.redirected = target
-            workspace.openSession(target as SessionId)
+            navigate()
             return
           }
           const input = conversation.input.for(source.ctx)
@@ -523,8 +530,7 @@ function useSessionRedirect(
           }
           // Commit only here: an attempt aborted before this point stays
           // retriable on the next projection change for the same target.
-          state.redirected = target
-          workspace.openSession(target as SessionId)
+          navigate()
           if (archive) void workspace.archiveSession(sessionId).catch(() => {})
         },
       )
@@ -553,6 +559,7 @@ export type ExternalRuntimeDockProps = PropsRuntime<'conversation.input.dock'> &
  * the only visible output is a compact handoff failure line.
  */
 export function ExternalRuntimeDock({
+  client,
   sessionId,
   useProjection,
   workspace,
@@ -562,7 +569,7 @@ export function ExternalRuntimeDock({
 }: ExternalRuntimeDockProps) {
   const projection = useProjection('externalAgentRuntime')
   const external = externalProjectionOf(projection)
-  useSessionRedirect(projection, sessionId, workspace, sessions, conversation, t)
+  useSessionRedirect(client, projection, sessionId, workspace, sessions, conversation, t)
   if (external?.handoffError === undefined) return null
   return (
     <div className={css.error} role="alert" data-external-runtime-error>

@@ -43,6 +43,7 @@ import {
   openRuntimeConfigStore,
 } from '@dsh-ear/adapter-dsh'
 import type { ConfiguredRuntime, RuntimeReasoning } from '@dsh-ear/adapter-dsh'
+import { bindHostSessionRecords } from './compat/session-records.ts'
 import { createSchemaValidator } from './schema-validator.ts'
 import { distributionCatalog, resolveHarnessLaunch } from './distribution.ts'
 
@@ -144,6 +145,7 @@ export function apply(ctx: Context, config: ServiceConfig): void {
   const host = createHostServices(ctx)
 
   ctx.effect(async () => {
+    await bindHostSessionRecords(ctx)
     const bindings = await openBindingStore(ctx)
     // Native session integration: the GUI-managed runtime registry lives in
     // its own storage domain; the core definition source reads the merged

@@ -171,6 +171,7 @@ describe('externalAgentRuntime runtime-configuration methods', () => {
     await client.detectKnownHarnesses()
     await client.discoverDraftModels({ command: 'devin', args: ['acp'], env: { TOKEN: 'x' } })
     const promoted = await client.promoteSession('native-1')
+    await client.acknowledgePromotion('native-1', promoted)
 
     expect(calls.map((call) => call.endpoint)).toEqual([
       'externalAgentRuntime/listRuntimes',
@@ -183,6 +184,7 @@ describe('externalAgentRuntime runtime-configuration methods', () => {
       'externalAgentRuntime/detectKnownHarnesses',
       'externalAgentRuntime/discoverDraftModels',
       'externalAgentRuntime/promoteSession',
+      'externalAgentRuntime/acknowledgePromotion',
     ])
     expect(payloadOf(calls[1]!)).toEqual({
       id: 'devin',
@@ -198,6 +200,7 @@ describe('externalAgentRuntime runtime-configuration methods', () => {
     expect(payloadOf(calls[7]!)).toEqual({})
     expect(payloadOf(calls[8]!)).toEqual({ command: 'devin', args: ['acp'], env: { TOKEN: 'x' } })
     expect(payloadOf(calls[9]!)).toEqual({ sessionId: 'native-1' })
+    expect(payloadOf(calls[10]!)).toEqual({ sessionId: 'native-1', target: 'external-1' })
     expect(promoted).toBe('external-1')
   })
 })
