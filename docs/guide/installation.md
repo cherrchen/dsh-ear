@@ -95,7 +95,7 @@ agents:
 
 自动识别只检查文件，不启动进程。`source` 表示本地适配器 `local` 或 Host `path`，`available` 只表示找到入口，`auth` 为 `unknown`。找不到的预设不会出现在自动识别列表。**发现入口、完成 ACP 握手、已通过认证是不同的事**。获取模型会实际启动 Harness 并创建临时会话，可能访问厂商服务；认证失败时先按厂商说明完成登录，或用 `passEnv` 明确放行所需变量。不要把密钥放进命令或参数。
 
-Desktop 应使用 [packed 安装而非源码链接](../troubleshooting/desktop-plugin-enable-enoent-pnpm-path.md)。若 Host 本身是 Electron，插件不把应用可执行文件当作 Node 使用；可改用绝对路径。GUI 保存的是选中时的命令和参数；升级插件或 Node 后如旧脚本路径失效，请重新选择预设，或手动填写下列裸命令以便重新解析。
+Desktop 应使用 [packed 安装而非源码链接](../troubleshooting/desktop-plugin-enable-enoent-pnpm-path.md)。在 Electron 下，插件优先用 Desktop 随附的独立 Node.js 启动本地适配器，其次查找 Host PATH 中的 Node.js。两者都不可用时，按上面的规则查找独立 ACP 命令。仅安装原生 `claude` 或 `codex` 命令无法替代 ACP 适配器。GUI 保存的是选中时的命令和参数；升级插件或 Node 后如旧脚本路径失效，请重新选择预设，或手动填写下列裸命令以便重新解析。
 
 ### 未验证的候选（只示范入口，不代表认证或模型可用）
 

@@ -1,8 +1,9 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { detectKnownHarnesses } from '@dsh-ear/adapter-dsh'
 import { distributionCatalog, resolveHarnessLaunch } from '../src/distribution.ts'
 
@@ -51,6 +52,65 @@ describe('host distribution resolution', () => {
       ...launch,
       command: process.execPath,
       args: [script, ...launch.args],
+    })
+  })
+
+  describe('Desktop', () => {
+    afterEach(() => vi.unstubAllGlobals())
+
+    function desktop() {
+      vi.stubGlobal('process', {
+        ...process,
+        versions: { ...process.versions, electron: 'test' },
+        execPath: join(root, 'Desktop'),
+        resourcesPath: root,
+      })
+    }
+
+    it.each(['claude-agent-acp', 'codex-acp'])('detects and runs local %s without PATH', (command) => {
+      const node = process.execPath
+      const script = fixture(command)
+      desktop()
+      const bundled = join(
+        root,
+        'runtime',
+        'primary-runtime',
+        'dependencies',
+        'node',
+        'bin',
+        process.platform === 'win32' ? 'node.exe' : 'node',
+      )
+      const lookup = (name: string) => (name === bundled ? node : undefined)
+      const detected = detectKnownHarnesses(distributionCatalog(resolveManifest, lookup), () => false, {
+        PATH: '',
+      })
+      expect(detected).toMatchObject([{ command, path: script, source: 'local' }])
+      writeFileSync(script, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))')
+      const args = ['a b', '$bar; echo']
+      const launch = resolveHarnessLaunch({ command, args }, resolveManifest, lookup)
+      expect(launch.command).toBe(node)
+      expect(execFileSync(launch.command, launch.args, { encoding: 'utf8' })).toBe(JSON.stringify(args))
+    })
+
+    it('uses PATH Node or falls back to a standalone adapter if Node is missing', () => {
+      const command = 'codex-acp'
+      const file = fixture(command)
+      desktop()
+      const launch = { command, args: [] }
+      const pathNode = (name: string) =>
+        name === (process.platform === 'win32' ? 'node.exe' : 'node') ? 'system-node' : undefined
+      expect(resolveHarnessLaunch(launch, resolveManifest, pathNode)).toEqual({
+        command: 'system-node',
+        args: [file],
+      })
+      const standalone = (name: string) => (name === command ? '/standalone' : undefined)
+      expect(
+        distributionCatalog(resolveManifest, standalone).find((row) => row.id === 'codex'),
+      ).toMatchObject({ source: 'path', path: '/standalone' })
+      expect(resolveHarnessLaunch(launch, resolveManifest, standalone)).toBe(launch)
+      expect(distributionCatalog(resolveManifest, absent).find((row) => row.id === 'codex')?.available).toBe(
+        false,
+      )
     })
   })
 
