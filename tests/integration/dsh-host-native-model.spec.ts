@@ -95,12 +95,12 @@ function agentYaml(id: string, tag: string): string {
     '        args:',
     `          - ${JSON.stringify(fixtureAgent)}`,
     '        env:',
-    '          FIXTURE_SCENARIO: "stream,resume,config-categories,cancel-honor,slow"',
+    '          FIXTURE_SCENARIO: "stream,resume,config-categories,long-context,cancel-honor,slow"',
     `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, `${tag}.sessions.json`))}`,
     `          FIXTURE_PIDFILE: ${JSON.stringify(join(home, `${tag}.pid`))}`,
     '        models:',
     '          - fast',
-    '          - smart',
+    '          - "deepseek-flash[1m]"',
     '        reasoning:',
     '          efforts:',
     '            - id: low',
@@ -226,7 +226,7 @@ describe('native model routing on a real DSH host', () => {
       `[native-model] catalog default=${JSON.stringify(catalog.default)} group=${JSON.stringify(group)}`,
     )
     expect(group, 'virtual provider group').toBeDefined()
-    expect(group?.models.map((model) => model.id)).toEqual(['fast', 'smart'])
+    expect(group?.models.map((model) => model.id)).toEqual(['fast', 'deepseek-flash[1m]'])
     // Declared reasoning levels reach the native Effort row through the LLM
     // adapter, so the picker can offer them for the virtual model.
     expect(group?.models[0]?.reasoning?.efforts.map((effort) => effort.id)).toEqual(['low', 'medium', 'high'])
@@ -249,7 +249,7 @@ describe('native model routing on a real DSH host', () => {
     await sc.selectModel({
       sessionId: native.sessionId,
       provider: RUNTIME_ID,
-      model: 'smart',
+      model: 'deepseek-flash[1m]',
       reasoningEffort: 'high',
     })
 
@@ -302,7 +302,7 @@ describe('native model routing on a real DSH host', () => {
     expect(external?.agentDefinitionId).toBe(RUNTIME_ID)
     expect(modelSelection?.next).toMatchObject({
       provider: RUNTIME_ID,
-      model: 'smart',
+      model: 'deepseek-flash[1m]',
       reasoningEffort: 'high',
     })
 
@@ -318,7 +318,7 @@ describe('native model routing on a real DSH host', () => {
         projection?.configOptions?.find(
           (option) => option.id === id || (category !== undefined && option.category === category),
         )?.currentValue
-      return valueOf('model') === 'smart' && valueOf('effort', 'thought_level') === 'high'
+      return valueOf('model') === 'deepseek-flash[1m]' && valueOf('effort', 'thought_level') === 'high'
     })
 
     // The deployment default must not be overwritten by the virtual model.

@@ -42,7 +42,7 @@
 外部会话不再有独立创建入口，走**原生「新建聊天」+ 原生模型选择器**：
 
 1. 在目标 workspace 点「新建聊天」，得到原生空白会话；
-2. 打开原生模型选择器，选择 `<harness>/<model>`（例如 `devin/swe-2`）。这些虚拟模型来自已启用 Harness 的「获取模型」发现结果（GUI 注册表）或 `agents[]` 的显式声明（cordis 配置）；Harness 报告的推理等级（ACP `thought_level`，如 Devin/Antigravity）会出现在同一选择器的 Effort 行，选择后写入 Harness；
+2. 打开原生模型选择器，选择 `<harness>/<model>`（例如 `devin/swe-2`）。模型 ID 中的方括号会原样保留，例如 `claude-code/deepseek-flash[1m]`。实际上下文长度由 Harness 和模型服务决定。这些虚拟模型来自已启用 Harness 的「获取模型」发现结果（GUI 注册表）或 `agents[]` 的显式声明（cordis 配置）；Harness 报告的推理等级（ACP `thought_level`，如 Devin/Antigravity）会出现在同一选择器的 Effort 行，选择后写入 Harness；
 3. 选择后 Host 会在**同一工作目录**创建 ExternalAgent 会话，浏览器自动切换过去。切换完成前发送会被拒绝，不会排队或自动重发。请等外部会话打开，核对模型和草稿后再发送。普通文本草稿会随切换带过去，附件或会话内引用留在原会话，此时原会话不会被归档；
 4. 部署默认模型**不会**被虚拟模型覆盖；选择虚拟模型后默认值会自动恢复。
 

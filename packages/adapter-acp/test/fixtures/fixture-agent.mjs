@@ -164,7 +164,7 @@ function sessionConfig() {
         currentValue: 'fast',
         options: [
           { value: 'fast', name: 'Fast' },
-          { value: 'smart', name: 'Smart' },
+          { value: has('long-context') ? 'deepseek-flash[1m]' : 'smart', name: 'Smart' },
         ],
       },
       {
