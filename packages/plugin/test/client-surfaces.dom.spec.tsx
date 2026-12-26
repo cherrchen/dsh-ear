@@ -310,9 +310,52 @@ describe('ExternalRuntimeDock promotion redirect', () => {
     await waitFor(() => {
       expect(workspace.openSession).toHaveBeenCalledWith('external-1')
     })
-    expect(props.client.acknowledgePromotion).toHaveBeenCalledWith('native-1', 'external-1')
-    expect(workspace.archiveSession).toHaveBeenCalledWith('native-1')
     expect(initialize).toHaveBeenCalledWith(binding, { prompt: 'unsent', whenDraftExists: 'keep' })
+    // The acknowledgement is due only once the source view has actually left:
+    // navigation alone settles nothing, and archiving follows the ack.
+    expect(props.client.acknowledgePromotion).not.toHaveBeenCalled()
+    expect(workspace.archiveSession).not.toHaveBeenCalled()
+    view.unmount()
+    await waitFor(() => {
+      expect(props.client.acknowledgePromotion).toHaveBeenCalledWith('native-1', 'external-1')
+    })
+    await waitFor(() => {
+      expect(workspace.archiveSession).toHaveBeenCalledWith('native-1')
+    })
+  })
+
+  it('acknowledges without navigating when primed on an already-promoted source', async () => {
+    vi.mocked(workspace.openSession).mockClear()
+    const { props } = dockProps({ isExternal: false, promotedSessionId: 'external-1' })
+    render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
+    await waitFor(() => {
+      expect(props.client.acknowledgePromotion).toHaveBeenCalledWith('native-1', 'external-1')
+    })
+    expect(workspace.openSession).not.toHaveBeenCalled()
+  })
+
+  it('neither drops nor sends the ack when a dependency re-runs the effect', async () => {
+    vi.mocked(workspace.openSession).mockClear()
+    const { props } = dockProps({ isExternal: false, promotedSessionId: 'external-1' })
+    const view = render(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false }).props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    view.rerender(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
+    await waitFor(() => {
+      expect(workspace.openSession).toHaveBeenCalledWith('external-1')
+    })
+    // A locale swap re-runs the redirect effect without the view leaving.
+    const otherT = ((key: string) => `other:${key}`) as unknown as typeof t
+    view.rerender(
+      <ExternalRuntimeDock {...({ ...props, t: otherT } as unknown as ExternalRuntimeDockProps)} />,
+    )
+    expect(props.client.acknowledgePromotion).not.toHaveBeenCalled()
+    view.unmount()
+    await waitFor(() => {
+      expect(props.client.acknowledgePromotion).toHaveBeenCalledWith('native-1', 'external-1')
+    })
   })
 
   it('keeps the source session when its draft carries scoped data', async () => {

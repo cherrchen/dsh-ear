@@ -320,7 +320,7 @@ describe('approval audit records', () => {
 describe('wire contract', () => {
   it('exposes identity, version, and a pass-through view', () => {
     expect(def.key).toBe('externalAgentRuntime')
-    expect(def.stateVersion).toBe(1)
+    expect(def.stateVersion).toBe(2)
     const state = def.init()
     expect(def.wire.view(state)).toBe(state)
     expect(state).toEqual({
@@ -361,6 +361,37 @@ describe('promotion marker (native → external session)', () => {
     expect(apply(promoted, record('promotion', { sessionId: 'external-1' }, 2))).toBe(promoted)
     expect(apply(promoted, record('promotion', {}, 3))).toBe(promoted)
     expect(apply(promoted, record('promotion', { sessionId: '' }, 4))).toBe(promoted)
+  })
+})
+
+describe('promotion failure record', () => {
+  it('exposes the failure message without a target', () => {
+    const state = apply(
+      def.init(),
+      record('promotion', { error: 'harness refused', agentDefinitionId: 'devin', model: 'swe-2' }),
+    )
+    expect(state.promotionError).toBe('harness refused')
+    expect(state.promotedSessionId).toBeUndefined()
+    expect(externalAgentRuntimeProjectionSchema.parse(state)).toBeDefined()
+    expect(apply(state, record('promotion', { error: 'harness refused' }, 2))).toBe(state)
+  })
+
+  it('is cleared by a later successful promotion', () => {
+    const failed = apply(def.init(), record('promotion', { error: 'boom' }))
+    const recovered = apply(failed, record('promotion', { sessionId: 'external-9' }, 2))
+    expect(recovered.promotionError).toBeUndefined()
+    expect(recovered.promotedSessionId).toBe('external-9')
+  })
+
+  it('is cleared by a later model/selection event, together with a handoff failure', () => {
+    let state = apply(def.init(), record('promotion', { error: 'boom' }))
+    state = apply(state, record('handoff', { error: 'nope' }, 2))
+    expect(state.promotionError).toBe('boom')
+    expect(state.handoffError).toBe('nope')
+    const cleared = apply(state, native('model/selection', { provider: 'p', model: 'm' }, 3))
+    expect(cleared.promotionError).toBeUndefined()
+    expect(cleared.handoffError).toBeUndefined()
+    expect(apply(cleared, native('model/selection', { provider: 'p', model: 'm' }, 4))).toBe(cleared)
   })
 })
 

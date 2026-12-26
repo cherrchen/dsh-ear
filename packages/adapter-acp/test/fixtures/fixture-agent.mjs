@@ -48,6 +48,7 @@
  *                    answers with the connected tool list. Connect/disconnect/
  *                    call evidence is appended to FIXTURE_MCP_LOG (JSONL).
  *
+ * `FIXTURE_MODELS` overrides the `config-categories` model values (comma list).
  * `FIXTURE_GC_PIDFILE` (with `grandchild`) receives the grandchild pid;
  * `FIXTURE_PIDFILE` always receives this process's pid; `FIXTURE_SESSION_STORE`
  * persists sessions (incl. prompt history) across process restarts.
@@ -62,6 +63,7 @@ import { agent, methods, ndJsonStream, RequestError, PROTOCOL_VERSION } from '@a
 
 const SCENARIOS = new Set((process.env.FIXTURE_SCENARIO ?? 'basic').split(',').filter(Boolean))
 const has = (name) => SCENARIOS.has(name)
+const MODELS = process.env.FIXTURE_MODELS?.split(',')
 
 // Sessions persist to FIXTURE_SESSION_STORE (JSON) so a respawned fixture
 // still "knows" earlier sessions — simulating a harness with server-side
@@ -161,8 +163,8 @@ function sessionConfig() {
         name: 'Model',
         type: 'select',
         category: 'model',
-        currentValue: 'fast',
-        options: [
+        currentValue: MODELS?.[0] ?? 'fast',
+        options: MODELS?.map((value) => ({ value, name: value })) ?? [
           { value: 'fast', name: 'Fast' },
           { value: has('long-context') ? 'deepseek-flash[1m]' : 'smart', name: 'Smart' },
         ],

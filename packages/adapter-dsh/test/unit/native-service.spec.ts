@@ -116,15 +116,27 @@ interface FakeSession {
   header: { cwd?: string }
   ownEvents(): { type: string; data: unknown; seq: number }[]
   append(inputs: readonly (readonly [string, unknown, ...unknown[]])[]): []
+  /**
+   * Land an event in the durable log the way the host does BEFORE the
+   * `session/event` listeners run — without touching `appended`, which tracks
+   * only the service's own writes.
+   */
+  inject(type: string, data: unknown): void
 }
 
-function fakeSession(id: string, options: { cwd?: string; events?: { type: string; data: unknown }[] } = {}) {
+function fakeSession(
+  id: string,
+  options: { cwd?: string; events?: { type: string; data: unknown; ignorable?: boolean }[] } = {},
+) {
   const events = (options.events ?? []).map((event, index) => ({ ...event, seq: index }))
   const appended: (readonly [string, unknown])[] = []
   const session: FakeSession = {
     id: SessionId(id),
     header: { ...(options.cwd === undefined ? {} : { cwd: options.cwd }) },
     ownEvents: () => events,
+    inject(type, data) {
+      events.push({ type, data, seq: events.length })
+    },
     append(inputs) {
       for (const input of inputs) {
         appended.push(input)
@@ -303,12 +315,18 @@ async function harness(
   }
 }
 
-/** Invoke the registered `session/event` listener the way cordis would. */
+/**
+ * Invoke the registered `session/event` listener the way cordis would. The
+ * host lands the event durable BEFORE the listeners run, so the emulation
+ * injects it first — the service's settlement and idempotence scans read the
+ * durable log, not the emission.
+ */
 function emitSessionEvent(
   harness: Harness,
   session: FakeSession,
   event: { type: string; data: unknown },
 ): void {
+  session.inject(event.type, event.data)
   const listeners = harness.host.listeners.get('session/event') ?? []
   for (const listener of listeners) listener(session, event)
 }
@@ -570,13 +588,27 @@ describe('ExternalAgentNativeService routes', () => {
     await h.dispose()
   })
 
-  it('reports the last real deployment default and ignores a virtual one', async () => {
+  it('drops a virtual selection saved as deployment default and delegates real ones', async () => {
     const h = await harness({ configured: [] })
     await h.native.createRuntime({ id: 'local', displayName: 'Local', command: 'local', models: ['m1'] })
-    expect(h.native.realDefault()).toEqual({ provider: 'deepseek-official', model: 'deepseek-flash' })
+    // The guard wraps the live service: a virtual route never reaches the
+    // persisted default, while a real provider save passes through untouched.
     await h.defaults.service.saveSelection({ provider: 'local', model: 'm1' })
-    expect(h.native.realDefault()).toEqual({ provider: 'deepseek-official', model: 'deepseek-flash' })
+    expect(h.defaults.saves).toEqual([])
+    expect(h.defaults.current().provider).toBe('deepseek-official')
+    await h.defaults.service.saveSelection({ provider: 'deepseek-official', model: 'deepseek-pro' })
+    expect(h.defaults.saves).toEqual([{ provider: 'deepseek-official', model: 'deepseek-pro' }])
+    expect(h.defaults.current().model).toBe('deepseek-pro')
     await h.dispose()
+  })
+
+  it('restores the original saveSelection on dispose', async () => {
+    const h = await harness()
+    const guarded = h.defaults.service.saveSelection
+    await h.dispose()
+    expect(h.defaults.service.saveSelection).not.toBe(guarded)
+    await h.defaults.service.saveSelection({ provider: 'devin', model: 'swe-2' })
+    expect(h.defaults.saves).toEqual([{ provider: 'devin', model: 'swe-2' }])
   })
 
   it('reports missing discovery and unknown runtimes', async () => {
@@ -590,14 +622,18 @@ describe('ExternalAgentNativeService routes', () => {
 describe('ExternalAgentNativeService promotion', () => {
   function seedNative(
     h: Harness,
-    options: { cwd?: string; turns?: number; events?: { type: string; data: unknown }[] },
+    options: {
+      cwd?: string
+      turns?: number
+      events?: { type: string; data: unknown; ignorable?: boolean }[]
+    },
   ) {
     const created = fakeSession('native-1', {
       ...(options.cwd === undefined ? { cwd: '/work' } : { cwd: options.cwd }),
       ...(options.events === undefined ? {} : { events: options.events }),
     })
     h.sessions.set('native-1', created.session)
-    h.agents.set('native-1', { id: SessionId('native-1') })
+    h.agents.set('native-1', { id: SessionId('native-1'), session: created.session })
     h.turnCounts.set('native-1', options.turns ?? 0)
     return created
   }
@@ -611,14 +647,103 @@ describe('ExternalAgentNativeService promotion', () => {
     expect(h.external.created).toHaveLength(1)
     expect(h.external.created[0]).toMatchObject({ cwd: '/work' })
     expect(h.external.created[0]?.modelSelection).toEqual({ provider: 'devin', model: 'swe-2' })
-    // The native session's virtual selection is reverted to the real default.
-    expect(appended).toContainEqual(['model/selection', h.defaults.current()])
+    // The source keeps the user's pick until the client acknowledges it left:
+    // no selection append happens at commit time.
+    expect(appended.filter((input) => input[0] === 'model/selection')).toEqual([])
     expect(h.defaults.current().provider).toBe('deepseek-official')
 
-    // Idempotent: a repeated selection event does not create a second session.
+    // Idempotent before settlement: a repeated selection event does not
+    // create a second session.
     emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
     await flush(12)
     expect(h.external.created).toHaveLength(1)
+
+    // The acknowledgement settles the source: the previous real selection is
+    // appended exactly once and further acknowledgements are no-ops.
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(appended.filter((input) => input[0] === 'model/selection')).toEqual([
+      ['model/selection', h.defaults.current()],
+    ])
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(appended.filter((input) => input[0] === 'model/selection')).toHaveLength(1)
+
+    // After settlement a new virtual pick on the still-blank source promotes
+    // again, writing a second target.
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    expect(h.external.created).toHaveLength(2)
+    await h.dispose()
+  })
+
+  it('settles the source through the latest marker only and ignores stale targets', async () => {
+    const h = await harness()
+    const { session, appended } = seedNative(h, {})
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    expect(h.external.created).toHaveLength(1)
+
+    // A wrong or stale target never settles and never releases anything.
+    h.native.acknowledgePromotion(session.id, 'external-999')
+    expect(appended.filter((input) => input[0] === 'model/selection')).toEqual([])
+
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(appended.filter((input) => input[0] === 'model/selection')).toHaveLength(1)
+
+    // Re-promote after settlement, then the first target is stale: only the
+    // LATEST marker's target acknowledges.
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    expect(h.external.created).toHaveLength(2)
+    const selections = () => appended.filter((input) => input[0] === 'model/selection')
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(selections()).toHaveLength(1)
+    h.native.acknowledgePromotion(session.id, 'external-2')
+    expect(selections()).toHaveLength(2)
+    await h.dispose()
+  })
+
+  it('acknowledges against the durable marker even without an in-memory guard', async () => {
+    const h = await harness()
+    // A session reopened after a host restart: the marker and the virtual
+    // pick are durable, but no admission guard was ever armed this lifetime.
+    const { session, appended } = seedNative(h, {
+      events: [
+        { type: 'model/selection', data: { provider: 'deepseek-official', model: 'deepseek-flash' } },
+        { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } },
+        {
+          type: 'plugin:dsh-ear/promotion',
+          ignorable: true,
+          data: { sessionId: 'external-cold', agentDefinitionId: 'devin', model: 'swe-2' },
+        },
+      ],
+    })
+    h.native.acknowledgePromotion(session.id, 'external-cold')
+    expect(appended).toContainEqual([
+      'model/selection',
+      { provider: 'deepseek-official', model: 'deepseek-flash' },
+    ])
+    // An unknown or disposed session acknowledges to nothing.
+    expect(() => h.native.acknowledgePromotion('native-missing', 'external-cold')).not.toThrow()
+    await h.dispose()
+  })
+
+  it('settles a promoted source when its native agent is published without a client', async () => {
+    const h = await harness()
+    const { session, appended } = seedNative(h, {})
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    expect(h.external.created).toHaveLength(1)
+    expect(appended.filter((input) => input[0] === 'model/selection')).toEqual([])
+
+    // No client ever acknowledges; a republication of the native agent (as a
+    // host restart would) settles the source in a microtask instead.
+    const created = h.host.listeners.get('agent/created') ?? []
+    const agent = h.agents.get(session.id)
+    for (const listener of created) listener({ agent })
+    await flush(4)
+    expect(appended.filter((input) => input[0] === 'model/selection')).toEqual([
+      ['model/selection', h.defaults.current()],
+    ])
     await h.dispose()
   })
 
@@ -799,6 +924,64 @@ describe('ExternalAgentNativeService promotion', () => {
     await flush(12)
     expect(h.external.created).toHaveLength(0)
     expect(appended).toContainEqual(['model/selection', real])
+    // The refusal is durable and visible: the rollback lands first, then the
+    // failure record — so the record's own ordering never clears it.
+    const rollback = appended.findIndex((input) => input[0] === 'model/selection')
+    const record = appended.findIndex((input) => input[0] === 'plugin:dsh-ear/promotion')
+    expect(record).toBeGreaterThan(rollback)
+    expect(appended.at(record)?.[1]).toMatchObject({
+      agentDefinitionId: 'devin',
+      model: 'swe-2',
+    })
+    const recordData = appended.at(record)?.[1] as { error?: string } | undefined
+    expect(typeof recordData?.error).toBe('string')
+    await h.dispose()
+  })
+
+  it('rolls a failed promotion back exactly once and records the failure', async () => {
+    const h = await harness()
+    h.external.createSession = async () => {
+      throw new Error('spawn refused')
+    }
+    const real = { provider: 'deepseek-official', model: 'deepseek-flash' }
+    const { session, appended } = seedNative(h, {
+      events: [{ type: 'model/selection', data: real }],
+    })
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    const selections = appended.filter((input) => input[0] === 'model/selection')
+    expect(selections).toEqual([['model/selection', real]])
+    const record = appended.find((input) => input[0] === 'plugin:dsh-ear/promotion')
+    expect(record?.[1]).toMatchObject({ agentDefinitionId: 'devin', model: 'swe-2' })
+    const recordData = record?.[1] as { error?: string; sessionId?: string } | undefined
+    expect(recordData?.error).toContain('spawn refused')
+    expect(recordData?.sessionId).toBeUndefined()
+
+    // A failed promotion never blocks the next pick: the rollback selection
+    // already settled the seat, so a re-pick promotes again.
+    let counter = 0
+    h.external.createSession = async () => {
+      counter += 1
+      return { session: { id: SessionId(`external-r${counter}`) } }
+    }
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    await flush(12)
+    expect(counter).toBe(1)
+    await h.dispose()
+  })
+
+  it('writes no failure record when a newer pick supersedes the promotion', async () => {
+    const h = await harness()
+    const { session, appended } = seedNative(h, {})
+    emitSessionEvent(h, session, { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } })
+    emitSessionEvent(h, session, {
+      type: 'model/selection',
+      data: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    })
+    await flush(12)
+    expect(h.external.closed).toEqual(['external-1'])
+    expect(appended.filter((input) => input[0] === 'model/selection')).toEqual([])
+    expect(appended.every((input) => input[0] !== 'plugin:dsh-ear/promotion')).toBe(true)
     await h.dispose()
   })
 
@@ -837,11 +1020,8 @@ describe('ExternalAgentNativeService promotion', () => {
     await h.dispose()
   })
 
-  it('restores the deployment default after a virtual selection on an external session', async () => {
+  it('keeps the deployment default real when a virtual label is picked on an external session', async () => {
     const h = await harness()
-    // Simulate the post-save state: the default is virtual when the event
-    // arrives, so the service must fall back to the last real default.
-    await h.defaults.service.saveSelection({ provider: 'devin', model: 'swe-2' })
     const externalSession = fakeSession('external-1', { cwd: '/work' })
     h.sessions.set('external-1', externalSession.session)
     // A real ExternalAgent instance: the service branches on instanceof.
@@ -862,9 +1042,11 @@ describe('ExternalAgentNativeService promotion', () => {
       type: 'model/selection',
       data: { provider: 'devin', model: 'swe-2' },
     })
+    // The controller's background save lands through the guard, which drops
+    // it: the default never turns virtual, so nothing needs restoring.
+    await h.defaults.service.saveSelection({ provider: 'devin', model: 'swe-2' })
     await flush(4)
-    await new Promise((resolve) => setTimeout(resolve, 800))
-    await flush(4)
+    expect(h.defaults.saves).toEqual([])
     expect(h.defaults.current().provider).toBe('deepseek-official')
     expect(h.external.created).toHaveLength(0)
     await h.dispose()

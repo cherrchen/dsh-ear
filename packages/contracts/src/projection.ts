@@ -74,4 +74,10 @@ export interface ExternalAgentRuntimeProjection {
   readonly handoffSessionId?: string
   /** Failure text when a handoff could not create its target Session. */
   readonly handoffError?: string
+  /**
+   * Failure text when a promotion (or a refused native-side switch) rolled
+   * the virtual selection back. Cleared by the next model selection and by a
+   * successful promotion.
+   */
+  readonly promotionError?: string
 }

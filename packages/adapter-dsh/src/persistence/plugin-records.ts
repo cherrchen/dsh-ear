@@ -98,8 +98,10 @@ export interface ExternalAgentRecord {
 
 /** The promotion marker carried by the promotion record. */
 export interface ExternalPromotionRecord {
-  /** External session created for the promoted native Session. */
-  readonly sessionId: string
+  /** External session created for the promoted native Session; absent on failure. */
+  readonly sessionId?: string
+  /** Failure text when the promotion (or the switch) was refused. */
+  readonly error?: string
   /** Runtime/definition that was selected. */
   readonly agentDefinitionId: string
   /** Virtual model id that triggered the promotion. */

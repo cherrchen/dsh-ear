@@ -64,6 +64,7 @@ export const externalAgentRuntimeProjectionSchema = z.object({
   promotedSessionId: z.string().optional(),
   handoffSessionId: z.string().optional(),
   handoffError: z.string().optional(),
+  promotionError: z.string().optional(),
 }) as unknown as z.ZodType<ExternalAgentRuntimeProjection>
 
 const EMPTY: ExternalAgentRuntimeProjection = Object.freeze({
@@ -199,17 +200,26 @@ function foldRecord(
       }
     }
     case 'promotion': {
+      if (record.error !== undefined && record.error !== '') {
+        return state.promotionError === record.error ? state : { ...state, promotionError: record.error }
+      }
       const promoted = record.sessionId
-      if (promoted === undefined || promoted === '' || state.promotedSessionId === promoted) return state
-      return { ...state, promotedSessionId: promoted }
+      if (promoted === undefined || promoted === '') return state
+      // A successful promotion retires the failure text of an earlier attempt.
+      const { promotionError: _cleared, ...rest } = state
+      if (state.promotedSessionId === promoted && state.promotionError === undefined) return state
+      return { ...rest, promotedSessionId: promoted }
     }
     case 'handoff': {
       if (record.error !== undefined && record.error !== '') {
         return state.handoffError === record.error ? state : { ...state, handoffError: record.error }
       }
       const target = record.sessionId
-      if (target === undefined || target === '' || state.handoffSessionId === target) return state
-      return { ...state, handoffSessionId: target }
+      if (target === undefined || target === '') return state
+      // A successful handoff retires the failure text of an earlier attempt.
+      const { handoffError: _cleared, ...rest } = state
+      if (state.handoffSessionId === target && state.handoffError === undefined) return state
+      return { ...rest, handoffSessionId: target }
     }
     case 'turn': {
       const event = record.event
@@ -263,11 +273,19 @@ export const externalAgentRuntimeProjectionDefinition = {
       const next = state.pendingApprovals.filter((entry) => entry !== id)
       return next.length === state.pendingApprovals.length ? state : { ...state, pendingApprovals: next }
     }
+    if (event.type === 'model/selection') {
+      // A newer pick supersedes any switch failure: the rollback lands BEFORE
+      // the failure record, so whatever selection arrives later than the
+      // record is always a fresh user action.
+      if (state.handoffError === undefined && state.promotionError === undefined) return state
+      const { handoffError: _handoff, promotionError: _promotion, ...rest } = state
+      return rest
+    }
     return state
   },
   wire: {
     viewSchema: externalAgentRuntimeProjectionSchema,
     view: (state: ExternalAgentRuntimeProjection) => state,
   },
-  stateVersion: 1,
+  stateVersion: 2,
 } satisfies ProjectionDefinition<'externalAgentRuntime', ExternalAgentRuntimeProjection>

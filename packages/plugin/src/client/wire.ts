@@ -286,6 +286,8 @@ export interface ExternalAgentRuntimeProjection {
   readonly handoffSessionId?: string
   /** Failure text for a handoff that could not create its target session. */
   readonly handoffError?: string
+  /** Failure text for a promotion or native-side switch that was rolled back. */
+  readonly promotionError?: string
 }
 
 /**

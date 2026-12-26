@@ -73,19 +73,6 @@ interface WorkspaceRegistryLike {
   resolveByPath(path: string): Promise<{ attachSession(sessionId: SessionId): Promise<void> } | undefined>
 }
 
-/**
- * Structural face of the host's `agentDefaultModel` service. Typed locally
- * rather than imported so this package does not take a run-time dependency on
- * a package it only reads through `ctx.get`.
- */
-interface AgentDefaultModelFace {
-  currentSelection(): ModelSelection
-  saveSelection(selection: ModelSelection): Promise<void>
-}
-
-/** Delays at which the deployment default is restored after a virtual pick. */
-const HANDOFF_DEFAULT_RESTORE_DELAYS_MS = [0, 150, 600] as const
-
 export class DshIntegrationService extends Service {
   static inject = [
     'agents',
@@ -110,7 +97,6 @@ export class DshIntegrationService extends Service {
   private readonly creating = new Set<Promise<LiveExternalAgent>>()
   private readonly workspaceAttachAttempted = new Set<SessionId>()
   private readonly disposers: (() => void | Promise<void>)[] = []
-  private readonly defaultRestoreTimers = new Set<ReturnType<typeof setTimeout>>()
   private liveShutdown: Promise<void> | undefined
   private started = false
 
@@ -199,8 +185,6 @@ export class DshIntegrationService extends Service {
     )
     return async () => {
       await this.shutdownLiveAgents()
-      for (const timer of this.defaultRestoreTimers) clearTimeout(timer)
-      this.defaultRestoreTimers.clear()
       for (const dispose of this.disposers.splice(0)) await dispose()
       await this.inboxHandle?.dispose()
       await this.externalRuntimeHandle?.dispose()
@@ -266,16 +250,13 @@ export class DshIntegrationService extends Service {
     }
     const native = this.hostCtx.get('externalAgentNative')
     if (native !== undefined && native.isRoutedProvider(selection.provider)) {
+      // The default-model guard on the native integration keeps the virtual
+      // pick from being persisted as the deployment default.
       const live = await this.createSession({
         agentId: brandId<AgentDefinitionId>(selection.provider),
         cwd,
         modelSelection: selection,
       })
-      // The session controller saves the picked selection as the deployment
-      // default right after `model.select` returns. A virtual label must never
-      // become it, so restore the last real default once that write lands.
-      const previous = native.realDefault()
-      if (previous !== undefined) this.restoreDefaultAfterHandoff(previous, native)
       return String(live.session.id)
     }
     await mkdir(cwd, { recursive: true })
@@ -406,36 +387,6 @@ export class DshIntegrationService extends Service {
       this.hostCtx.logger.warn(
         `external session "${sessionId}": workspace attach failed (session stays ungrouped): ${String(error)}`,
       )
-    }
-  }
-
-  /**
-   * Put the deployment default back to a real provider after a handoff picked
-   * a virtual label. Multiple delayed attempts cover the controller's
-   * background write ordering without reading private state; a default that
-   * already names a real provider is left alone.
-   * @param previous - last real default observed before the pick.
-   * @param native - native-integration face answering whether a provider is virtual.
-   */
-  private restoreDefaultAfterHandoff(
-    previous: ModelSelection,
-    native: { isRoutedProvider(providerId: string): boolean },
-  ): void {
-    const defaults = this.hostCtx.get('agentDefaultModel') as AgentDefaultModelFace | undefined
-    if (defaults === undefined) return
-    for (const delay of HANDOFF_DEFAULT_RESTORE_DELAYS_MS) {
-      const timer = setTimeout(() => {
-        this.defaultRestoreTimers.delete(timer)
-        const current = defaults.currentSelection()
-        if (current.provider === previous.provider && current.model === previous.model) return
-        if (!native.isRoutedProvider(current.provider)) return
-        void defaults.saveSelection(previous).catch((error: unknown) => {
-          this.hostCtx.logger.warn(
-            `external session handoff: restoring the deployment default failed: ${String(error)}`,
-          )
-        })
-      }, delay)
-      this.defaultRestoreTimers.add(timer)
     }
   }
 

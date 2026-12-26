@@ -463,16 +463,38 @@ function useSessionRedirect(
 ): void {
   const connection = useRef(client)
   connection.current = client
+  const workspaceRef = useRef(workspace)
+  workspaceRef.current = workspace
   const tracker = useRef<{ source: SessionId; primed: boolean; redirected: string | undefined }>({
     source: sessionId,
     primed: false,
     redirected: undefined,
   })
+  // The acknowledgement is due only once the source view has actually left:
+  // navigate() records it here and the sessionId-scoped effect below flushes
+  // it from its cleanup, so a dependency re-run (locale, services) neither
+  // sends it early nor drops it.
+  const pendingAck = useRef<{ target: string; archive: boolean } | undefined>(undefined)
   const external = projection?.isExternal === true
   const target = redirectTargetOf(projection)
   const ready = projection !== undefined
   const draftKept = t('redirect.draftKept')
   const transferFailed = t('redirect.transferFailed')
+  useEffect(() => {
+    return () => {
+      const pending = pendingAck.current
+      if (pending === undefined) return
+      pendingAck.current = undefined
+      void connection.current
+        .acknowledgePromotion(sessionId, pending.target)
+        .catch(() => {})
+        .then(() => {
+          // Archiving follows the acknowledgement either way: the source is
+          // history once the view left it, even if the host already settled.
+          if (pending.archive) void workspaceRef.current?.archiveSession(sessionId).catch(() => {})
+        })
+    }
+  }, [sessionId])
   useEffect(() => {
     const state = tracker.current
     if (state.source !== sessionId) {
@@ -484,15 +506,22 @@ function useSessionRedirect(
     if (!state.primed) {
       state.primed = true
       state.redirected = target
+      // Primed on a projection that already carries the target: this is a
+      // reopened source, not a navigation request — but its admission guard
+      // may still be armed, so the acknowledgement is due without leaving.
+      if (!external && target !== undefined && target !== '') {
+        void connection.current.acknowledgePromotion(sessionId, target).catch(() => {})
+      }
       return
     }
     if (target === undefined || target === '' || workspace === undefined || sessions === undefined) return
     if (state.redirected === target) return
     const controller = new AbortController()
-    const navigate = () => {
+    const navigate = (archive: boolean) => {
+      // Recorded first: opening the target may unmount this view synchronously.
+      if (!external) pendingAck.current = { target, archive }
       workspace.openSession(target as SessionId)
       state.redirected = target
-      if (!external) void connection.current.acknowledgePromotion(sessionId, target).catch(() => {})
     }
     void sessions
       .using(
@@ -506,7 +535,7 @@ function useSessionRedirect(
           }
           const source = sessions.binding(sessionId)
           if (source === undefined || conversation === undefined) {
-            navigate()
+            navigate(false)
             return
           }
           const input = conversation.input.for(source.ctx)
@@ -530,8 +559,7 @@ function useSessionRedirect(
           }
           // Commit only here: an attempt aborted before this point stays
           // retriable on the next projection change for the same target.
-          navigate()
-          if (archive) void workspace.archiveSession(sessionId).catch(() => {})
+          navigate(archive)
         },
       )
       .catch(() => {
@@ -570,10 +598,13 @@ export function ExternalRuntimeDock({
   const projection = useProjection('externalAgentRuntime')
   const external = externalProjectionOf(projection)
   useSessionRedirect(client, projection, sessionId, workspace, sessions, conversation, t)
-  if (external?.handoffError === undefined) return null
+  // External sessions surface handoff failures, native ones the promotion or
+  // cross-boundary refusal they were rolled back with.
+  const failure = external !== undefined ? external.handoffError : projection?.promotionError
+  if (failure === undefined) return null
   return (
     <div className={css.error} role="alert" data-external-runtime-error>
-      {external.handoffError}
+      {failure}
     </div>
   )
 }
