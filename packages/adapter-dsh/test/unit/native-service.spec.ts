@@ -788,6 +788,27 @@ describe('ExternalAgentNativeService promotion', () => {
     await h.dispose()
   })
 
+  it('unlocks waking input when a real pick supersedes a second promotion', async () => {
+    const h = await harness()
+    const { session } = seedNative(h, {})
+    const send = vi.fn()
+    const agent = { id: session.id, send }
+    h.agents.set(session.id, agent)
+    const virtual = { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } }
+    emitSessionEvent(h, session, virtual)
+    await flush(12)
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    emitSessionEvent(h, session, virtual)
+    expect(() => agent.send({}, 'next-turn', true)).toThrow(/Switching/)
+    emitSessionEvent(h, session, { type: 'model/selection', data: h.defaults.current() })
+    await flush(12)
+    expect(h.external.closed).toEqual(['external-2'])
+    expect(agent.send).toBe(send)
+    agent.send({}, 'next-turn', true)
+    expect(send).toHaveBeenCalledOnce()
+    await h.dispose()
+  })
+
   it('a late ack for the settled target neither unlocks nor rolls back a re-promotion', async () => {
     const h = await harness()
     const { session, appended } = seedNative(h, {})

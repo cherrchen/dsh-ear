@@ -168,9 +168,8 @@ export class ExternalAgentNativeService extends Service {
   private registration: { (): void; replace(providers: string[]): void } | undefined
   private routes: VirtualModelRoutes = []
   private storedDefinitionsCache: AgentDefinition[] = []
-  private readonly promoted = new Set<string>()
   private readonly promoting = new Set<string>()
-  private readonly admission = new Map<string, { release: () => void; target?: string }>()
+  private readonly admission = new Map<string, { release: () => void }>()
   /**
    * Last `model/selection` observed per session, keyed by identity so a
    * collected Session cannot leak entries. The event lands durable before
@@ -198,7 +197,6 @@ export class ExternalAgentNativeService extends Service {
     })
     const disposeDisposed = ctx.on('session/disposed', (session: Session) => {
       this.releaseAdmission(session.id)
-      this.promoted.delete(session.id)
       this.promoting.delete(session.id)
     })
     // Recovery without a client: a native agent published for a session whose
@@ -594,8 +592,8 @@ export class ExternalAgentNativeService extends Service {
    */
   private settlePromotedSource(session: Session): void {
     if (this.hostCtx.sessions.get(session.id) !== session) return
-    if (!this.wasPromoted(session)) return
-    if (this.promotionSettled(session)) return
+    const state = this.promotionStateOf(session)
+    if (state.target === undefined || state.settled) return
     const latest = this.latestSelectionOf(session)
     if (latest === undefined || !this.isVirtualSelection(latest)) return
     const fallback = this.previousSelectionOf(session) ?? this.captureDefault()
@@ -616,15 +614,9 @@ export class ExternalAgentNativeService extends Service {
     // observed pick lets an in-flight promotion detect that a newer pick
     // superseded the one it was created for.
     this.observedSelections.set(session, selection)
-    // The automatic fallback written inside commit must not unlock the
-    // source before the client opens the target. A later explicit real pick
-    // remains an escape hatch if the client disappeared before acknowledging.
-    if (
-      !this.isVirtualSelection(selection) &&
-      !(this.promoted.has(session.id) && this.promoting.has(session.id))
-    ) {
-      this.releaseAdmission(session.id)
-    }
+    // Commit no longer writes a real selection. A real pick always ends the
+    // current guard, even if a previous promotion of this source succeeded.
+    if (!this.isVirtualSelection(selection)) this.releaseAdmission(session.id)
     this.handleSelection(session, selection)
   }
 
@@ -644,13 +636,8 @@ export class ExternalAgentNativeService extends Service {
       this.guardAdmission(agent)
       return
     }
-    if (!this.promotionSettled(session) && (this.promoted.has(id) || this.wasPromoted(session))) {
-      // A repeated virtual pick before the source settles stays idempotent.
-      // Once the settlement selection (or any real pick) lands after the
-      // latest marker, the still-blank source promotes again instead.
-      this.promoted.add(id)
-      return
-    }
+    const state = this.promotionStateOf(session)
+    if (state.target !== undefined && !state.settled) return
     const previousDefault = this.captureDefault()
     const previousSelection = this.previousSelectionOf(session) ?? previousDefault
     if (agent.status === 'running') {
@@ -747,10 +734,8 @@ export class ExternalAgentNativeService extends Service {
         details: { sessionId },
       })
     }
-    if (!this.promotionSettled(session) && (this.promoted.has(id) || this.wasPromoted(session))) {
-      const existing = this.promotedSessionOf(session)
-      if (existing !== undefined) return existing
-    }
+    const state = this.promotionStateOf(session)
+    if (state.target !== undefined && !state.settled) return state.target
     const selection = this.pendingVirtualSelectionOf(session)
     if (selection === undefined) {
       throw new RuntimeError('INVALID_INPUT', `session "${sessionId}" has no virtual model selection`, {
@@ -853,9 +838,6 @@ export class ExternalAgentNativeService extends Service {
           { details: { sessionId: String(session.id) } },
         )
       }
-      this.promoted.add(String(session.id))
-      const guard = this.admission.get(session.id)
-      if (guard) guard.target = String(live.session.id)
       committed = true
       // The source keeps the user's virtual pick until the client acknowledges
       // it left (or the session is republished without one): reverting here
@@ -974,16 +956,6 @@ export class ExternalAgentNativeService extends Service {
     return this.lastGoodDefault
   }
 
-  /** Whether a promotion marker already exists in this session's durable log. */
-  private wasPromoted(session: Session): boolean {
-    return this.promotionStateOf(session).target !== undefined
-  }
-
-  /** Whether the latest promotion was settled by a real selection after it. */
-  private promotionSettled(session: Session): boolean {
-    return this.promotionStateOf(session).settled
-  }
-
   /**
    * The durable promotion state of one session: the target of the LATEST
    * success marker (a re-promotion writes a new one; failure records have no
@@ -1026,11 +998,6 @@ export class ExternalAgentNativeService extends Service {
       throw new Error('the agentDefaultModel service is not mounted on this host')
     }
     return face
-  }
-
-  /** The external session id recorded by the latest promotion success marker. */
-  private promotedSessionOf(session: Session): string | undefined {
-    return this.promotionStateOf(session).target
   }
 
   /**
