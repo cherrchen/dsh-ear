@@ -438,12 +438,19 @@ export const externalSessionMessageDefinition: ConversationNodeDefinition<Extern
   buildViewNode: (context) => {
     const state = context.state
     if (state === undefined) return null
-    return externalNode(context, 'external-session-message', state.firstSeq - 0.1, {
-      text: state.text,
-      ...(state.senderId === undefined ? {} : { senderId: state.senderId }),
-      ...(state.recipientId === undefined ? {} : { recipientId: state.recipientId }),
-      time: state.time,
-    })
+    // Keep inter-agent instructions visible after the tool process folds.
+    return externalNode(
+      context,
+      'external-session-message',
+      state.firstSeq - 0.1,
+      {
+        text: state.text,
+        ...(state.senderId === undefined ? {} : { senderId: state.senderId }),
+        ...(state.recipientId === undefined ? {} : { recipientId: state.recipientId }),
+        time: state.time,
+      },
+      'turn',
+    )
   },
 }
 

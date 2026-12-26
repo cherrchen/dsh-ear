@@ -268,6 +268,7 @@ describe('externalSessionMessageDefinition (ADR-0016)', () => {
     const state = externalSessionMessageDefinition.start(contextFor(), match as never, NO_READER)
     const view = externalSessionMessageDefinition.buildViewNode!(contextWithState(state) as never)
     expect(view?.kind).toBe('external-session-message')
+    expect(view).toMatchObject({ groupTree: 'turn' })
     const data = view?.data as { text: string; senderId?: string; recipientId?: string }
     expect(data.text).toBe('hello child')
     expect(data.senderId).toBe('root-1')

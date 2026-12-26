@@ -47,7 +47,7 @@
 
 ![DSH 原生子智能体完成任务，可继续输入](./model-transition-evidence/native.png)
 
-**Stage 3 — PARTIALLY VERIFIED**。ACP fixture 通过标准父公告和独立子 ID 提供输出；EAR 投影为 `one-shot` 会话，不创建本地 Agent。`fixture-subagents.jsonl`、`dsh-host-harness-children.spec.ts`、`harness-subagents.spec.ts` 分别覆盖回放、真实 Host 与原生只读页面。子会话工作结果以 Harness 报告为准；断开时页头显示 Disconnected，DSH 对未闭合回合的原生 `interrupted` 提示会显示 Stopped，不代表 Harness 确认取消。真实厂商仅执行 [initialize](./model-transition-evidence/initialize.json)，实际委派和页面 `NOT_RUN`，见[兼容矩阵](../../reference/agent-compatibility-matrix.md#7-harness-子会话acp-subagents)。
+**Stage 3 — PARTIALLY VERIFIED**。ACP fixture 通过标准父公告和独立子 ID 提供输出；EAR 投影为 `one-shot` 会话，不创建本地 Agent。`fixture-subagents.jsonl`、`dsh-host-harness-children.spec.ts`、`harness-subagents.spec.ts` 分别覆盖回放、真实 Host 与原生只读页面。子会话工作结果以 Harness 报告为准；断开时页头显示 Disconnected，DSH 对未闭合回合的原生 `interrupted` 提示会显示 Stopped，不代表 Harness 确认取消。标准协议的真实厂商验证仅执行 [initialize](./model-transition-evidence/initialize.json)。补充验证已回放 Devin、Antigravity 的真实工具记录并检查原生页面，见[兼容矩阵](../../reference/agent-compatibility-matrix.md#7-harness-子会话acp-subagents)。
 
 ![Harness 子会话运行中，显示只读来源及已通告的取消能力](./model-transition-evidence/harness.png)
 

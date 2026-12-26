@@ -123,7 +123,7 @@ Harness ─MCP─▶ tool-bridge ─▶ core 授权 ─▶ NativeSubagentDelegat
 结果：activation.result ─▶ 账本 settled ─▶ dsh_subagent_status ─▶ Harness
 
 投影（Harness 执行）
-Harness ─ACP subagent_update─▶ adapter-acp 注册表 ─▶ child-session.* 事件 ─▶ core
+Harness ─ACP 标准公告或已识别的委派工具─▶ adapter-acp ─▶ child-session.* 事件 ─▶ core
         ─▶ HarnessChildrenProjector ─▶ 只读投影会话 + subagent/catalog ─▶ 原生子 Agent 页面
 取消：停止按钮 ─▶ Remote cancelChildSession ─▶ session/cancel（仅当已通告）
 ```

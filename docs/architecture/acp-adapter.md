@@ -82,6 +82,8 @@
 | `session_message` / `session_message_chunk` | `session.message`                           |
 | 子会话的 `session/request_permission`       | 带 `childSessionId` 的权限请求              |
 
+`projection/tool-children.ts` 按 ADR-0016 第 9 条将匹配的合并工具快照额外投影为 `child-session.updated` 和 `child-session.event`，不改变协议能力或注册表。
+
 对子会话只会发送 `session/cancel`（仅在已通告时）和对其请求的响应。
 
 ## 6. 已知限制

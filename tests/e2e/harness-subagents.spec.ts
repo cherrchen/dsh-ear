@@ -72,6 +72,9 @@ test.beforeAll(async ({ browser }) => {
     home,
     'ear-harness-subagents-e2e.overlay.yml',
     buildOverlay([
+      ...['devin', 'agy'].map((id) =>
+        agentYaml(home, fixtureAgent, id, 'recorded-' + id, id, ['fast'], 'Recorded ' + id),
+      ),
       agentYaml(
         home,
         fixtureAgent,
@@ -99,7 +102,7 @@ test.afterAll(async () => {
 })
 
 /** Create the external session through the native model picker (once). */
-async function createSession(): Promise<void> {
+async function createSession(provider = RUNTIME_ID): Promise<void> {
   await dismissBlockingDialogs(page, 12)
   await page
     .getByRole('button', { name: /new session/i })
@@ -113,12 +116,36 @@ async function createSession(): Promise<void> {
   await submenu.or(page.getByRole('menuitemradio').first()).first().waitFor()
   if (await submenu.isVisible()) await submenu.click()
   const row = page
-    .locator(`button[role="menuitemradio"]:has([data-provider-id="${RUNTIME_ID}"][data-model-id="fast"])`)
+    .locator(`button[role="menuitemradio"]:has([data-provider-id="${provider}"][data-model-id="fast"])`)
     .first()
   await row.waitFor({ state: 'visible', timeout: 15_000 })
   await row.click()
   await page.getByText('dsh-ear', { exact: true }).first().waitFor({ state: 'visible', timeout: 30_000 })
   await page.waitForTimeout(1_000)
+}
+
+for (const [provider, title, task] of [
+  ['devin', 'Inspect workspace', 'Check project layout.'],
+  ['agy', 'Workspace Smoke Tester', 'Run a smoke test.'],
+] as const) {
+  test('opens the recorded ' + provider + ' tool invocation as a read-only child', async () => {
+    await createSession(provider)
+    await sendPrompt('Replay ' + provider)
+    const row = page.getByText(title, { exact: true }).and(page.locator('[data-activity-text]'))
+    await expect(row).toHaveCount(1, { timeout: 30_000 })
+    await shot(page, 'recorded-' + provider + '-catalog')
+    await row.click()
+    await expect(page.locator('[data-harness-child-activity="idle"]').first()).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect(page.getByText('One-shot tasks do not accept follow-ups').first()).toBeVisible()
+    await expect(page.locator('[data-harness-child-stop]')).toHaveCount(0)
+    await expect(page.locator('[data-notice-kind="session-message"]')).toHaveText(task)
+    if (provider === 'devin') {
+      await expect(page.locator('[data-harness-child-error]')).toHaveText('Canceled due to user interrupt')
+    }
+    await shot(page, 'recorded-' + provider + '-child')
+  })
 }
 
 test('harness-owned children in the native subagent UI', async () => {

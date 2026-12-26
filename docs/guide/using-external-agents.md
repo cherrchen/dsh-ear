@@ -56,6 +56,7 @@
   - `external-reasoning`：Harness 自报的思考内容，标题为「思考」，折叠行摘要取首行，展开后显示完整 Markdown；
   - `external-tool`：观察到的工具调用行——标题是本地化动作词（运行命令 / 读取 / 编辑等），摘要是命令或调用标题。命令行摘要保持原生单行省略号形态；execute 调用若能从 `rawInput`/`rawOutput` 提取命令、cwd、输出和退出码，展开后是承载完整命令的终端卡片。其余调用（以及无法提取终端的 execute）展开后使用原生风格的 IN/OUT 卡：输入参数按键逐行展示、输出提取为文本，两个 section 各自最多 150px 并独立滚动。diff、图片、链接和 terminal 引用等非文本内容仍显示在卡片下方；原来的原始 JSON details 已移除。DSH 没有执行它；
   - `external-plan`：Harness 发布的计划快照。折叠行以原生圆点分隔符显示完成计数；展开后每项状态图标与内容放在原生详情卡片中；
+  - `external-session-message`：智能体之间的消息，执行过程折叠后仍可见；
   - `external-notice`：非 completed 的 turn 结局（cancelled / failed / refused 等）与 runtime 级失败。
 - **会话头部徽标**：显示 **Harness 显示名**（来自注册表；解析失败时回退 agent id）、表示运行状态的有色状态点（绿：running/idle；黄：starting/closing；灰：detached/closed；红：failed）与配置齿轮。原生模式标签对未注册的会话 preset 原样展示，因此外部会话只显示插件裸名 `dsh-ear`，对话开始后由该徽标展示实际 Harness 名称。注意：**空白会话期**（首个 turn 开始前）原生会隐藏整个会话头部 chrome，徽标与齿轮暂时不可见。
 - **重连与历史**：刷新页面或重启宿主后，会话从侧边栏重开，历史按原生事件窗口回放出**相同的节点序列**；宿主重启后的恢复走 lazy attach——你发消息前不会重新拉起 Harness 进程。
@@ -101,7 +102,7 @@ Harness 发起 `session/request_permission` 时，请求经宿主审批桥进入
 
 外部主 Agent 需要主动查询结果；子智能体完成不会自动启动新的 Harness 回合。撤销后工具立即失效，已在运行的子智能体不受影响。
 
-Harness 是否暴露子会话见[兼容矩阵 §7](../reference/agent-compatibility-matrix.md#7-harness-子会话acp-subagents)。
+Harness 自己发起的子任务无需打开「DSH 子智能体」。Devin 和 Antigravity 仅报告委派工具时，原生目录中的只读页面显示任务和工具记录，状态表示工具调用的进度。无法单独停止，也无法查看 Harness 未提供的内部对话。具体支持范围见[兼容矩阵 §7](../reference/agent-compatibility-matrix.md#7-harness-子会话acp-subagents)。
 
 ## 8. 已知限制
 

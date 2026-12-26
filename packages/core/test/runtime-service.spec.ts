@@ -1262,6 +1262,44 @@ describe('harness-owned child sessions (ADR-0016)', () => {
     await service.dispose()
   })
 
+  it('protects a blank parent with a reported child from replacement', async () => {
+    const { service, session, runtime } = await sessionWithChild()
+    await expect(session.refreshBlankSession()).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    expect(runtime.connections).toHaveLength(1)
+    await service.dispose()
+  })
+
+  it('keeps sibling approvals pending when cancelling one child', async () => {
+    const { service, session, sink } = await sessionWithChild()
+    sink.emit(childSnapshot('c2'))
+    const pending = sink.requestPermission(
+      { options: [], childSessionId: 'c2' } as never,
+      new AbortController().signal,
+    )
+    let resolved = false
+    void pending.then(() => {
+      resolved = true
+    })
+    await session.cancelChildSession(brandId<ExternalSessionId>('c1'))
+    expect(resolved).toBe(false)
+    await session.cancelChildSession(brandId<ExternalSessionId>('c2'))
+    await expect(pending).resolves.toEqual({ kind: 'cancelled' })
+    await service.dispose()
+  })
+
+  it('fails closed when a child-capable adapter has no cancellation method', async () => {
+    const { service, runtime } = makeService()
+    runtime.capabilities = childCaps()
+    const session = await service.createSession(createRequest())
+    const native = [...runtime.connections[0]!.owned][0]!
+    ;(native as { capabilities: AgentCapabilities }).capabilities = childCaps()
+    runtime.connections[0]!.createRequests[0]!.sink.emit(childSnapshot('c1'))
+    await expect(session.cancelChildSession(brandId<ExternalSessionId>('c1'))).rejects.toMatchObject({
+      code: 'UNSUPPORTED',
+    })
+    await service.dispose()
+  })
+
   it('cancelChildSession refuses an unknown child with NOT_FOUND', async () => {
     const { service, session } = await sessionWithChild()
     await expect(session.cancelChildSession(brandId<ExternalSessionId>('nope'))).rejects.toMatchObject({

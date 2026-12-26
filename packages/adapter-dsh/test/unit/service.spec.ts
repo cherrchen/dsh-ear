@@ -1032,6 +1032,22 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
     expect(env.runtimeHandle.detached).toBe(0)
   })
 
+  it('never submits the first prompt if both refresh and rollback fail', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    vi.spyOn(env.runtimeHandle, 'refreshBlankSession').mockRejectedValueOnce(new Error('launch failed'))
+    const rollback = vi
+      .spyOn(service.subagentDelegation!, 'revokeAndDetach')
+      .mockRejectedValueOnce(new Error('detach failed'))
+    await service.setNativeSubagents(live.session.id, true)
+    live.agent.followup(textMessage('first'))
+    await live.agent.whenIdle()
+    expect(rollback).toHaveBeenCalledOnce()
+    expect(env.runtimeHandle.submits).toHaveLength(0)
+    expect(live.session.ownEvents().filter((event) => event.type === 'turn/end')).toHaveLength(1)
+  })
+
   it('enable while the session is busy is refused INVALID_STATE', async () => {
     const { service } = harness()
     await flush(8)

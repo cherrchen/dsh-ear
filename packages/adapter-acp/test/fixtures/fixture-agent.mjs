@@ -64,6 +64,10 @@ import { agent, methods, ndJsonStream, RequestError, PROTOCOL_VERSION } from '@a
 
 const SCENARIOS = new Set((process.env.FIXTURE_SCENARIO ?? 'basic').split(',').filter(Boolean))
 const has = (name) => SCENARIOS.has(name)
+// Sanitized DSH tool snapshots converted back to initial ACP calls and patches.
+const vendor = ['devin', 'agy'].find((name) => has('recorded-' + name))
+const recorded =
+  vendor && JSON.parse(readFileSync(new URL('./tool-children.json', import.meta.url), 'utf8'))[vendor]
 const MODELS = process.env.FIXTURE_MODELS?.split(',')
 
 // Sessions persist to FIXTURE_SESSION_STORE (JSON) so a respawned fixture
@@ -380,7 +384,7 @@ app
     return {
       protocolVersion: PROTOCOL_VERSION,
       agentCapabilities: agentCapabilities(),
-      agentInfo: { name: 'fixture-agent', title: 'Fixture Agent', version: '0.0.0' },
+      agentInfo: { name: recorded?.name ?? 'fixture-agent', title: 'Fixture Agent', version: '0.0.0' },
       authMethods: has('auth') ? [{ type: 'agent', id: 'fixture-login', name: 'Fixture Login' }] : [],
     }
   })
@@ -534,6 +538,11 @@ app
       sessionUpdate: kind,
       content: { type: 'text', text },
     })
+
+    if (recorded) {
+      for (const update of recorded.updates) await send(update)
+      return { stopReason: 'end_turn' }
+    }
 
     if (has('early-child') && promptText(params.prompt) === 'finish early child') {
       await send(chunk(' after publication'), 'fixture-child-early')

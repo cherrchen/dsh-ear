@@ -44,7 +44,7 @@ DSH 的原生子 Agent 目录有几种条目：`external` 不能打开；`one-sh
    - 不写 assistant、tool、request、step 或 Token 事件，内容使用既有插件记录；
    - `unknown` 与断连显示为活动未知，不推断成功、失败或取消。
 8. **veto 增加一条**：带 `plugin:dsh-ear/child` 标记的会话永远不能发布原生 Agent。
-9. **不支持就明确标记**：没有收到 `subagent_update` 的 Harness 不显示子 Agent，不从工具调用文本推断。
+9. **仅提供工具调用的 Harness**：允许 ACP 适配器按[已验证的厂商格式](../reference/agent-compatibility-matrix.md#7-harness-子会话acp-subagents)识别根会话发起的委派。必须同时匹配握手身份、调用标识和结构化参数，不搜索正文。保留父工具记录，每个调用 ID 对应一个只读投影。任务文本作为会话间消息，状态和结果来自工具快照，无法获知独立执行轨迹。投影 ID 不参与 ACP 路由，不授予取消能力。收到标准公告后只跟踪已有工具投影，不再新增。若同一次委派先报告工具再另发标准公告，协议缺少关联键，无法可靠合并。
 
 ## Alternatives Considered
 

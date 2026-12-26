@@ -141,6 +141,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
   readonly capabilities: AgentCapabilities
   readonly resumeStrategy: ResumeStrategy
 
+  private readonly agentName: string | undefined
   private readonly conn: ClientConnection
   private readonly ctx: ClientContext
   private readonly proc: AcpProcess
@@ -158,6 +159,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
   private exitedNotified = false
 
   constructor(init: {
+    agentName?: string | undefined
     conn: ClientConnection
     proc: AcpProcess
     host: HostServices
@@ -167,6 +169,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
     authMethods: readonly AdvertisedAuthMethod[]
     shutdownGraceMs: number
   }) {
+    this.agentName = init.agentName
     this.conn = init.conn
     this.ctx = init.conn.agent
     this.proc = init.proc
@@ -446,6 +449,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
       configOptions: init.configOptionList ?? null,
     })
     const session = new AcpSession({
+      agentName: this.agentName,
       host: this,
       sessionId,
       sink,

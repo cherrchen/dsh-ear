@@ -98,6 +98,10 @@ export class ChildSessionRegistry {
     return this.children.get(childId)
   }
 
+  get hasChildren(): boolean {
+    return this.children.size > 0
+  }
+
   /** All currently known child ids (for routing lookups). */
   ids(): readonly string[] {
     return [...this.children.keys()]

@@ -58,6 +58,7 @@ import { en, zh } from './locales.ts'
 import { createExternalAgentClient } from './rpc.ts'
 import type { ExternalAgentInjected } from './surfaces.tsx'
 import {
+  ExternalSessionMessageView,
   ExternalMessageView,
   ExternalNoticeView,
   ExternalPlanView,
@@ -116,6 +117,12 @@ export function apply(ctx: ClientContext): void {
   /* Chat renderers — one keyed `conversation.chat.node` entry per kind the
    * definitions emit. `slots.inject` waits for the slot declaration, so the
    * contribution appears exactly when the chat surface exists. */
+  ctx.slots.inject('conversation.chat.node', () =>
+    ctx.slots.register(
+      { name: 'conversation.chat.node', key: 'external-session-message', locale: NS },
+      ExternalSessionMessageView,
+    ),
+  )
   ctx.slots.inject('conversation.chat.node', () =>
     ctx.slots.register(
       { name: 'conversation.chat.node', key: 'external-message', locale: NS },

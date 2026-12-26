@@ -276,6 +276,7 @@ export function createAcpRuntime(options: AcpRuntimeOptions = {}): AgentRuntimeP
     }))
 
     const connection = new AcpConnection({
+      agentName: response.agentInfo?.name,
       conn,
       proc,
       host,

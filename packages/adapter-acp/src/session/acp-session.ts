@@ -32,6 +32,7 @@ import { toPromptBlocks } from '../protocol/content.ts'
 import { toAcpFailure } from '../protocol/errors.ts'
 import { ACP_MODE_OPTION_ID } from '../projection/config-options.ts'
 import { SessionProjection, projectSessionUpdate } from '../projection/session-update.ts'
+import { ToolChildren } from '../projection/tool-children.ts'
 import { ChildSessionRegistry, projectChildUpdate } from './child-sessions.ts'
 
 /** What the session needs from its owning connection. */
@@ -92,8 +93,10 @@ export class AcpSession implements AgentSessionPort {
   private replaying = false
   /** Harness-owned child sessions announced on this root session (ADR-0016). */
   readonly children: ChildSessionRegistry
+  private readonly toolChildren: ToolChildren
 
   constructor(init: {
+    agentName?: string | undefined
     host: AcpSessionHost
     sessionId: string
     sink: SessionEventSink
@@ -103,6 +106,7 @@ export class AcpSession implements AgentSessionPort {
     modes?: SessionModeState | null
     configOptionList?: readonly SessionConfigOption[] | null
   }) {
+    this.toolChildren = new ToolChildren(init.agentName)
     this.host = init.host
     this.externalSessionId = brandId<ExternalSessionId>(init.sessionId)
     this.sink = init.sink
@@ -185,7 +189,13 @@ export class AcpSession implements AgentSessionPort {
       if (event.type === 'usage.reported' && !this.replaying) {
         this.currentCapabilities = { ...this.currentCapabilities, usageReporting: SUPPORTED }
       }
-      this.sink.emit(event, this.replaying ? { replay: true } : undefined)
+      const flags = this.replaying ? { replay: true as const } : undefined
+      this.sink.emit(event, flags)
+      if (event.type === 'tool.observed') {
+        for (const child of this.toolChildren.project(event, this.replaying, this.children.hasChildren)) {
+          this.sink.emit(child, flags)
+        }
+      }
     }
   }
 
