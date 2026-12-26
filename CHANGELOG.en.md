@@ -25,6 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The model picker no longer briefly reverts to the default model when switching from a native model to an external harness model.
 - A failed switch rolls the model back once and shows the reason above the composer. Previously it was only logged.
+- You can send messages again after switching back to a native model during a second attempt to open an external model from the same blank session.
+- Child session announcements and output sent before session creation finishes are preserved. Reconnecting no longer duplicates existing child history.
 
 ## [0.0.4] - 2026-12-25
 

@@ -20,7 +20,8 @@
 2. `sessionData.create(id, { cwd, agentPreset: EXTERNAL_SESSION_AGENT_PRESET })`（0.3.0 接缝，`@deepseek-ai/dsh-session-data`）——创建 Session 数据并（持久化后端在场时）取得写所有权；`agentPreset` 写入**刻意未注册的哨兵 id**（`dsh-ear`，见 §5）；
 3. `sessions.prepare(data, { mode: 'create' })`；
 4. `initialize`：构造 `ExternalAgent`（订阅 runtime 事件、建 agent 作用域与 inbox）→ `data.flush()`（构造期 seed 必须先落库——enter 之后持久化后端直接收 live 事件，再 flush 会写重）→ `sessions.enter` → `sessions.announce` → `agents.enter` → `agents.announce(agent, 'startup')` → `records.markBound(binding)`；
-5. 任一失败逆序回滚（agent dispose → scope dispose → `data.close()` → agent/session detach），并 `runtime.close()`（binding → `closed`）。
+5. 默认启用原生委派时，集成服务在返回会话前写入首条 `access` 授权记录。写入失败即撤销工具授权，显式调用 `runtime.close()` 关闭绑定，再释放 Agent，避免下次启动重新注册失败的会话。
+6. 其余创建步骤任一失败逆序回滚（agent dispose → scope dispose → `data.close()` → agent/session detach），并 `runtime.close()`（binding → `closed`）。
 
 **resume**（`resumeExternalSession`，冷恢复路径）：
 
@@ -133,6 +134,10 @@ Harness ─ACP subagent_update─▶ adapter-acp 注册表 ─▶ child-session.
 | `subagents/ledger.ts`           | 从会话记录重建的委派账本；veto 的放行依据 |
 | `subagents/harness-children.ts` | 投影会话的创建、记录、断连与释放          |
 
+创建时通过 [`prepareEvents`](./session-lifecycle.md#6-事件) 提前订阅。DSH 适配器按到达顺序暂存 `child-session.*` 与 `session.state`，父会话发布完成后同步交给投影器并切换到实时订阅。冷恢复从取得惰性句柄起暂存，等子会话崩溃修复结束再交接。每次发布最多暂存 1,024 条，超限会使本次发布失败并回滚，避免仅导入部分事件。
+
+父会话仅断开传输时保留委派账本。最终释放时，先清理原生子任务并停止 Agent，再撤销剩余授权、等待已排队的账本写入并释放内存。迟到的任务结果不能重建已释放的账本。
+
 ## 9. 已知限制
 
 - 插件未加载窗口的残余路径（§5：哨兵已覆盖 `resolve()` 系触发点；`session/create` claim/blank-reuse 与无 registry profile 为已知残余，见 upstream-proposals 提案 1）。
@@ -166,7 +171,7 @@ Phase B 让用户完全走原生入口创建外部会话：原生「新建聊天
 
 - `ExternalAgentNativeService` 监听 `session/event` 的 `model/selection`：provider 属于当前虚拟路由 + 目标会话是 **blank 原生会话**时，在相同 cwd 创建 ExternalAgent 会话（复用 §2 事务），并在新会话写同一条 `model/selection`（原生 picker 显示所选模型）。
 - 原生会话写一条 `plugin:dsh-ear/promotion` 记录；投影 `externalAgentRuntime.promotedSessionId` 驱动浏览器 dock 打开目标绑定、承接草稿并调用 `uiWorkspace.openSession`。只在原草稿为空或已安全转移时归档原生壳。
-- DSH 0.3 的 `followup` 和 `steer` 都经过 Agent 实例的 `send`。EAR 在创建目标之前临时包装该原生实例的公开方法，拒绝会唤醒原生回合的请求，保留非唤醒注入。此时尚未写入 inbox，若等到 `agent/pre-step` 则首轮已开始。客户端导航后以源和目标 ID 调用 `acknowledgePromotion`，宿主匹配后恢复原方法。提交标记本身不回退模型，也不解锁。失败回滚、改选普通模型、会话销毁和服务卸载也会解除保护。该行为依赖宿主的调用路径，由真实宿主回归覆盖。
+- DSH 0.3 的 `followup` 和 `steer` 都经过 Agent 实例的 `send`。EAR 在创建目标之前临时包装该原生实例的公开方法，拒绝会唤醒原生回合的请求，保留非唤醒注入。此时尚未写入 inbox，若等到 `agent/pre-step` 则首轮已开始。客户端导航后以源和目标 ID 调用 `acknowledgePromotion`，宿主匹配后恢复原方法。提交标记本身不回退模型，也不解锁。是否已结算以最近的成功标记及其后的真实模型选择为准。再次提升期间改回真实模型会立即解除本次发送保护，上一轮的确认无法解锁新一轮。失败回滚、改选普通模型、会话销毁和服务卸载也会解除保护。该行为依赖宿主的调用路径，由真实宿主回归覆盖。
 - 默认模型保护：控制器尝试后台保存选择；`agentDefaultModel.saveSelection` 的守卫跳过虚拟路由，真实选择原样委托。blank 源会话在视图离开并确认目标后才结算，详见 [ADR-0014](../decisions/ADR-0014-model-selection-settlement.md)。
 - 非 blank 原生会话（原生→外部切换）一律 fail closed：不提升、回退选择、显示原因、记 warn。外部→普通模型/其他 Harness 的选择不再是 fail closed：集成服务承接新会话（handoff 记录 + 客户端导航），虚拟目标不写部署默认。B0 P2 证实 live external session 不能被原生 `session.create` 接管；B0 P5 证实默认模型恢复可持久。
 

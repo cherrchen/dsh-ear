@@ -56,3 +56,13 @@
 - **VERIFIED — `0.3.0-rc.5`**：正式兼容门禁、lint、格式、类型、架构、构建、原覆盖率基线、组合 smoke、pack、packed smoke、文档检查通过。单测及协议回放 1156 通过、1 跳过；真实 Host 76 通过、4 跳过；浏览器 21/21，含 packed 安装及重载。
 - **VERIFIED — `0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4` 的关键路径**：四份独立安装树分别通过 `compat:check` 和构建；每版 Host 32/32（native-model、native-subagents、harness-children），浏览器 9/9（model-transition、native-subagents、harness-subagents）。不是四版完整门禁。开发树仍为 rc.5，未扩大支持范围。
 - **NOT_RUN**：本地 Linux、Windows 与真实厂商付费回合。跨平台以本次 PR 对应的 CI 任务为准，不沿用旧版结果。
+
+## PR #3 审查后回归
+
+在 macOS arm64、Node 24.22.3、DSH `0.3.0-rc.5` 上验证。执行时为 `934bb2f` 加未提交修复，提交后核对 `ee0c106` 的源码和测试与验证版本一致。使用仓库 ACP fixture 和脚本模型，未运行真实厂商付费回合。
+
+- **Stage 1**：`dsh-host-native-model.spec.ts` 在同一空白会话中完成首次提升和确认，再于第二次提升过程中改选原生模型。确认被取代的目标已关闭，原生输入能收到脚本模型回复。
+- **Stage 2**：`service.spec.ts` 注入首条授权写入失败，验证绑定关闭、重启不恢复。另覆盖最终释放账本和授权、迟到结果、等待者退出，以及消息截断标记的实时查询和冷恢复。
+- **Stage 3**：`dsh-host-harness-children.spec.ts` 验证 `session/new` 响应前的公告和输出按序落盘，启用委派触发同进程 `session/load` 后只增加新一轮输出。投影单测另覆盖首次导入、多次重连与清空子会话元数据。
+
+**VERIFIED**：按[开发工作流](../../development/plugin-development-workflow.md#3-命令)运行兼容性、静态检查、构建、单测与协议回放（1,168 通过、1 跳过）、真实 Host（79 通过、4 跳过）、覆盖率及原基线、组合冒烟、打包检查、安装包冒烟和文档检查，另运行 `pnpm test:e2e`（Chromium 21/21）。
