@@ -77,6 +77,20 @@ export interface ExternalAgentDeps {
    */
   readonly declaredModels?: (providerId: string) => readonly string[] | undefined
   /**
+   * Pull-only subagent inbound (ADR-0015 decision 7): a message whose source
+   * is `agent-message` or `subagent-settled` from a child this session's
+   * delegation ledger registered is accepted here and becomes a ledger
+   * fact ONLY — never an inbox entry, never a harness turn. The hook
+   * returns whether it accepted the message; a refusal falls through to
+   * the existing behaviour.
+   */
+  readonly onSubagentMessage?: (
+    senderChildId: string,
+    kind: 'agent-message' | 'subagent-settled',
+    text: string,
+    stopReason?: string,
+  ) => boolean
+  /**
    * Open a Session for a selection this harness does not serve (a native model
    * or another harness) and resolve to its session id. Absent keeps
    * cross-runtime switching unsupported.
@@ -255,8 +269,37 @@ export class ExternalAgent implements Agent {
   // Agent contract: input admission
   // ------------------------------------------------------------------
 
+  /**
+   * Pull-only subagent inbound admission. A message a registered child
+   * addressed to this agent settles into the delegation ledger through the
+   * injected hook and stops here: no inbox entry, no driver wake, no paid
+   * harness turn (ADR-0015 decision 7).
+   */
+  private admitSubagentMessage(message: UserMessage): boolean {
+    const source = message.source as
+      | {
+          readonly kind?: unknown
+          readonly senderSessionId?: unknown
+          readonly stopReason?: unknown
+        }
+      | undefined
+    if (source?.kind !== 'agent-message' && source?.kind !== 'subagent-settled') return false
+    if (typeof source.senderSessionId !== 'string' || this.deps.onSubagentMessage === undefined) return false
+    const text = message.content
+      .filter((block) => block.type === 'text')
+      .map((block) => (block as { text: string }).text)
+      .join('\n')
+    return this.deps.onSubagentMessage(
+      source.senderSessionId,
+      source.kind,
+      text,
+      typeof source.stopReason === 'string' ? source.stopReason : undefined,
+    )
+  }
+
   send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
     this.assertAlive()
+    if (this.admitSubagentMessage(message)) return
     if (this.handoffInFlight) {
       throw new RuntimeError(
         'INVALID_STATE',
@@ -273,6 +316,7 @@ export class ExternalAgent implements Agent {
 
   steer(message: UserMessage): void {
     this.assertAlive()
+    if (this.admitSubagentMessage(message)) return
     if (this.handoffInFlight) {
       throw new RuntimeError(
         'INVALID_STATE',
@@ -293,8 +337,11 @@ export class ExternalAgent implements Agent {
     this.wake()
   }
 
-  inject(_message: UserMessage): void {
+  inject(message: UserMessage): void {
     this.assertAlive()
+    // The subagent manager may deliver through `inject` while the tree is
+    // closing; pull-only admission applies to every inbound channel.
+    if (this.admitSubagentMessage(message)) return
     throw unsupported('inject', 'external agent sessions have no model-visible injection channel')
   }
 

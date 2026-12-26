@@ -85,6 +85,9 @@ export type ExternalAgentKey =
   | 'config.category.mode'
   | 'config.category.effort'
   | 'config.category.other'
+  | 'config.nativeSubagents'
+  | 'config.nativeSubagentsHint'
+  | 'config.nativeSubagentsToggle'
   | 'mode.aria'
   | 'status.starting'
   | 'status.idle'
@@ -138,6 +141,8 @@ export type ExternalAgentKey =
   | 'runtimes.envPolicyMinimal'
   | 'runtimes.envPolicyInherit'
   | 'runtimes.envPolicyHint'
+  | 'runtimes.fieldNativeSubagents'
+  | 'runtimes.nativeSubagentsHint'
   | 'runtimes.fieldPassEnv'
   | 'runtimes.passEnvHint'
   | 'runtimes.fieldEnv'
@@ -243,6 +248,10 @@ export const zh: Record<ExternalAgentKey, string> = {
   'config.category.mode': '模式',
   'config.category.effort': '推理强度',
   'config.category.other': '其他',
+  'config.nativeSubagents': 'DSH 子智能体',
+  'config.nativeSubagentsHint':
+    '允许此会话启动 DSH 原生子智能体;子智能体使用 DSH 自身的模型与权限,结果需通过状态工具拉取。开启后当前连接会断开,下一条消息自动重连。',
+  'config.nativeSubagentsToggle': '切换 DSH 子智能体委派',
   'mode.aria': '外部 Harness 模式:{name}',
   'status.starting': '启动中',
   'status.idle': '空闲',
@@ -294,6 +303,9 @@ export const zh: Record<ExternalAgentKey, string> = {
   'runtimes.envPolicyMinimal': '最小(推荐)',
   'runtimes.envPolicyInherit': '继承 Host 全部环境',
   'runtimes.envPolicyHint': '最小:仅系统基础变量和你显式透传的变量。',
+  'runtimes.fieldNativeSubagents': '新会话授予 DSH 子智能体委派',
+  'runtimes.nativeSubagentsHint':
+    '开启后,此 Harness 的新会话可启动 DSH 原生子智能体;子智能体使用 DSH 自身的模型与权限。',
   'runtimes.fieldPassEnv': '透传的变量名(逗号分隔)',
   'runtimes.passEnvHint': '仅变量名;值只从 Host 读取。',
   'runtimes.fieldEnv': 'KEY=VALUE 环境变量',
@@ -393,6 +405,10 @@ export const en: Record<ExternalAgentKey, string> = {
   'config.category.mode': 'Mode',
   'config.category.effort': 'Reasoning effort',
   'config.category.other': 'Other',
+  'config.nativeSubagents': 'DSH subagents',
+  'config.nativeSubagentsHint':
+    'Lets this session start DSH-native subagents that use the DSH model and permissions of this host; results are fetched through the status tool. Enabling detaches the live connection, and the next message re-attaches.',
+  'config.nativeSubagentsToggle': 'Toggle DSH subagent delegation',
   'mode.aria': 'External harness mode: {name}',
   'status.starting': 'Starting',
   'status.idle': 'Idle',
@@ -446,6 +462,9 @@ export const en: Record<ExternalAgentKey, string> = {
   'runtimes.envPolicyMinimal': 'Minimal (recommended)',
   'runtimes.envPolicyInherit': 'Inherit the full Host environment',
   'runtimes.envPolicyHint': 'Minimal: system base variables and the names you pass through only.',
+  'runtimes.fieldNativeSubagents': 'Grant DSH subagent delegation to new sessions',
+  'runtimes.nativeSubagentsHint':
+    'When enabled, new sessions of this harness can start DSH-native subagents that use the DSH model and permissions of this host.',
   'runtimes.fieldPassEnv': 'Passed-through names (comma separated)',
   'runtimes.passEnvHint': 'Names only; values stay on the Host.',
   'runtimes.fieldEnv': 'Environment (KEY=VALUE)',

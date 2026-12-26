@@ -66,6 +66,8 @@ export interface ConfiguredRuntime {
   /** Reasoning levels declared beside the models (config-managed runtimes only). */
   readonly reasoning?: RuntimeReasoning
   readonly enabled: boolean
+  /** Whether new sessions of this runtime opt into native-subagent delegation (ADR-0015). */
+  readonly nativeSubagents?: boolean
 }
 
 /** Browser-safe view of one runtime: launch args and env VALUES stay on the Host. */
@@ -82,6 +84,8 @@ export interface RuntimeConfigView {
   readonly passEnv: readonly string[]
   readonly flavor?: string
   readonly enabled: boolean
+  /** Whether new sessions of this runtime are granted native-subagent delegation at creation. */
+  readonly nativeSubagents: boolean
   readonly models: readonly string[]
   /** Reasoning levels the harness reported during the last discovery. */
   readonly reasoning?: RuntimeReasoning
@@ -285,6 +289,7 @@ export class ExternalAgentNativeService extends Service {
       passEnv: input.passEnv ?? current.passEnv,
       ...((input.flavor ?? current.flavor) === undefined ? {} : { flavor: input.flavor ?? current.flavor }),
       enabled: input.enabled ?? current.enabled,
+      nativeSubagents: input.nativeSubagents ?? current.nativeSubagents,
       models: input.models ?? current.models,
       ...((input.reasoning ?? current.reasoning) === undefined
         ? {}
@@ -440,6 +445,18 @@ export class ExternalAgentNativeService extends Service {
   /** Whether the id names a currently routable virtual provider. */
   isRoutedProvider(providerId: string): boolean {
     return this.routes.some((route) => route.providerId === providerId)
+  }
+
+  /**
+   * Whether new sessions of one runtime opt into native-subagent delegation
+   * (ADR-0015): the cordis config entry or the persisted registry entry
+   * carries the flag. Unknown runtimes are simply not opted in.
+   */
+  async nativeSubagentsEnabled(runtimeId: string): Promise<boolean> {
+    const configured = this.config.configured.find((entry) => String(entry.definition.id) === runtimeId)
+    if (configured !== undefined) return configured.nativeSubagents === true
+    const stored = await this.config.store.get(runtimeId)
+    return stored?.nativeSubagents === true
   }
 
   /** The current provider info list contributed to the native catalog. */
@@ -1136,6 +1153,7 @@ function viewOfDefinition(entry: ConfiguredRuntime): RuntimeConfigView {
     passEnv: [...(entry.definition.launch.passEnv ?? [])],
     ...(entry.definition.flavor === undefined ? {} : { flavor: entry.definition.flavor }),
     enabled: entry.enabled,
+    nativeSubagents: entry.nativeSubagents ?? false,
     models: [...entry.models],
     ...(entry.reasoning === undefined ? {} : { reasoning: entry.reasoning }),
     source: 'config',
@@ -1154,6 +1172,7 @@ function viewOfEntry(entry: RuntimeConfigEntry): RuntimeConfigView {
     passEnv: [...entry.passEnv],
     ...(entry.flavor === undefined ? {} : { flavor: entry.flavor }),
     enabled: entry.enabled,
+    nativeSubagents: entry.nativeSubagents,
     models: [...entry.models],
     ...(entry.reasoning === undefined ? {} : { reasoning: entry.reasoning }),
     source: 'registry',

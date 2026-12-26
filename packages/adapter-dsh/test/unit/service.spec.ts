@@ -23,6 +23,7 @@ import {
   createFakeSessionData,
   flush,
   inboxStateOfSession,
+  textMessage,
 } from '../support/fakes.ts'
 import { DshIntegrationService } from '../../src/service.ts'
 import { inboxProjectionDefinition } from '../../src/agent/inbox.ts'
@@ -869,5 +870,159 @@ describe('DshIntegrationService handoff', () => {
     await expect(service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())).rejects.toThrow(
       'spawn refused',
     )
+  })
+})
+
+describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () => {
+  /** Append a minimal completed-turn marker to the live session log. */
+  function completeOneTurn(session: {
+    append(inputs: readonly (readonly [string, unknown, ...unknown[]])[]): unknown
+  }) {
+    session.append([['turn/end', { turn: 1, reason: { kind: 'completed' } }]])
+  }
+
+  it('enable attaches+grants the tools, writes the access record and detaches the runtime', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    const result = await service.setNativeSubagents(live.session.id, true)
+    expect(result.enabled).toBe(true)
+    const tools = (env.runtime.api as { tools: { state: { attaches: unknown[]; grants: unknown[] } } }).tools
+      .state
+    expect(tools.attaches).toHaveLength(3)
+    expect(tools.grants).toHaveLength(3)
+    expect(env.runtimeHandle.detached).toBe(1)
+    // The access record is durable in the session's own log.
+    const records = live.session
+      .ownEvents()
+      .map((event) => event as { type: string; data?: { kind?: string; enabled?: boolean } })
+      .filter((event) => event.type === 'plugin:dsh-ear/delegation')
+    expect(records.map((event) => event.data?.kind)).toEqual(['access'])
+    expect(records[0]?.data?.enabled).toBe(true)
+  })
+
+  it('enable on a zero-turn session is refused INVALID_STATE and detaches nothing', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    await expect(service.setNativeSubagents(live.session.id, true)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    })
+    await expect(service.setNativeSubagents(live.session.id, true).catch((error: Error) => error.message))
+      .resolves.toBeDefined
+    expect(env.runtimeHandle.detached).toBe(0)
+    const tools = (env.runtime.api as { tools: { state: { attaches: unknown[] } } }).tools.state
+    expect(tools.attaches).toHaveLength(0)
+  })
+
+  it('a turn that ended aborted does not count as completed', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    live.session.append([['turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } }]])
+    await expect(service.setNativeSubagents(live.session.id, true)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    })
+    expect(env.runtimeHandle.detached).toBe(0)
+  })
+
+  it('the zero-turn refusal tells the user to send a first message or enable it on the harness', async () => {
+    const { service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const failure = await service.setNativeSubagents(live.session.id, true).catch((error: unknown) => error)
+    expect((failure as Error).message).toMatch(/send a first message/)
+    expect((failure as Error).message).toMatch(/harness/)
+  })
+
+  it('enable while the session is busy is refused INVALID_STATE', async () => {
+    const { service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    live.agent.followup(textMessage('keep it busy'))
+    await flush(2)
+    expect(live.agent.status).not.toBe('idle')
+    await expect(service.setNativeSubagents(live.session.id, true)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    })
+    expect(
+      await service
+        .setNativeSubagents(live.session.id, true)
+        .catch((error: unknown) => (error as Error).message),
+    ).toMatch(/busy/)
+  })
+
+  it('enable on a session whose harness cannot resume is UNSUPPORTED', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    // Rewrite the live binding copy the transaction captured: the harness
+    // answered load-capability with "no resume".
+    const mutable = live.binding as { resumeStrategy: string }
+    mutable.resumeStrategy = 'none'
+    const failure = await service.setNativeSubagents(live.session.id, true).catch((error: unknown) => error)
+    expect((failure as { code?: string }).code).toBe('UNSUPPORTED')
+    expect((failure as Error).message).toMatch(/enable native subagents on the harness/)
+    expect(env.runtimeHandle.detached).toBe(0)
+  })
+
+  it('disable revokes grants and detaches tools immediately, even without a turn', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    await service.setNativeSubagents(live.session.id, true)
+    const result = await service.setNativeSubagents(live.session.id, false)
+    expect(result.enabled).toBe(false)
+    const tools = (
+      env.runtime.api as {
+        tools: { state: { revoked: unknown[]; detaches: unknown[] } }
+      }
+    ).tools.state
+    expect(tools.revoked).toHaveLength(3)
+    expect(tools.detaches).toHaveLength(3)
+    const kinds = live.session
+      .ownEvents()
+      .map((event) => event as { type: string; data?: { kind?: string; enabled?: boolean } })
+      .filter((event) => event.type === 'plugin:dsh-ear/delegation')
+    expect(kinds.map((event) => [event.data?.kind, event.data?.enabled])).toEqual([
+      ['access', true],
+      ['access', false],
+    ])
+  })
+
+  it('an unknown session is NOT_FOUND', async () => {
+    const { service } = harness()
+    await flush(8)
+    await expect(service.setNativeSubagents(SessionId('external-ghost'), true)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    })
+  })
+
+  it('a session created on a delegation-opted-in runtime starts with the tools attached', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', {
+      nativeSubagentsEnabled: async () => true,
+    })
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const tools = (env.runtime.api as { tools: { state: { attaches: { sessionId: string }[] } } }).tools.state
+    expect(tools.attaches).toHaveLength(3)
+    const kinds = live.session
+      .ownEvents()
+      .map((event) => event as { type: string; data?: { kind?: string } })
+      .filter((event) => event.type === 'plugin:dsh-ear/delegation')
+    expect(kinds.map((event) => event.data?.kind)).toEqual(['access'])
+  })
+
+  it('a runtime without the opt-in creates sessions without the tools', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const tools = (env.runtime.api as { tools: { state: { attaches: unknown[] } } }).tools.state
+    expect(tools.attaches).toHaveLength(0)
   })
 })

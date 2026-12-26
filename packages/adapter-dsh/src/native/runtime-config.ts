@@ -40,6 +40,12 @@ export interface RuntimeConfigEntry {
   readonly flavor?: string
   /** Whether the route is offered in the native model catalog. */
   readonly enabled: boolean
+  /**
+   * Whether new sessions of this runtime are granted the native-subagent
+   * delegation tools at creation (ADR-0015). Persisted entries without the
+   * field predate ADR-0015 and decode to `false` — opt-in is always explicit.
+   */
+  readonly nativeSubagents: boolean
   /** Virtual model ids the last discovery returned (never user-authored). */
   readonly models: readonly string[]
   /** Reasoning levels the last discovery returned, when the harness reports any. */
@@ -62,6 +68,8 @@ export interface RuntimeConfigInput {
   readonly passEnv?: readonly string[]
   readonly flavor?: string
   readonly enabled?: boolean
+  /** Opt new sessions of this runtime into native-subagent delegation (ADR-0015); defaults to false. */
+  readonly nativeSubagents?: boolean
   readonly models?: readonly string[]
   /** Reasoning levels captured by discovery; the GUI only echoes them back. */
   readonly reasoning?: RuntimeReasoning
@@ -109,6 +117,8 @@ const runtimeConfigSchema = z.object({
   passEnv: z.array(z.string().regex(envKey).max(128)).max(128).default([]),
   flavor: z.string().min(1).max(64).optional(),
   enabled: z.boolean(),
+  // Entries written before ADR-0015 carry no flag; absence decodes to off.
+  nativeSubagents: z.boolean().default(false),
   models: z.array(z.string().regex(modelId)).max(MAX_RUNTIME_MODELS),
   reasoning: z
     .object({
@@ -248,6 +258,7 @@ export function normalizeRuntimeInput(
     passEnv,
     ...(input.flavor === undefined ? {} : { flavor: input.flavor }),
     enabled: input.enabled ?? true,
+    nativeSubagents: input.nativeSubagents ?? false,
     models,
     ...(reasoning === undefined ? {} : { reasoning }),
     ...(input.runtimeOptions === undefined ? {} : { runtimeOptions: input.runtimeOptions }),
@@ -427,6 +438,7 @@ export class RuntimeConfigStore {
         passEnv: current.passEnv,
         ...(current.flavor === undefined ? {} : { flavor: current.flavor }),
         enabled,
+        nativeSubagents: current.nativeSubagents,
         models: current.models,
         ...(current.reasoning === undefined ? {} : { reasoning: current.reasoning }),
         ...(current.runtimeOptions === undefined ? {} : { runtimeOptions: current.runtimeOptions }),

@@ -443,3 +443,34 @@ describe('defensive folds', () => {
     expect(apply(state, native('approval/decided', { id: 'unknown' }))).toBe(state)
   })
 })
+
+describe('native-subagent access records (ADR-0015)', () => {
+  it('an access record surfaces the enabled state on the wire view', () => {
+    let state = def.init()
+    state = apply(state, record('delegation', { kind: 'access', enabled: true }))
+    expect(state.nativeSubagents).toEqual({ enabled: true })
+    state = apply(state, record('delegation', { kind: 'access', enabled: false }))
+    expect(state.nativeSubagents).toEqual({ enabled: false })
+  })
+
+  it('non-access delegation records cost nothing', () => {
+    let state = def.init()
+    state = apply(state, record('delegation', { kind: 'access', enabled: true }))
+    const before = state
+    for (const fact of [
+      { kind: 'requested', childId: 'c', label: 'l', promptHash: 'h' },
+      { kind: 'started', childId: 'c', name: 'n' },
+      { kind: 'settled', childId: 'c', stopReason: 'completed', output: 'o' },
+      { kind: 'message', childId: 'c', text: 'm' },
+      { kind: 'failed', childId: 'c', error: 'e' },
+    ]) {
+      expect(apply(state, record('delegation', fact))).toBe(before)
+    }
+  })
+
+  it('a repeated same-value access record returns the same state reference', () => {
+    let state = def.init()
+    state = apply(state, record('delegation', { kind: 'access', enabled: true }))
+    expect(apply(state, record('delegation', { kind: 'access', enabled: true }))).toBe(state)
+  })
+})

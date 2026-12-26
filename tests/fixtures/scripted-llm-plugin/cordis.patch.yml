@@ -1,0 +1,10 @@
+# Fixture scripted-LLM provider: mounts one cordis row that registers the
+# `scripted` provider and selects it as the deployment default model. The row
+# injects the services it reads, so it simply does not start on a host that
+# lacks them.
+- insert:
+    - id: ear-fixture-scripted-llm
+      name: dsh-ear-fixture-scripted-llm
+      inject:
+        - llm
+        - agentDefaultModel

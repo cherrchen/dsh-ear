@@ -57,6 +57,27 @@ export interface LifecycleDeps {
    * unsupported.
    */
   readonly handoff?: (selection: ModelSelection, cwd: string | undefined) => Promise<string>
+  /**
+   * Native-subagent delegation wiring (ADR-0015). Absent disables every
+   * delegation concern: no inbound hook, no drain, no re-grant on resume.
+   */
+  readonly delegation?: {
+    /** Pull-only inbound hook handed to every ExternalAgent. */
+    readonly onSubagentMessage: (
+      session: Session,
+      senderChildId: string,
+      kind: 'agent-message' | 'subagent-settled',
+      text: string,
+      stopReason?: string,
+    ) => boolean
+    /** Drain descendants before agent disposal; failures are contained inside. */
+    readonly drain: (agent: ExternalAgent) => Promise<void>
+    /**
+     * Re-attach and re-grant the delegation tools for a resumed session whose
+     * latest access record is enabled; runs BEFORE the lazy first attach.
+     */
+    readonly restoreAccess: (session: Session) => Promise<void>
+  }
 }
 
 /** A fully published external agent plus its ordered teardown. */
@@ -104,6 +125,12 @@ export async function createExternalSession(
     sessionId?: SessionId
     /** Virtual model selection the user picked in the native picker. */
     modelSelection?: ModelSelection
+    /**
+     * Tool preparation hook threaded into `runtime.createSession` — runs
+     * before the native session RPC so contributed tools are exposed at
+     * session creation (ADR-0015 delegation opt-in).
+     */
+    prepareTools?: (sessionId: RuntimeSessionId) => Promise<void>
   },
 ): Promise<LiveExternalAgent> {
   const sessionId = request.sessionId ?? mintExternalSessionId()
@@ -112,6 +139,7 @@ export async function createExternalSession(
     cwd: request.cwd,
     sessionId: sessionId as unknown as RuntimeSessionId,
     host: { kind: 'dsh', ref: sessionId },
+    ...(request.prepareTools === undefined ? {} : { prepareTools: request.prepareTools }),
   })
   if (request.modelSelection !== undefined) {
     // The harness owns the actual model/effort vocabulary: write the user's
@@ -217,7 +245,7 @@ export async function resumeExternalSession(
     const owned = data
     data = undefined
     handedOff = true
-    return await initialize(deps, {
+    const live = await initialize(deps, {
       session: preparation.session,
       data: owned,
       runtime,
@@ -226,6 +254,24 @@ export async function resumeExternalSession(
       binding,
       ...(selection === undefined ? {} : { modelSelection: selection }),
     })
+    // Delegation access survives restarts through the session's own ledger:
+    // when the latest access record is enabled, the tools re-attach and
+    // re-grant here — before the first input triggers the lazy re-attach,
+    // so the harness learns them at session/load (ADR-0015 decision 3).
+    // Contained: a re-grant failure must not reject the resume of an
+    // already-published agent — the session simply comes back without the
+    // delegation tools and the next toggle/access write can retry.
+    if (deps.delegation !== undefined) {
+      try {
+        await deps.delegation.restoreAccess(live.session)
+      } catch (error: unknown) {
+        deps.hostCtx.logger.warn(
+          `external session "${live.session.id}" delegation access restore failed; ` +
+            `resuming without the delegation tools: ${String(error)}`,
+        )
+      }
+    }
+    return live
   } catch (error: unknown) {
     if (!handedOff) {
       await data?.close().catch(() => {})
@@ -286,6 +332,16 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
       ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
       ...(deps.declaredModels === undefined ? {} : { declaredModels: deps.declaredModels }),
       ...(deps.handoff === undefined ? {} : { handoff: deps.handoff }),
+      ...(deps.delegation === undefined
+        ? {}
+        : {
+            onSubagentMessage: (
+              senderChildId: string,
+              kind: 'agent-message' | 'subagent-settled',
+              text: string,
+              stopReason?: string,
+            ) => deps.delegation?.onSubagentMessage(session, senderChildId, kind, text, stopReason) === true,
+          }),
     })
     scope = agent.agentScope
     // Constructor seed and restore markers must reach storage before store
@@ -338,6 +394,10 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     runtime,
     binding: options.binding,
     async dispose(): Promise<void> {
+      // Descendants drain BEFORE the agent's own teardown: a disposed parent
+      // cannot be the ancestor authority of a live child, and the drain's
+      // interrupt admission needs the exact live agent (ADR-0015 decision 8).
+      if (deps.delegation !== undefined) await deps.delegation.drain(agent)
       await agent.dispose()
       try {
         await scope?.dispose()

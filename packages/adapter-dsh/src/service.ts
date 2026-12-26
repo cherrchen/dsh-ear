@@ -38,6 +38,7 @@ import type { LifecycleDeps, LiveExternalAgent } from './lifecycle/transactions.
 import { installBlankReuseGuard } from './lifecycle/blank-reuse.ts'
 import { installCreationVeto } from './lifecycle/veto.ts'
 import { installPresetSelectGuard } from './lifecycle/preset-guard.ts'
+import { NativeSubagentDelegation } from './subagents/delegation.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -99,12 +100,19 @@ export class DshIntegrationService extends Service {
   private readonly disposers: (() => void | Promise<void>)[] = []
   private liveShutdown: Promise<void> | undefined
   private started = false
+  /** The native-subagent delegation owner (ADR-0015), constructed in start(). */
+  private delegation: NativeSubagentDelegation | undefined
 
   constructor(ctx: Context, config: DshIntegrationConfig) {
     super(ctx, 'externalAgentDsh')
     this.config = config
     this.hostCtx = ctx
     ctx.effect(() => this.start(), 'externalAgentDsh.start()')
+  }
+
+  /** The delegation owner; undefined until the service has started. */
+  get subagentDelegation(): NativeSubagentDelegation | undefined {
+    return this.delegation
   }
 
   /** The composed runtime API (same object the composition root provides). */
@@ -147,8 +155,27 @@ export class DshIntegrationService extends Service {
     this.externalRuntimeHandle = await ctx.sessionProjections.register(
       externalAgentRuntimeProjectionDefinition,
     )
+    const delegation = new NativeSubagentDelegation({
+      hostCtx: ctx,
+      runtime: this.config.runtime,
+      isVirtualProvider: (provider) => {
+        const native = ctx.get('externalAgentNative') as
+          { isRoutedProvider?: (id: string) => boolean } | undefined
+        return native?.isRoutedProvider?.(provider) === true
+      },
+      liveAgentOf: (sessionId) => {
+        const live = this.live.get(sessionId)
+        return live?.agent
+      },
+      warn: (message) => ctx.logger.warn(message),
+    })
+    this.delegation = delegation
     const store = this.bindings.store
-    this.disposers.push(installCreationVeto(ctx, store))
+    this.disposers.push(
+      installCreationVeto(ctx, store, (parentSession, childId) =>
+        delegation.isRegisteredDelegation(parentSession, childId),
+      ),
+    )
     // The optional controller may mount after EAR or restart independently.
     const reuse = ctx.plugin({
       name: 'dsh-ear/blank-reuse',
@@ -186,6 +213,7 @@ export class DshIntegrationService extends Service {
     return async () => {
       await this.shutdownLiveAgents()
       for (const dispose of this.disposers.splice(0)) await dispose()
+      await delegation.dispose()
       await this.inboxHandle?.dispose()
       await this.externalRuntimeHandle?.dispose()
       if (this.ownsBindings) await this.bindings?.close()
@@ -226,6 +254,30 @@ export class DshIntegrationService extends Service {
       runtime: this.config.runtime,
       ...(this.config.declaredModels === undefined ? {} : { declaredModels: this.config.declaredModels }),
       handoff: (selection: ModelSelection, cwd: string | undefined) => this.handoff(selection, cwd),
+      ...(this.delegation === undefined
+        ? {}
+        : {
+            delegation: {
+              onSubagentMessage: (
+                session: Session,
+                senderChildId: string,
+                kind: 'agent-message' | 'subagent-settled',
+                text: string,
+                stopReason?: string,
+              ) =>
+                this.delegation?.acceptSubagentMessage(session, senderChildId, kind, text, stopReason) ===
+                true,
+              drain: async (agent: ExternalAgent) => {
+                await this.delegation?.drain(agent)
+              },
+              restoreAccess: async (session: Session) => {
+                const owner = this.delegation
+                if (owner === undefined) return
+                if (!owner.ledgerFor(session).enabled) return
+                await owner.attachAndGrant(session.id as unknown as RuntimeSessionId)
+              },
+            },
+          }),
     }
   }
 
@@ -307,15 +359,134 @@ export class DshIntegrationService extends Service {
     sessionId?: SessionId
     modelSelection?: ModelSelection
   }): Promise<LiveExternalAgent> {
+    // Delegation opt-in (ADR-0015 decision 3): a runtime whose configuration
+    // carries the flag starts every new session with the three tools already
+    // attached and granted — inside prepareTools, so the harness learns them
+    // in the create RPC itself.
+    const delegation = this.delegation
+    const optedIn = delegation !== undefined && (await this.nativeSubagentsEnabled(String(request.agentId)))
     const live = await createExternalSession(this.lifecycleDeps(), {
       agentId: request.agentId,
       cwd: request.cwd,
       ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
       ...(request.modelSelection === undefined ? {} : { modelSelection: request.modelSelection }),
+      ...(delegation === undefined || !optedIn
+        ? {}
+        : {
+            prepareTools: async (sessionId) => {
+              await delegation.attachAndGrant(sessionId)
+            },
+          }),
     })
+    if (delegation !== undefined && optedIn) {
+      await delegation.writeAccessRecord(live.session, true)
+    }
     await this.attachToWorkspaceOnce(live.session)
     this.live.set(live.session.id, live)
     return live
+  }
+
+  /**
+   * Whether one runtime's configuration opts new sessions into native
+   * subagent delegation. Hosts without the native-integration service treat
+   * every runtime as opted out.
+   */
+  private async nativeSubagentsEnabled(runtimeId: string): Promise<boolean> {
+    const native = this.hostCtx.get('externalAgentNative') as
+      { nativeSubagentsEnabled?: (id: string) => Promise<boolean> } | undefined
+    if (native?.nativeSubagentsEnabled === undefined) return false
+    try {
+      return await native.nativeSubagentsEnabled(runtimeId)
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Enable or revoke native-subagent delegation for one live external
+   * session (ADR-0015 decision 3).
+   *
+   * Enable is a re-attach transaction: the harness only learns MCP servers
+   * at session creation/load, so the live connection detaches after the
+   * grant lands and the next prompt re-attaches with the endpoint. It is
+   * therefore refused while the session is busy, while the harness cannot
+   * resume at all (`resumeStrategy: 'none'`), or while the session has no
+   * completed turn — a zero-turn session answers session/load with
+   * session_not_found on real harnesses, so detaching it would destroy a
+   * usable blank session.
+   *
+   * Disable takes effect immediately: grants are revoked and the tools
+   * detach; running children keep running.
+   */
+  async setNativeSubagents(
+    sessionId: SessionId,
+    enabled: boolean,
+  ): Promise<{ enabled: boolean; exposure: string }> {
+    this.assertStarted()
+    const delegation = this.delegation
+    if (delegation === undefined) throw new Error('externalAgentDsh integration is not started')
+    const live = this.live.get(sessionId)
+    if (live === undefined) {
+      throw new RuntimeError('NOT_FOUND', `no live external session "${sessionId}"`, {
+        details: { sessionId },
+      })
+    }
+    const runtimeSessionId = sessionId as unknown as RuntimeSessionId
+    if (!enabled) {
+      await delegation.revokeAndDetach(runtimeSessionId)
+      await delegation.writeAccessRecord(live.session, false)
+      return { enabled: false, exposure: 'detached' }
+    }
+    if (live.binding.resumeStrategy === 'none') {
+      throw new RuntimeError(
+        'UNSUPPORTED',
+        `the harness of external session "${sessionId}" cannot resume sessions; ` +
+          `enable native subagents on the harness so new sessions start with them`,
+        { details: { sessionId } },
+      )
+    }
+    if (!this.hasCompletedTurn(live.session)) {
+      throw new RuntimeError(
+        'INVALID_STATE',
+        `external session "${sessionId}" has no completed turn yet; send a first message, ` +
+          `or enable native subagents on the harness so new sessions start with them`,
+        { details: { sessionId } },
+      )
+    }
+    // The re-attach transaction runs as maintenance: the agent refuses when
+    // busy and holds the driver meanwhile, so no prompt can slip between the
+    // idle check and the detach. A refusal surfaces as the same INVALID_STATE
+    // the former upfront check produced.
+    let transaction: Promise<void>
+    try {
+      transaction = live.agent.runMaintenance(async () => {
+        await delegation.attachAndGrant(runtimeSessionId)
+        await delegation.writeAccessRecord(live.session, true)
+        await live.runtime.detach()
+      })
+    } catch {
+      throw new RuntimeError(
+        'INVALID_STATE',
+        `external session "${sessionId}" is busy; native subagents can only be enabled while it is idle`,
+        { details: { sessionId } },
+      )
+    }
+    await transaction
+    return { enabled: true, exposure: 'pending' }
+  }
+
+  /** Whether the session log records at least one turn that ended completed. */
+  private hasCompletedTurn(session: Session): boolean {
+    try {
+      for (const event of session.ownEvents()) {
+        if (event.type !== 'turn/end') continue
+        const reason = (event.data as { reason?: { kind?: unknown } } | undefined)?.reason
+        if (reason?.kind === 'completed') return true
+      }
+    } catch {
+      // An unreadable log answers conservatively: no completed turn.
+    }
+    return false
   }
 
   /** Resume (or lazily re-attach) one persisted external session. */

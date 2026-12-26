@@ -108,6 +108,17 @@ export interface ExternalAgentRuntimeClient {
   acknowledgePromotion(sessionId: string, target: string): Promise<void>
   /** Explicitly promote a native session that recorded a virtual model selection. */
   promoteSession(sessionId: string, signal?: AbortSignal): Promise<string>
+  /**
+   * Enable or revoke native-subagent delegation for one live external
+   * session. Enabling detaches the live connection so the harness picks the
+   * tools up at the next prompt; it is refused while the session is busy,
+   * cannot resume, or has no completed turn yet.
+   */
+  setNativeSubagents(
+    sessionId: string,
+    enabled: boolean,
+    signal?: AbortSignal,
+  ): Promise<{ readonly enabled: boolean; readonly exposure: string }>
 }
 
 /**
@@ -178,5 +189,7 @@ export function createExternalAgentClient(rpc: ClientConnectionRpc): ExternalAge
       const value = await call<{ sessionId: string }>('promoteSession', { sessionId }, signal)
       return value.sessionId
     },
+    setNativeSubagents: (sessionId, enabled, signal) =>
+      call<{ enabled: boolean; exposure: string }>('setNativeSubagents', { sessionId, enabled }, signal),
   }
 }

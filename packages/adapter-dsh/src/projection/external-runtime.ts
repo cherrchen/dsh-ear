@@ -65,6 +65,7 @@ export const externalAgentRuntimeProjectionSchema = z.object({
   handoffSessionId: z.string().optional(),
   handoffError: z.string().optional(),
   promotionError: z.string().optional(),
+  nativeSubagents: z.object({ enabled: z.boolean() }).optional(),
 }) as unknown as z.ZodType<ExternalAgentRuntimeProjection>
 
 const EMPTY: ExternalAgentRuntimeProjection = Object.freeze({
@@ -86,6 +87,7 @@ type RecordKind =
   | 'output'
   | 'promotion'
   | 'handoff'
+  | 'delegation'
 
 function recordKindOf(event: SessionEvent): RecordKind | undefined {
   if (event.ignorable !== true) return undefined
@@ -102,6 +104,7 @@ function recordKindOf(event: SessionEvent): RecordKind | undefined {
     case 'output':
     case 'promotion':
     case 'handoff':
+    case 'delegation':
       return kind
     default:
       return undefined
@@ -119,6 +122,9 @@ interface EventRecord {
   readonly sessionId?: string
   /** Handoff failure text, when the target session could not be created. */
   readonly error?: string
+  /** Delegation record discriminants the fold consumes. */
+  readonly kind?: string
+  readonly enabled?: boolean
 }
 
 function pendingOf(request: PermissionRequest): ExternalPendingPermission {
@@ -220,6 +226,15 @@ function foldRecord(
       const { handoffError: _cleared, ...rest } = state
       if (state.handoffSessionId === target && state.handoffError === undefined) return state
       return { ...rest, handoffSessionId: target }
+    }
+    case 'delegation': {
+      // Only access records touch the wire view: the client needs the
+      // session's current delegation state for the modal switch, nothing
+      // more. Task traffic stays in the ledger and the child pages.
+      if (record.kind !== 'access') return state
+      const enabled = record.enabled === true
+      if (state.nativeSubagents?.enabled === enabled) return state
+      return { ...state, nativeSubagents: { enabled } }
     }
     case 'turn': {
       const event = record.event

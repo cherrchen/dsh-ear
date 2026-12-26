@@ -80,4 +80,10 @@ export interface ExternalAgentRuntimeProjection {
    * successful promotion.
    */
   readonly promotionError?: string
+  /**
+   * Native-subagent delegation access for this external session
+   * (ADR-0015): present once the session's ledger holds any access record;
+   * `enabled` mirrors the latest one.
+   */
+  readonly nativeSubagents?: { readonly enabled: boolean }
 }

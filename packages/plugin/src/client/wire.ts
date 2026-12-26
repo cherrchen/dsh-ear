@@ -288,6 +288,8 @@ export interface ExternalAgentRuntimeProjection {
   readonly handoffError?: string
   /** Failure text for a promotion or native-side switch that was rolled back. */
   readonly promotionError?: string
+  /** Native-subagent delegation access of this external session (ADR-0015). */
+  readonly nativeSubagents?: { readonly enabled: boolean }
 }
 
 /**
@@ -345,6 +347,8 @@ export interface RuntimeConfigView {
   readonly passEnv: readonly string[]
   readonly flavor?: string
   readonly enabled: boolean
+  /** Whether new sessions start with native-subagent delegation granted (ADR-0015). */
+  readonly nativeSubagents: boolean
   readonly models: readonly string[]
   /** Reasoning levels discovered from the harness, when it reports any. */
   readonly reasoning?: HarnessReasoning
@@ -384,6 +388,8 @@ export interface RuntimeConfigInput {
   readonly passEnv?: readonly string[]
   readonly flavor?: string
   readonly enabled?: boolean
+  /** Whether new sessions start with native-subagent delegation granted. */
+  readonly nativeSubagents?: boolean
   readonly models?: readonly string[]
   /** Reasoning levels captured by the last model discovery, when reported. */
   readonly reasoning?: HarnessReasoning
@@ -400,6 +406,8 @@ export interface RuntimeConfigPatch {
   readonly passEnv?: readonly string[]
   readonly flavor?: string
   readonly enabled?: boolean
+  /** Whether new sessions start with native-subagent delegation granted. */
+  readonly nativeSubagents?: boolean
   readonly models?: readonly string[]
   /** Reasoning levels captured by the last model discovery, when reported. */
   readonly reasoning?: HarnessReasoning

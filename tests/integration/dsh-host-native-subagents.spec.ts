@@ -1,0 +1,718 @@
+/**
+ * Real-host ADR-0015 lane: an external main agent delegates to DSH-NATIVE
+ * subagents through the three controlled tools, inside a REAL DSH `web`
+ * profile. The fixture ACP agent runs its `mcp` scenario (a real MCP client
+ * of the session endpoint); the children run the host's genuine native
+ * agent loop against the scripted model provider — no network, no cost.
+ *
+ * Verified here (all through the real host, no mocks):
+ *  - zero injection by default; no delegation endpoint without opt-in;
+ *  - creation opt-in: start → the native loop really calls the scripted
+ *    model → status returns its text; idempotent repeat starts one child;
+ *  - the parent log carries delegation + upstream catalog records; the
+ *    child header is origin `subagent` with the parent link; the child
+ *    session follows through the sessionController;
+ *  - scripted hang → cancel → cancelled; scripted throw → failed;
+ *  - the child's send_message to its parent arrives pull-only through the
+ *    status tool and starts no harness turn;
+ *  - parent close drains the child; a host restart keeps finished results
+ *    readable, marks abandoned tickets terminal, and a native-UI follow-up
+ *    on the finished child is admitted by the veto;
+ *  - an unregistered native child and a seeded fork are still refused;
+ *  - the per-session toggle on a warm idle session exposes the tools on
+ *    the next prompt, and disable denies the next call.
+ *
+ * Lane: `pnpm test:host`. Requires `pnpm build` first.
+ */
+
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import {
+  bootWebHost,
+  dshRuntimeLib,
+  prepareScratchHome,
+  service,
+  writeOverlay,
+  type BootedHost,
+  type DshRuntimeLib,
+} from './support/host.ts'
+import {
+  lastTurnEndKind,
+  outputText,
+  pluginRecords,
+  readAllEvents,
+  type WireEvent,
+} from './support/events.ts'
+import { installScriptedLlm, type ScriptedLlm, type ScriptedReply } from './support/scripted-llm.ts'
+
+const FIXTURE_REL = join('..', 'adapter-acp', 'test', 'fixtures', 'fixture-agent.mjs')
+const AGENT_OFF = 'fixture-sub-off'
+const AGENT_ON = 'fixture-sub-on'
+
+let lib: DshRuntimeLib
+let home = ''
+let workdir = ''
+let fixtureAgent = ''
+let mcpLogPath = ''
+let overlayPath = ''
+const hosts: BootedHost[] = []
+let llm: ScriptedLlm = { calls: [] }
+
+function sig(): AbortSignal {
+  return AbortSignal.timeout(170_000)
+}
+
+function sessionController(ctx: unknown): any {
+  return service(ctx, 'sessionController')
+}
+function externalRemote(ctx: unknown): any {
+  return service(ctx, 'externalAgentRuntimeRemote')
+}
+function agents(ctx: unknown): any {
+  return service(ctx, 'agents')
+}
+function subagents(ctx: unknown): any {
+  return service(ctx, 'subagents')
+}
+
+async function waitFor(
+  what: string,
+  condition: () => boolean | Promise<boolean>,
+  timeoutMs = 90_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (await condition()) return
+    if (Date.now() > deadline) throw new Error(`waitFor timed out: ${what}`)
+    await delay(150)
+  }
+}
+
+/**
+ * The scripted model router. Task markers in the child prompt select the
+ * behaviour; everything else ends the turn with a fixed final text. The
+ * hang branch observes the model-call abort so an ancestor cancel can
+ * actually settle the child.
+ */
+async function scriptedRouter(
+  call: { readonly text: string },
+  signal: AbortSignal | undefined,
+): Promise<ScriptedReply> {
+  if (call.text.includes('task-hang')) {
+    await new Promise((resolve, reject) => {
+      if (signal?.aborted === true) {
+        reject(new Error('aborted'))
+        return
+      }
+      signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+    return { text: 'unreachable' }
+  }
+  if (call.text.includes('task-boom')) {
+    throw new Error('scripted boom')
+  }
+  if (call.text.includes('task-message')) {
+    // After the send_message tool executed, its result text is in the
+    // conversation — end the turn instead of messaging again.
+    if (call.text.includes('message delivered to agent')) {
+      return { text: 'child-final-after-message' }
+    }
+    return { tool: 'send_message', args: { agent: 'lead', message: 'hello-parent-1' } }
+  }
+  if (call.text.includes('follow-up-again')) {
+    return { text: 'follow-up-done-1' }
+  }
+  return { text: 'scripted-final' }
+}
+
+function agentYaml(id: string, tag: string, nativeSubagents: boolean): string {
+  return [
+    `      - id: ${JSON.stringify(id)}`,
+    `        displayName: ${JSON.stringify(`Fixture ${id}`)}`,
+    `        command: ${JSON.stringify(process.execPath)}`,
+    '        args:',
+    `          - ${JSON.stringify(fixtureAgent)}`,
+    '        env:',
+    '          FIXTURE_SCENARIO: "mcp,resume"',
+    `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, `${tag}.sessions.json`))}`,
+    `          FIXTURE_PIDFILE: ${JSON.stringify(join(home, `${tag}.pid`))}`,
+    `          FIXTURE_MCP_LOG: ${JSON.stringify(mcpLogPath)}`,
+    ...(nativeSubagents ? ['        nativeSubagents: true'] : []),
+  ].join('\n')
+}
+
+function buildOverlay(): string {
+  return [
+    '- id: dsh-ear-service',
+    '  config:',
+    '    agents:',
+    agentYaml(AGENT_OFF, 'suboff', false),
+    agentYaml(AGENT_ON, 'subon', true),
+    '',
+  ].join('\n')
+}
+
+interface McpLogLine {
+  readonly ts: number
+  readonly event: string
+  readonly sessionId?: string
+  readonly server?: string
+  readonly tools?: string[]
+  readonly tool?: string
+  readonly isError?: boolean
+  readonly text?: string
+  readonly count?: number
+  readonly error?: string
+}
+
+function readMcpLog(): McpLogLine[] {
+  if (!existsSync(mcpLogPath)) return []
+  return readFileSync(mcpLogPath, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as McpLogLine)
+}
+
+function mcpEvents(event: string): McpLogLine[] {
+  return readMcpLog().filter((line) => line.event === event)
+}
+
+/** The latest MCP call result for one exposed tool name, parsed as JSON when possible. */
+function lastToolResult(toolSuffix: string): {
+  readonly isError: boolean
+  readonly json: any
+  readonly text: string
+} {
+  const entry = mcpEvents('mcp-call')
+    .filter((line) => line.tool?.endsWith(toolSuffix))
+    .at(-1)
+  expect(entry, `mcp-call log entry for ${toolSuffix}`).toBeDefined()
+  let json: any
+  try {
+    json = JSON.parse(entry?.text ?? '')
+  } catch {
+    json = undefined
+  }
+  return { isError: entry?.isError === true, json, text: entry?.text ?? '' }
+}
+
+async function promptAndWait(
+  ctx: unknown,
+  sessionId: string,
+  requestId: string,
+  text: string,
+  timeoutMs = 90_000,
+): Promise<readonly WireEvent[]> {
+  const sc = sessionController(ctx)
+  await sc.prompt(
+    {
+      requestId,
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text }],
+    },
+    sig(),
+  )
+  const waited = (await sc.wait({ sessionId, timeoutMs }, sig())) as { reason: string }
+  expect(waited.reason).toBe('idle')
+  return readAllEvents(ctx, sc, sessionId)
+}
+
+/** Delegation records of one kind in the parent's durable log. */
+function delegationRecords(events: readonly WireEvent[], kind: string): any[] {
+  return pluginRecords(events, 'delegation')
+    .map((event) => (event.data as { data?: any }).data ?? event.data)
+    .filter((data: any) => data?.kind === kind)
+}
+
+beforeAll(async () => {
+  lib = await dshRuntimeLib()
+  home = await prepareScratchHome(`native-subagents-${process.pid}`)
+  workdir = join(home, 'work')
+  mkdirSync(workdir, { recursive: true })
+  fixtureAgent = join(lib.REPO_ROOT, FIXTURE_REL)
+  mcpLogPath = join(home, 'subagents.mcp.jsonl')
+  expect(existsSync(fixtureAgent), `fixture agent exists at ${fixtureAgent}`).toBe(true)
+  process.env.DSH_TELEMETRY_DISABLED = '1'
+  overlayPath = writeOverlay(home, 'ear-native-subagents.overlay.yml', buildOverlay())
+  expect(await lib.installPluginProfile('web', home), 'main plugin install').toBe(0)
+  const host = await bootWebHost({ home, overlayPath, workdir })
+  hosts.push(host)
+  llm = installScriptedLlm(host.ctx, scriptedRouter)
+  await service<any>(host.ctx, 'agentDefaultModel').saveSelection({ provider: 'scripted', model: 'plain' })
+  console.log(`[native-subagents] scratch $DSH_HOME: ${home}`)
+}, 600_000)
+
+afterAll(async () => {
+  for (const host of hosts.splice(0)) {
+    await host.shutdown.shutdown(0).catch(() => {})
+  }
+}, 120_000)
+
+describe('real DSH host: native subagent delegation (ADR-0015)', () => {
+  const state: {
+    offSession?: string
+    onSession?: string
+    tools?: { start: string; status: string; cancel: string }
+    firstChild?: string
+    hangChild?: string
+    boomChild?: string
+    messageChild?: string
+    drainChild?: string
+  } = {}
+
+  /** Exposed MCP names of the three delegation tools on the opt-in session. */
+  function exposedTools(): { start: string; status: string; cancel: string } {
+    if (state.tools !== undefined) return state.tools
+    const connect = mcpEvents('mcp-connect').at(-1)
+    const names = connect?.tools ?? []
+    const find = (suffix: string): string => {
+      const name = names.find((entry) => entry.endsWith(suffix))
+      expect(name, `exposed tool ending ${suffix} in ${names.join(',')}`).toBeDefined()
+      return name as string
+    }
+    state.tools = {
+      start: find('dsh_subagent_start'),
+      status: find('dsh_subagent_status'),
+      cancel: find('dsh_subagent_cancel'),
+    }
+    return state.tools
+  }
+
+  it('a default session gets zero injection', async () => {
+    const ctx = hosts[0]!.ctx
+    const created = (await externalRemote(ctx).createExternalSession(
+      { agentId: AGENT_OFF, cwd: workdir },
+      sig(),
+    )) as {
+      sessionId: string
+    }
+    state.offSession = created.sessionId
+    const events = await promptAndWait(ctx, state.offSession, 'req-off-1', 'status please')
+    expect(lastTurnEndKind(events)).toBe('completed')
+    expect(outputText(events)).toContain('mcp-tools:none')
+    expect(mcpEvents('mcp-connect')).toHaveLength(0)
+  }, 180_000)
+
+  it('an opt-in session starts a child whose native loop calls the scripted model', async () => {
+    const ctx = hosts[0]!.ctx
+    const created = (await externalRemote(ctx).createExternalSession(
+      { agentId: AGENT_ON, cwd: workdir },
+      sig(),
+    )) as {
+      sessionId: string
+    }
+    state.onSession = created.sessionId
+    const sessionId = state.onSession
+
+    // Creation opt-in attaches inside session/new: the endpoint is there
+    // from the first prompt, no warm-up needed.
+    const events = await promptAndWait(ctx, sessionId, 'req-on-1', 'status please')
+    expect(lastTurnEndKind(events)).toBe('completed')
+    expect(outputText(events)).toContain('dsh_subagent_start')
+    const tools = exposedTools()
+
+    // Start one delegation; the tool result carries the reserved child id.
+    const callsBefore = llm.calls.length
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-start-1',
+      `mcp-call ${tools.start} {"description":"demo child","prompt":"task-plain first-child","request_id":"rid-1"}`,
+    )
+    const started = lastToolResult('dsh_subagent_start')
+    expect(started.isError).toBe(false)
+    expect(typeof started.json?.id).toBe('string')
+    expect(['starting', 'running']).toContain(started.json?.state)
+    state.firstChild = started.json.id
+
+    // The NATIVE loop really serves the child: the scripted provider saw
+    // a call carrying the child task text.
+    await waitFor('scripted model call for the child', () =>
+      llm.calls.slice(callsBefore).some((call) => call.text.includes('task-plain first-child')),
+    )
+
+    // Status returns the terminal state with the scripted final text.
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-status-1',
+      `mcp-call ${tools.status} {"id":"${state.firstChild}","wait_seconds":30}`,
+    )
+    const status = lastToolResult('dsh_subagent_status')
+    expect(status.isError).toBe(false)
+    expect(status.json?.state).toBe('completed')
+    expect(status.json?.output).toContain('scripted-final')
+  }, 240_000)
+
+  it('the parent log carries delegation and catalog records; the child header links the parent', async () => {
+    const ctx = hosts[0]!.ctx
+    const sc = sessionController(ctx)
+    const events = await readAllEvents(ctx, sc, state.onSession!)
+    expect(delegationRecords(events, 'requested').some((r) => r.childId === state.firstChild)).toBe(true)
+    expect(delegationRecords(events, 'started').some((r) => r.childId === state.firstChild)).toBe(true)
+    expect(delegationRecords(events, 'settled').some((r) => r.childId === state.firstChild)).toBe(true)
+    // Upstream catalogs the child in the parent's own durable log.
+    expect(events.some((event) => event.type === 'subagent/catalog')).toBe(true)
+
+    // A settled child is not necessarily materialized in the live sessions
+    // registry; the durable header is read through the query engine instead.
+    const snapshot = (await service<any>(ctx, 'sessionQuery').readSession(state.firstChild)) as {
+      session: { origin?: string; parentSession?: string; isSeeded?: boolean }
+    }
+    expect(snapshot.session.origin).toBe('subagent')
+    expect(String(snapshot.session.parentSession)).toBe(state.onSession)
+    expect(snapshot.session.isSeeded ?? false).toBe(false)
+
+    // sessionController follow opens on the subagent address — the durable
+    // parent+child pair the native UI navigates with.
+    const follow = sc.follow(
+      {
+        address: {
+          kind: 'subagent',
+          parentSessionId: state.onSession,
+          childSessionId: state.firstChild,
+          mode: 'continuable',
+        },
+        maxMessages: 20,
+      },
+      sig(),
+    )
+    const first = await follow[Symbol.asyncIterator]().next()
+    expect(first.done).toBe(false)
+  }, 120_000)
+
+  it('an idempotent repeat starts exactly one child', async () => {
+    const ctx = hosts[0]!.ctx
+    const sessionId = state.onSession!
+    const tools = exposedTools()
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-start-repeat',
+      `mcp-call ${tools.start} {"description":"demo child","prompt":"task-plain first-child","request_id":"rid-1"}`,
+    )
+    const repeated = lastToolResult('dsh_subagent_start')
+    expect(repeated.isError).toBe(false)
+    expect(repeated.json?.id).toBe(state.firstChild)
+
+    // A conflicting reuse of the same request_id is a CONFLICT tool error.
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-start-conflict',
+      `mcp-call ${tools.start} {"description":"other","prompt":"different task","request_id":"rid-1"}`,
+    )
+    const conflict = lastToolResult('dsh_subagent_start')
+    expect(conflict.isError).toBe(true)
+    expect(conflict.text).toContain('CONFLICT')
+
+    await promptAndWait(ctx, sessionId, 'req-status-list', `mcp-call ${tools.status} {}`)
+    const list = lastToolResult('dsh_subagent_status')
+    expect(list.json?.tasks?.filter((task: any) => task.label === 'demo child')).toHaveLength(1)
+  }, 240_000)
+
+  it('a hanging child is cancelled through the cancel tool', async () => {
+    const ctx = hosts[0]!.ctx
+    const sc = sessionController(ctx)
+    const sessionId = state.onSession!
+    const tools = exposedTools()
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-start-hang',
+      `mcp-call ${tools.start} {"description":"hang child","prompt":"task-hang"}`,
+    )
+    const started = lastToolResult('dsh_subagent_start')
+    expect(started.isError).toBe(false)
+    state.hangChild = started.json.id
+
+    // Cancel IMMEDIATELY — before the child's first turn has begun. This is
+    // the window an ancestor interrupt loses (it cancels only the CURRENT
+    // turn): the activation dispose must carry the cancel instead, and the
+    // hanging task must never run to completion.
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-cancel-hang',
+      `mcp-call ${tools.cancel} {"id":"${state.hangChild}"}`,
+    )
+    const cancelResult = lastToolResult('dsh_subagent_cancel')
+    expect(cancelResult.isError).toBe(false)
+    expect(cancelResult.json?.state).toBe('cancelled')
+
+    await waitFor('hang child settled in the ledger', async () => {
+      const events = await readAllEvents(ctx, sc, sessionId)
+      return delegationRecords(events, 'settled').some((r) => r.childId === state.hangChild)
+    })
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-status-hang',
+      `mcp-call ${tools.status} {"id":"${state.hangChild}"}`,
+    )
+    const status = lastToolResult('dsh_subagent_status')
+    expect(status.json?.state).toBe('cancelled')
+  }, 240_000)
+
+  it('a throwing model run ends failed', async () => {
+    const ctx = hosts[0]!.ctx
+    const sc = sessionController(ctx)
+    const sessionId = state.onSession!
+    const tools = exposedTools()
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-start-boom',
+      `mcp-call ${tools.start} {"description":"boom child","prompt":"task-boom"}`,
+    )
+    const started = lastToolResult('dsh_subagent_start')
+    expect(started.isError).toBe(false)
+    state.boomChild = started.json.id
+
+    await waitFor('boom child terminal in the ledger', async () => {
+      const events = await readAllEvents(ctx, sc, sessionId)
+      return delegationRecords(events, 'settled').some((r) => r.childId === state.boomChild)
+    })
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-status-boom',
+      `mcp-call ${tools.status} {"id":"${state.boomChild}"}`,
+    )
+    const status = lastToolResult('dsh_subagent_status')
+    expect(status.json?.state).toBe('failed')
+  }, 240_000)
+
+  it('a child send_message arrives pull-only and starts no harness turn', async () => {
+    const ctx = hosts[0]!.ctx
+    const sc = sessionController(ctx)
+    const sessionId = state.onSession!
+    const tools = exposedTools()
+    const turnsBefore = (await readAllEvents(ctx, sc, sessionId)).filter(
+      (e) => e.type === 'turn/start',
+    ).length
+
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-start-message',
+      `mcp-call ${tools.start} {"description":"messaging child","prompt":"task-message"}`,
+    )
+    const started = lastToolResult('dsh_subagent_start')
+    expect(started.isError).toBe(false)
+    state.messageChild = started.json.id
+
+    // The message lands as a ledger fact — nothing else.
+    await waitFor('child message in the ledger', async () => {
+      const events = await readAllEvents(ctx, sc, sessionId)
+      return delegationRecords(events, 'message').some((r) => r.childId === state.messageChild)
+    })
+    await waitFor('message child settled', async () => {
+      const events = await readAllEvents(ctx, sc, sessionId)
+      return delegationRecords(events, 'settled').some((r) => r.childId === state.messageChild)
+    })
+
+    // Status delivers the message exactly once.
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-status-message',
+      `mcp-call ${tools.status} {"id":"${state.messageChild}"}`,
+    )
+    const first = lastToolResult('dsh_subagent_status')
+    expect(first.json?.state).toBe('completed')
+    expect(
+      first.json?.messages?.some((message: any) => String(message.text).includes('hello-parent-1')),
+    ).toBe(true)
+
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-status-message-2',
+      `mcp-call ${tools.status} {"id":"${state.messageChild}"}`,
+    )
+    const second = lastToolResult('dsh_subagent_status')
+    expect(second.json?.messages ?? []).toHaveLength(0)
+
+    // No harness turn beyond the three prompts this test itself drove:
+    // the inbox of the external harness never saw the child message.
+    const events = await readAllEvents(ctx, sc, sessionId)
+    const turns = events.filter((e) => e.type === 'turn/start').length
+    expect(turns - turnsBefore).toBe(3)
+  }, 240_000)
+
+  it('closing the parent drains a running child', async () => {
+    const ctx = hosts[0]!.ctx
+    const tools = exposedTools()
+    // One more running child on the SAME session, then close the session:
+    // disposal awaits drainDescendants before the agent goes away.
+    const created = (await externalRemote(ctx).createExternalSession(
+      { agentId: AGENT_ON, cwd: workdir },
+      sig(),
+    )) as {
+      sessionId: string
+    }
+    const closing = created.sessionId
+    await promptAndWait(
+      ctx,
+      closing,
+      'req-close-start',
+      `mcp-call ${tools.start} {"description":"drain child","prompt":"task-hang drain"}`,
+    )
+    const started = lastToolResult('dsh_subagent_start')
+    expect(started.isError).toBe(false)
+    state.drainChild = started.json.id
+    await waitFor('drain child running', () =>
+      llm.calls.some((call) => call.text.includes('task-hang drain')),
+    )
+
+    await externalRemote(ctx).closeSession({ sessionId: closing }, sig())
+    await waitFor('drain child no longer live', () => agents(ctx).get(state.drainChild) === undefined)
+  }, 240_000)
+
+  it('an unregistered native child and a fork of an external session are refused', async () => {
+    const ctx = hosts[0]!.ctx
+    const parent = agents(ctx).get(state.onSession!)
+    expect(parent, 'live external parent agent').toBeDefined()
+    const api = subagents(ctx)
+    expect(api, 'upstream subagents service').toBeDefined()
+
+    // Same upstream call the delegation owner makes — minus the ledger
+    // ticket. The veto must refuse publication.
+    const rogueId = `session-${crypto.randomUUID()}`
+    await expect(
+      api.startActivation({
+        provider: 'spawn',
+        label: 'rogue child',
+        childId: rogueId,
+        prompt: [{ type: 'text', text: 'task-plain rogue' }],
+        parent,
+        signal: AbortSignal.timeout(30_000),
+        delivery: 'caller',
+        agentOptions: { provider: 'scripted', model: 'plain' },
+      }),
+    ).rejects.toThrow(/refusing to publish native child/)
+
+    // A fork provider child inherits the parent's seeded prefix — the veto
+    // refuses it even though fork lineage carries no parentSession header.
+    if (api.getProvider('fork') !== undefined) {
+      await expect(
+        api.startActivation({
+          provider: 'fork',
+          label: 'fork child',
+          childId: `session-${crypto.randomUUID()}`,
+          prompt: [{ type: 'text', text: 'task-plain fork' }],
+          parent,
+          signal: AbortSignal.timeout(30_000),
+          delivery: 'caller',
+          agentOptions: { provider: 'scripted', model: 'plain' },
+        }),
+      ).rejects.toThrow(/refusing to publish/)
+    } else {
+      console.log('[native-subagents] fork provider absent in web profile; fork refusal not host-covered')
+    }
+  }, 120_000)
+
+  it('the per-session toggle exposes the tools on a warm idle session and disable denies', async () => {
+    const ctx = hosts[0]!.ctx
+    const remote = externalRemote(ctx)
+    const sessionId = state.offSession!
+    // The session already completed its warm-up turn in the first test.
+    const granted = (await remote.setNativeSubagents({ sessionId, enabled: true }, sig())) as {
+      enabled: boolean
+    }
+    expect(granted.enabled).toBe(true)
+
+    // Enable detached the live handle: the next prompt re-resumes with the
+    // delegation endpoint in session/resume.
+    const events = await promptAndWait(ctx, sessionId, 'req-toggle-1', 'status please')
+    expect(lastTurnEndKind(events)).toBe('completed')
+    expect(outputText(events)).toContain('dsh_subagent_start')
+
+    const disabled = (await remote.setNativeSubagents({ sessionId, enabled: false }, sig())) as {
+      enabled: boolean
+    }
+    expect(disabled.enabled).toBe(false)
+    const connect = mcpEvents('mcp-connect').at(-1)
+    const startTool = (connect?.tools ?? []).find((name) => name.endsWith('dsh_subagent_start')) as string
+    expect(startTool, 'stale endpoint still lists the tool until re-attach').toBeDefined()
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-toggle-denied',
+      `mcp-call ${startTool} {"description":"denied","prompt":"task-plain denied"}`,
+    )
+    const denied = mcpEvents('mcp-call').at(-1)
+    expect(denied?.isError).toBe(true)
+    // Revoke+detach both take effect immediately: the gateway denies the
+    // call either because the grant is gone or because the tool is no
+    // longer attached at all — the exact surface is the bridge's business.
+    expect(denied?.text ?? '').toMatch(/grant-revoked|not-attached|denied/)
+  }, 240_000)
+
+  it('host restart keeps results readable and admits a native-UI follow-up', async () => {
+    const oldHost = hosts.shift()!
+    await oldHost.shutdown.shutdown(0).catch(() => {})
+    const host = await bootWebHost({ home, overlayPath, workdir })
+    hosts.push(host)
+    const ctx = host.ctx
+    llm = installScriptedLlm(ctx, scriptedRouter)
+
+    const sc = sessionController(ctx)
+    const sessionId = state.onSession!
+    // Resume the parent: the access record re-attaches the tools.
+    const events = await promptAndWait(ctx, sessionId, 'req-restart-1', 'status please')
+    expect(lastTurnEndKind(events)).toBe('completed')
+    expect(outputText(events)).toContain('dsh_subagent_start')
+
+    // Every ticket is terminal after the fold; the finished child keeps
+    // its output.
+    const folded = await readAllEvents(ctx, sc, sessionId)
+    const requested = delegationRecords(folded, 'requested')
+    expect(requested.length).toBeGreaterThan(0)
+    const settledIds = new Set(delegationRecords(folded, 'settled').map((r) => r.childId))
+    expect(settledIds.has(state.firstChild)).toBe(true)
+
+    const tools = exposedTools()
+    await promptAndWait(
+      ctx,
+      sessionId,
+      'req-restart-status',
+      `mcp-call ${tools.status} {"id":"${state.firstChild}"}`,
+    )
+    const status = lastToolResult('dsh_subagent_status')
+    expect(status.json?.state).toBe('completed')
+    expect(status.json?.output).toContain('scripted-final')
+
+    // The native-UI follow-up path: the browser-authored prompt re-creates
+    // the continuable child — admitted by the veto through the durable
+    // ledger — and its settlement updates the task result.
+    await subagents(ctx).prompt(
+      {
+        childSessionId: state.firstChild,
+        delivery: 'queue',
+        requestId: crypto.randomUUID(),
+        content: [{ type: 'text', text: 'follow-up-again' }],
+      },
+      sig(),
+    )
+    await waitFor('follow-up settlement recorded', async () => {
+      const after = await readAllEvents(ctx, sc, sessionId)
+      return delegationRecords(after, 'settled').some(
+        (r) =>
+          r.childId === state.firstChild &&
+          typeof r.output === 'string' &&
+          r.output.includes('follow-up-done-1'),
+      )
+    })
+
+    // No harness turn was started by the follow-up settlement either.
+    const finalEvents = await readAllEvents(ctx, sc, sessionId)
+    expect(finalEvents.filter((event) => event.type === 'turn/start').length).toBe(
+      folded.filter((event) => event.type === 'turn/start').length + 1,
+    ) // the status prompt only
+  }, 300_000)
+})

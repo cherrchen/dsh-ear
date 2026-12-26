@@ -128,18 +128,24 @@ interface ClientMock {
   readonly client: ExternalAgentRuntimeClient
   readonly calls: {
     setConfigOption: { sessionId: string; optionId: string; value: string }[]
+    setNativeSubagents: { sessionId: string; enabled: boolean }[]
   }
-  readonly fail: { setConfig?: Error; listRuntimes?: Error }
+  readonly fail: { setConfig?: Error; listRuntimes?: Error; setNativeSubagents?: Error }
 }
 
 function clientMock(fail: ClientMock['fail'] = {}): ClientMock {
-  const calls: ClientMock['calls'] = { setConfigOption: [] }
+  const calls: ClientMock['calls'] = { setConfigOption: [], setNativeSubagents: [] }
   const client = {
     acknowledgePromotion: vi.fn(async () => {}),
     setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
       calls.setConfigOption.push({ sessionId, optionId, value })
       if (fail.setConfig !== undefined) throw fail.setConfig
       return [modelOption]
+    }),
+    setNativeSubagents: vi.fn(async (sessionId: string, enabled: boolean) => {
+      calls.setNativeSubagents.push({ sessionId, enabled })
+      if (fail.setNativeSubagents !== undefined) throw fail.setNativeSubagents
+      return { enabled, exposure: enabled ? 'pending' : 'detached' }
     }),
     listRuntimes: vi.fn(async () => {
       if (fail.listRuntimes !== undefined) throw fail.listRuntimes
@@ -225,6 +231,60 @@ describe('ExternalSessionBadge config modal', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Model Two' }))
     await screen.findByRole('alert')
     expect(screen.getByRole('alert').textContent).toContain('harness refused')
+  })
+
+  it('the delegation switch row is reachable even when the harness reports no options', async () => {
+    const { props } = badgeProps({
+      useProjection: projectionProp(externalProjection({ configOptions: [] })),
+    })
+    render(<ExternalSessionBadge {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
+    expect(await screen.findByText(zh['config.empty'])).toBeDefined()
+    expect(screen.getByText(zh['config.nativeSubagents'])).toBeDefined()
+  })
+
+  it('toggling the switch enables delegation through the client', async () => {
+    const mock = clientMock()
+    const { props } = badgeProps({
+      client: mock.client,
+      useProjection: projectionProp(externalProjection({ nativeSubagents: { enabled: false } })),
+    })
+    render(<ExternalSessionBadge {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
+    const toggle = await screen.findByLabelText(zh['config.nativeSubagentsToggle'])
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: true }])
+    })
+  })
+
+  it('an enabled projection toggles delegation off', async () => {
+    const mock = clientMock()
+    const { props } = badgeProps({
+      client: mock.client,
+      useProjection: projectionProp(externalProjection({ nativeSubagents: { enabled: true } })),
+    })
+    render(<ExternalSessionBadge {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
+    fireEvent.click(await screen.findByLabelText(zh['config.nativeSubagentsToggle']))
+    await waitFor(() => {
+      expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: false }])
+    })
+  })
+
+  it('a refusal surfaces as the modal error and does not flip the switch', async () => {
+    const mock = clientMock({ setNativeSubagents: new Error('session is busy; wait for it to idle') })
+    const { props } = badgeProps({
+      client: mock.client,
+      useProjection: projectionProp(externalProjection({ nativeSubagents: { enabled: false } })),
+    })
+    render(<ExternalSessionBadge {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
+    const toggle = await screen.findByLabelText(zh['config.nativeSubagentsToggle'])
+    fireEvent.click(toggle)
+    await screen.findByRole('alert')
+    expect(screen.getByRole('alert').textContent).toContain('session is busy')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
   })
 })
 

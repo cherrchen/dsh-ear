@@ -1052,3 +1052,61 @@ describe('ExternalAgentNativeService promotion', () => {
     await h.dispose()
   })
 })
+
+describe('nativeSubagentsEnabled (ADR-0015)', () => {
+  it('reads the config entry flag for cordis-configured runtimes', async () => {
+    const h = await harness({
+      configured: [
+        { definition: CONFIG_DEFINITION, models: ['swe-2'], enabled: true, nativeSubagents: true },
+      ],
+    })
+    expect(await h.native.nativeSubagentsEnabled('devin')).toBe(true)
+    await h.dispose()
+  })
+
+  it('reads the registry entry flag and defaults to false', async () => {
+    const h = await harness()
+    await h.native.createRuntime({ id: 'plain', displayName: 'Plain', command: 'x' })
+    expect(await h.native.nativeSubagentsEnabled('plain')).toBe(false)
+    await h.native.createRuntime({ id: 'delegating', displayName: 'D', command: 'x', nativeSubagents: true })
+    expect(await h.native.nativeSubagentsEnabled('delegating')).toBe(true)
+    await h.dispose()
+  })
+
+  it('unknown runtimes answer false', async () => {
+    const h = await harness()
+    expect(await h.native.nativeSubagentsEnabled('ghost')).toBe(false)
+    await h.dispose()
+  })
+
+  it('the runtime view carries the flag for both sources', async () => {
+    const h = await harness({
+      configured: [
+        { definition: CONFIG_DEFINITION, models: ['swe-2'], enabled: true, nativeSubagents: true },
+      ],
+    })
+    const views = await h.native.listRuntimes()
+    expect(views.find((view) => view.id === 'devin')?.nativeSubagents).toBe(true)
+    const created = await h.native.createRuntime({
+      id: 'reg',
+      displayName: 'R',
+      command: 'x',
+      nativeSubagents: true,
+    })
+    expect(created.nativeSubagents).toBe(true)
+    await h.dispose()
+  })
+
+  it('an update patch can flip the flag without touching the rest', async () => {
+    const h = await harness()
+    const created = await h.native.createRuntime({ id: 'flip', displayName: 'F', command: 'x' })
+    expect(created.nativeSubagents).toBe(false)
+    const updated = await h.native.updateRuntime({ id: 'flip', nativeSubagents: true }, created.revision ?? 0)
+    expect(updated.nativeSubagents).toBe(true)
+    expect(await h.native.nativeSubagentsEnabled('flip')).toBe(true)
+    // setEnabled preserves the flag (it rewrites the entry wholesale).
+    await h.native.setRuntimeEnabled('flip', false)
+    expect(await h.native.nativeSubagentsEnabled('flip')).toBe(true)
+    await h.dispose()
+  })
+})

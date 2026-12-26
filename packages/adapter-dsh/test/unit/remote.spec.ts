@@ -43,6 +43,7 @@ function harness(
     runtimeError?: Error
     createError?: Error
     closeError?: Error
+    nativeSubagentsError?: Error
   } = {},
 ) {
   const fake = createFakeCordisContext()
@@ -50,6 +51,7 @@ function harness(
     created: [] as { agentId: string; cwd: string }[],
     probed: [] as string[],
     closed: [] as string[],
+    nativeSubagents: [] as { sessionId: string; enabled: boolean }[],
     configGet: [] as string[],
     configSet: [] as { sessionId: string; optionId: string; value: string }[],
     permission: [] as { sessionId: string; requestId: string; outcome: PermissionOutcome }[],
@@ -86,6 +88,11 @@ function harness(
     getBinding: async (id: unknown) =>
       (options.bindings ?? []).find((entry) => String(entry.sessionId) === String(id)),
     listBindings: async () => options.bindings ?? [],
+    setNativeSubagents: async (id: unknown, enabled: boolean) => {
+      calls.nativeSubagents.push({ sessionId: String(id), enabled })
+      if (options.nativeSubagentsError !== undefined) throw options.nativeSubagentsError
+      return { enabled, exposure: enabled ? 'pending' : 'detached' }
+    },
   }
   ;(fake.ctx as unknown as Record<string, unknown>).externalAgentDsh = dsh
   const service = new ExternalAgentRuntimeRemoteService(fake.ctx as unknown as Context)
@@ -125,6 +132,7 @@ describe('ExternalAgentRuntimeRemoteService registration', () => {
       'promoteSession',
       'respondToPermission',
       'setConfigOption',
+      'setNativeSubagents',
       'setRuntimeEnabled',
       'updateRuntime',
     ])
@@ -451,5 +459,34 @@ describe('ExternalAgentRuntimeRemoteService native runtime configuration', () =>
     ;(fake.ctx as unknown as Record<string, unknown>).externalAgentDsh = dsh
     const service = new ExternalAgentRuntimeRemoteService(fake.ctx as unknown as Context)
     await expectRemoteError(service.listRuntimes({}, SIGNAL), 'gateway/internal')
+  })
+})
+
+describe('setNativeSubagents (ADR-0015)', () => {
+  it('delegates to the integration service with the branded session id', async () => {
+    const { service, calls } = harness()
+    const value = await service.setNativeSubagents({ sessionId: 's-1', enabled: true }, SIGNAL)
+    expect(value).toEqual({ enabled: true, exposure: 'pending' })
+    expect(calls.nativeSubagents).toEqual([{ sessionId: 's-1', enabled: true }])
+    const off = await service.setNativeSubagents({ sessionId: 's-1', enabled: false }, SIGNAL)
+    expect(off).toEqual({ enabled: false, exposure: 'detached' })
+  })
+
+  it('maps refusals onto RemoteError', async () => {
+    const busy = harness({ nativeSubagentsError: new RuntimeError('INVALID_STATE', 'session is busy') })
+    await expectRemoteError(
+      busy.service.setNativeSubagents({ sessionId: 's-1', enabled: true }, SIGNAL),
+      'gateway/internal',
+    )
+    const unsupported = harness({ nativeSubagentsError: new RuntimeError('UNSUPPORTED', 'cannot resume') })
+    await expectRemoteError(
+      unsupported.service.setNativeSubagents({ sessionId: 's-1', enabled: true }, SIGNAL),
+      'external-agent/unsupported',
+    )
+    const missing = harness({ nativeSubagentsError: new RuntimeError('NOT_FOUND', 'no live session') })
+    await expectRemoteError(
+      missing.service.setNativeSubagents({ sessionId: 's-1', enabled: true }, SIGNAL),
+      'external-agent/not-found',
+    )
   })
 })

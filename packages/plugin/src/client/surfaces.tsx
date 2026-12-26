@@ -45,6 +45,7 @@ import {
   Menu,
   Modal,
   StateDot,
+  Switch,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ExternalAgentRuntimeClient } from './rpc.ts'
@@ -90,6 +91,8 @@ interface ExternalConfigModalProps {
   readonly onClose: () => void
   readonly sessionId: SessionId
   readonly options: readonly ConfigOption[]
+  /** Current native-subagent delegation state of the session (ADR-0015). */
+  readonly nativeSubagentsEnabled: boolean
   readonly client: ExternalAgentRuntimeClient
   readonly t: T
 }
@@ -188,9 +191,18 @@ function ConfigOptionRow({
  * host folds `config.updated` records into it, so every successful write
  * re-renders this modal with the harness's own refreshed values.
  */
-function ExternalConfigModal({ open, onClose, sessionId, options, client, t }: ExternalConfigModalProps) {
+function ExternalConfigModal({
+  open,
+  onClose,
+  sessionId,
+  options,
+  nativeSubagentsEnabled,
+  client,
+  t,
+}: ExternalConfigModalProps) {
   const [pendingId, setPendingId] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
+  const [subagentsBusy, setSubagentsBusy] = useState(false)
   const groups = useMemo(() => groupConfigOptions(options), [options])
 
   const apply = async (option: ConfigOption, value: string): Promise<void> => {
@@ -203,6 +215,22 @@ function ExternalConfigModal({ open, onClose, sessionId, options, client, t }: E
       setError(t('config.applyError', { message: describeError(cause) }))
     } finally {
       setPendingId(undefined)
+    }
+  }
+
+  // The switch's checked state is the projection's: the access record the
+  // host writes on success re-renders this modal. A refusal (busy session,
+  // zero turns, no resume) never flips it and surfaces as the error text.
+  const toggleSubagents = async (): Promise<void> => {
+    if (subagentsBusy) return
+    setSubagentsBusy(true)
+    setError(undefined)
+    try {
+      await client.setNativeSubagents(sessionId, !nativeSubagentsEnabled)
+    } catch (cause) {
+      setError(t('config.applyError', { message: describeError(cause) }))
+    } finally {
+      setSubagentsBusy(false)
     }
   }
 
@@ -224,6 +252,20 @@ function ExternalConfigModal({ open, onClose, sessionId, options, client, t }: E
           ))}
         </section>
       ))}
+      <div className={css.configRow} data-native-subagents-row>
+        <span className={css.configName}>
+          <span>{t('config.nativeSubagents')}</span>
+          <span className={css.configHint}>{t('config.nativeSubagentsHint')}</span>
+        </span>
+        <Switch
+          checked={nativeSubagentsEnabled}
+          disabled={subagentsBusy || pendingId !== undefined}
+          label={t('config.nativeSubagentsToggle')}
+          onChange={() => {
+            void toggleSubagents()
+          }}
+        />
+      </div>
       {error !== undefined && (
         <p className={css.error} role="alert">
           {error}
@@ -309,6 +351,7 @@ export function ExternalSessionBadge({ sessionId, useProjection, client, t }: Ex
         }}
         sessionId={sessionId}
         options={external.configOptions}
+        nativeSubagentsEnabled={external.nativeSubagents?.enabled === true}
         client={client}
         t={t}
       />

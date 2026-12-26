@@ -77,6 +77,13 @@ declare module '@deepseek-ai/dsh-session' {
      * external session itself stays in history.
      */
     'plugin:dsh-ear/handoff': ExternalHandoffRecord
+    /**
+     * Delegation ledger fact (ADR-0015): one external session's native-
+     * subagent access grants, start tickets, lifecycle outcomes, and child
+     * messages. Written to the EXTERNAL parent session log; the ledger fold
+     * rebuilds the delegation state from it after a host restart.
+     */
+    'plugin:dsh-ear/delegation': ExternalDelegationRecord
   }
 }
 
@@ -126,6 +133,40 @@ export interface ExternalCapabilitiesRecord {
 }
 
 /**
+ * One delegation ledger fact (ADR-0015). A single record type with a
+ * discriminated `kind` keeps one durable namespace for the whole lifecycle:
+ *
+ * - `access`: the session's tool access was enabled or revoked;
+ * - `requested`: a start ticket, appended BEFORE the upstream call — the
+ *   append is a gate, so a failed write fails the start;
+ * - `started`: the upstream activation published the child;
+ * - `settled`: the child reached a terminal state with its result;
+ * - `failed`: the start itself failed (never written for a settled child);
+ * - `message`: the child addressed the parent through `send_message`.
+ */
+export type ExternalDelegationRecord =
+  | { readonly kind: 'access'; readonly enabled: boolean }
+  | {
+      readonly kind: 'requested'
+      readonly childId: string
+      readonly requestId?: string
+      readonly label: string
+      readonly name?: string
+      readonly promptHash: string
+    }
+  | { readonly kind: 'started'; readonly childId: string; readonly name: string }
+  | {
+      readonly kind: 'settled'
+      readonly childId: string
+      readonly stopReason: string
+      readonly output: string
+      readonly truncated?: boolean
+      readonly diagnostic?: string
+    }
+  | { readonly kind: 'failed'; readonly childId: string; readonly error: string; readonly code?: string }
+  | { readonly kind: 'message'; readonly childId: string; readonly text: string }
+
+/**
  * The binding snapshot carried by the ownership marker. Ids are plain
  * strings (the branded contract ids stringify losslessly); the plugin's
  * binding store remains the authority — this record only proves "the log
@@ -153,6 +194,7 @@ const RECORD_TYPE = {
   binding: 'plugin:dsh-ear/binding',
   promotion: 'plugin:dsh-ear/promotion',
   handoff: 'plugin:dsh-ear/handoff',
+  delegation: 'plugin:dsh-ear/delegation',
 } as const
 
 type RecordType = (typeof RECORD_TYPE)[keyof typeof RECORD_TYPE]
@@ -178,6 +220,32 @@ export function markPromotedSession(
     writerFor(session)(session, RECORD_TYPE.promotion, record)
     return true
   } catch (error) {
+    onError?.(error)
+    return false
+  }
+}
+
+/**
+ * Write one delegation ledger fact onto the EXTERNAL parent session.
+ * Unlike every other record this one can be a GATE: a `requested` ticket
+ * must be durable before the upstream start runs, so the caller decides
+ * whether a failure is contained (`best-effort`) or propagated.
+ * @param session - the external parent session.
+ * @param record - the ledger fact.
+ * @param mode - `gate` rethrows the append failure; `best-effort` reports it.
+ * @returns whether the record was written.
+ */
+export function writeDelegationRecord(
+  session: Session,
+  record: ExternalDelegationRecord,
+  mode: 'gate' | 'best-effort',
+  onError?: (error: unknown) => void,
+): boolean {
+  try {
+    writerFor(session)(session, RECORD_TYPE.delegation, record)
+    return true
+  } catch (error) {
+    if (mode === 'gate') throw error
     onError?.(error)
     return false
   }
