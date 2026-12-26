@@ -27,6 +27,7 @@ import type {
   AgentDefinitionId,
   ExternalAgentRuntimeApi,
   RuntimeBinding,
+  RuntimeEventEnvelope,
   RuntimeSessionHandle,
   RuntimeSessionId,
 } from '@dsh-ear/contracts'
@@ -116,6 +117,43 @@ export function mintExternalSessionId(): SessionId {
 }
 
 /**
+ * Child announcements can precede the create response. Keep just the child
+ * stream and connection boundaries until the parent accepts catalog writes.
+ * A partial stream cannot be projected safely, so overflow rejects creation.
+ */
+class PendingChildEvents {
+  private readonly events: RuntimeEventEnvelope[] = []
+  private unsubscribe: (() => void) | undefined
+  private overflow = false
+
+  readonly observe = (subscribe: RuntimeSessionHandle['subscribe']): void => {
+    this.unsubscribe = subscribe((envelope) => {
+      const type = envelope.event.type
+      if (type !== 'child-session.updated' && type !== 'child-session.event' && type !== 'session.state')
+        return
+      if (this.events.length >= 1024) {
+        this.overflow = true
+        return
+      }
+      this.events.push(envelope)
+    })
+  }
+
+  flush(projector: HarnessChildrenProjector): void {
+    if (this.overflow)
+      throw new RuntimeError('RUNTIME_FAILED', 'child event buffer overflow during session creation')
+    for (const envelope of this.events) projector.handleEvent(envelope)
+    this[Symbol.dispose]()
+  }
+
+  [Symbol.dispose](): void {
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
+    this.events.length = 0
+  }
+}
+
+/**
  * Create one external session end-to-end: runtime session first (no DSH side
  * effects), then the DSH publication transaction. Any failure after the
  * runtime create closes the runtime session (binding → `closed`).
@@ -137,7 +175,9 @@ export async function createExternalSession(
   },
 ): Promise<LiveExternalAgent> {
   const sessionId = request.sessionId ?? mintExternalSessionId()
+  using pending = new PendingChildEvents()
   const runtime = await deps.runtime.createSession({
+    prepareEvents: pending.observe,
     agentId: request.agentId,
     cwd: request.cwd,
     sessionId: sessionId as unknown as RuntimeSessionId,
@@ -158,6 +198,7 @@ export async function createExternalSession(
   }
   try {
     return await publishCreated(deps, {
+      pending,
       sessionId,
       cwd: request.cwd,
       runtime,
@@ -176,6 +217,7 @@ async function publishCreated(
     sessionId: SessionId
     cwd: string
     runtime: RuntimeSessionHandle
+    pending: PendingChildEvents
     agentId: AgentDefinitionId
     modelSelection?: ModelSelection
   },
@@ -198,6 +240,7 @@ async function publishCreated(
     data,
     runtime: request.runtime,
     source: 'startup',
+    pending: request.pending,
     agentDefinitionId: request.agentId,
     binding,
     ...(request.modelSelection === undefined
@@ -232,6 +275,8 @@ export async function resumeExternalSession(
   const runtime = await deps.runtime.resumeSession(sessionId as unknown as RuntimeSessionId, {
     attach: 'lazy',
   })
+  using pending = new PendingChildEvents()
+  pending.observe((listener) => runtime.subscribe(listener))
   if (deps.hostCtx.get('sessionPersistence') === undefined) {
     await runtime.detach().catch(() => {})
     throw new Error(`cannot resume external session "${sessionId}": session persistence is not configured`)
@@ -253,6 +298,7 @@ export async function resumeExternalSession(
       data: owned,
       runtime,
       source: 'resume',
+      pending,
       agentDefinitionId: binding.agentDefinitionId,
       binding,
       ...(selection === undefined ? {} : { modelSelection: selection }),
@@ -290,6 +336,7 @@ interface InitializeOptions {
   readonly session: Session
   readonly data: SessionData
   readonly runtime: RuntimeSessionHandle
+  readonly pending: PendingChildEvents
   readonly source: SessionStartSource
   readonly agentDefinitionId: AgentDefinitionId
   readonly binding: RuntimeBinding
@@ -330,7 +377,7 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     sessions: deps.sessions,
     sessionData: deps.sessionData,
   })
-  const unsubscribeProjector = runtime.subscribe((envelope) => projector.handleEvent(envelope))
+  let unsubscribeProjector: () => void
   try {
     const lastTurn = deps.agents.turnBoundaryOf(session).lastTurn
     const records = new SessionRecordWriter(session, undefined, (error) => {
@@ -388,10 +435,12 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     // Crash repair (ADR-0016): children still active when the previous host
     // died are marked disconnected; replayed history is never re-recorded.
     if (source === 'resume') await projector.repairAfterResume()
+    // Switch subscriptions synchronously after publication and crash repair.
+    options.pending.flush(projector)
+    unsubscribeProjector = runtime.subscribe((envelope) => projector.handleEvent(envelope))
   } catch (error: unknown) {
     // Reverse rollback: agent quiescence (including runtime detach) →
     // scope → Session data close → registries.
-    unsubscribeProjector()
     await projector.dispose().catch(() => {})
     if (agent === undefined) await runtime.detach().catch(() => {})
     else await agent.dispose().catch(() => {})

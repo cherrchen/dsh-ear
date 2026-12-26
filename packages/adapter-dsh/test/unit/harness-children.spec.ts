@@ -361,6 +361,52 @@ describe('HarnessChildrenProjector nesting', () => {
 })
 
 describe('HarnessChildrenProjector replay', () => {
+  it('imports an unseen history in full and suppresses it on every later attachment', async () => {
+    const { env, projector } = setup()
+    const history = () => {
+      for (const messageId of ['first', 'second']) {
+        projector.handleEvent(
+          envelope(snapshot({ id: 'c1', activity: 'unconfirmed', cancellable: false }), true),
+        )
+        projector.handleEvent(
+          envelope(
+            childEvent('c1', {
+              type: 'session.message',
+              messageId,
+              content: [{ type: 'text', text: messageId }],
+              update: 'replace',
+            }),
+            true,
+          ),
+        )
+      }
+    }
+    history()
+    for (let i = 0; i < 2; i++) {
+      projector.handleEvent(envelope({ type: 'session.state', state: 'detached' }))
+      projector.handleEvent(envelope({ type: 'session.state', state: 'starting' }))
+      history()
+    }
+    projector.handleEvent(envelope(snapshot({ id: 'c1' })))
+    projector.handleEvent(
+      envelope(
+        childEvent('c1', {
+          type: 'session.message',
+          messageId: 'live',
+          content: [{ type: 'text', text: 'live' }],
+          update: 'replace',
+        }),
+      ),
+    )
+    await flush(80)
+    const { data } = childData(env, 'root-session', 'c1')
+    const records = eventsOfType(data!, 'plugin:dsh-ear/output')
+    expect(records).toHaveLength(3)
+    expect(
+      records.map((record) => (record.data as { event: { messageId: string } }).event.messageId),
+    ).toEqual(['first', 'second', 'live'])
+  })
+
   it('records replayed history once for a never-seen child, activity unconfirmed', async () => {
     const { env, projector } = setup()
     projector.handleEvent(envelope(snapshot({ id: 'c1', activity: 'unconfirmed', cancellable: false }), true))

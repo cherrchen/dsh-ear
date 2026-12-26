@@ -48,6 +48,11 @@ export interface CreateSessionRequest {
    * at session creation. A rejection discards the session and voids its tools.
    */
   readonly prepareTools?: (sessionId: RuntimeSessionId) => Promise<void>
+  /**
+   * Install observers before eager attach. Only the subscription function is
+   * exposed, never a provisional handle. The caller owns the unsubscribe.
+   */
+  readonly prepareEvents?: (subscribe: RuntimeSessionHandle['subscribe']) => void
   readonly signal?: AbortSignal
 }
 

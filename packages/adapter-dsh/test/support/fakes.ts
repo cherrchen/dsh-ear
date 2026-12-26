@@ -835,6 +835,7 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
       sessionId?: RuntimeSessionId
       host?: { kind: string; ref: string }
       prepareTools?: (sessionId: RuntimeSessionId) => Promise<void>
+      prepareEvents?: (subscribe: RuntimeSessionHandle['subscribe']) => void
     }) => {
       runtimeCalls.created.push(request)
       // The real runtime persists the binding inside createSession before the
@@ -857,6 +858,7 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
       // Mirror the real transaction: tool preparation runs after the
       // provisional session exists but before the native session RPC —
       // here, before the handle resolves.
+      request.prepareEvents?.((listener) => runtimeHandle.subscribe(listener))
       await request.prepareTools?.(sessionId)
       // The shared create handle stands in for every created session; close
       // persists the most recently created binding, matching core semantics

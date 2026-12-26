@@ -91,8 +91,8 @@ interface ChildState {
   currentTurn: number
   nextTurn: number
   disconnected: boolean
-  /** Whether this child already had DSH history when first seen here. */
-  hasDshHistory: boolean
+  /** Whether this child had DSH history before the current attachment. */
+  skipReplayContent: boolean
   /** Serialization chain: every mutation of this child appends here. */
   chain: Promise<void>
 }
@@ -224,7 +224,7 @@ export class HarnessChildrenProjector {
         currentTurn: 0,
         nextTurn: 1,
         disconnected: false,
-        hasDshHistory: false,
+        skipReplayContent: false,
         chain: Promise.resolve(),
       }
       this.children.set(externalId, entry)
@@ -294,13 +294,13 @@ export class HarnessChildrenProjector {
   }
 
   private async applyReplayedSnapshot(entry: ChildState, snapshot: ChildSessionSnapshot): Promise<void> {
-    if (this.disposed) return
+    if (this.disposed || entry.skipReplayContent) return
     this.applySnapshotFields(entry, snapshot)
     // Even a child with existing DSH history materializes (reopened, never
     // re-cataloged): later live content must land on the log and nested
     // children need their parent's projection session to exist.
     const wasLive = entry.phase === 'live'
-    if (!(await this.ensureMaterialized(entry)) || entry.hasDshHistory || wasLive) return
+    if (!(await this.ensureMaterialized(entry)) || entry.skipReplayContent || wasLive) return
     // Never-seen child: activity stays 'unconfirmed'; the snapshot record
     // says exactly that.
     this.writeSnapshotRecord(entry, 'unconfirmed')
@@ -312,7 +312,7 @@ export class HarnessChildrenProjector {
 
   private writeContent(entry: ChildState, event: RuntimeEvent, replay: boolean): void {
     if (entry.phase !== 'live' || entry.writer === undefined) return
-    if (replay && entry.hasDshHistory) return
+    if (replay && entry.skipReplayContent) return
     if (!replay) {
       // First live content while no turn is open starts the turn boundary.
       if (!entry.turnOpen && !entry.disconnected) {
@@ -402,6 +402,10 @@ export class HarnessChildrenProjector {
       // snapshots still serialized ahead must land first, then cancel
       // authority dies with the feed and the outcome is evaluated.
       this.enqueue(entry, async () => {
+        // The next load replays the history of this attachment too. Set
+        // this inside the chain so the first import (possibly several
+        // snapshots interleaved with content) finishes before suppression.
+        if (entry.phase === 'live') entry.skipReplayContent = true
         entry.cancellable = false
         if (entry.disconnected) return
         if (entry.activity === 'idle') {
@@ -480,7 +484,7 @@ export class HarnessChildrenProjector {
     }
     try {
       const cataloged = this.isCataloged(entry)
-      entry.hasDshHistory = cataloged
+      entry.skipReplayContent = cataloged
       if (cataloged) await this.reopen(entry)
       else await this.create(entry)
       entry.phase = 'live'

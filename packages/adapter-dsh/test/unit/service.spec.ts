@@ -26,6 +26,7 @@ import {
   textMessage,
 } from '../support/fakes.ts'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { harnessChildDshId } from '../../src/subagents/harness-children.ts'
 import { DshIntegrationService } from '../../src/service.ts'
 
 const appendState = vi.hoisted(() => ({
@@ -1083,6 +1084,27 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
       .map((event) => event as { type: string; data?: { kind?: string } })
       .filter((event) => event.type === 'plugin:dsh-ear/delegation')
     expect(kinds.map((event) => event.data?.kind)).toEqual(['access'])
+  })
+
+  it('routes a pre-publication child to its owner without buffering parent configuration traffic', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const create = env.runtime.api.createSession
+    const cancel = vi.fn(async () => {})
+    env.runtime.api.createSession = async (request) => {
+      const handle = await create(request)
+      handle.cancelChildSession = cancel
+      for (let i = 0; i < 1025; i++) handle.emit({ type: 'config.updated', options: [] })
+      handle.emit({
+        type: 'child-session.updated',
+        child: { id: brandId('early'), activity: 'running', cancellable: true },
+      })
+      return handle
+    }
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    await service.cancelChildSession(harnessChildDshId(live.session.id, 'early'))
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('early')
+    await service.closeSession(live.session.id)
   })
 
   it('exposes the delegation owner once started and rejects unknown child cancellation', async () => {

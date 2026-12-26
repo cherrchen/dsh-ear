@@ -47,6 +47,7 @@ import { installScriptedLlm } from './support/scripted-llm.ts'
 
 const FIXTURE_REL = join('..', 'adapter-acp', 'test', 'fixtures', 'fixture-agent.mjs')
 const AGENT = 'fixture-harness-children'
+const AGENT_LOAD = 'fixture-hc-load'
 const AGENT_BOTH = 'fixture-hc-both'
 
 let lib: DshRuntimeLib
@@ -185,6 +186,14 @@ beforeAll(async () => {
       `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, 'hc.sessions.json'))}`,
       `          FIXTURE_PIDFILE: ${JSON.stringify(join(home, 'hc.pid'))}`,
       `          FIXTURE_MCP_LOG: ${JSON.stringify(evidencePath)}`,
+      `      - id: ${JSON.stringify(AGENT_LOAD)}`,
+      `        displayName: "Fixture Early Child and Load"`,
+      `        command: ${JSON.stringify(process.execPath)}`,
+      '        args:',
+      `          - ${JSON.stringify(fixtureAgent)}`,
+      '        env:',
+      '          FIXTURE_SCENARIO: "subagents,early-child,load"',
+      `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, 'hc-load.sessions.json'))}`,
       `      - id: ${JSON.stringify(AGENT_BOTH)}`,
       `        displayName: ${JSON.stringify('Fixture Both Kinds')}`,
       `        command: ${JSON.stringify(process.execPath)}`,
@@ -260,6 +269,57 @@ describe('real DSH host: harness-owned child sessions (ADR-0016)', () => {
     })
     return latest
   }
+
+  it('keeps the announcement and content sent before session/new completes', async () => {
+    const ctx = hosts[0]!.ctx
+    const { sessionId } = (await externalRemote(ctx).createExternalSession(
+      { agentId: AGENT_LOAD, cwd: workdir },
+      sig(),
+    )) as { sessionId: string }
+    const id = await childDshId(sessionId, 'fixture-child-early')
+    await promptAndWait(ctx, sessionId, 'req-early', 'finish early child')
+    await waitForCatalogRow(ctx, sessionId, id)
+    const child = await settledChildEvents(
+      ctx,
+      sessionId,
+      id,
+      'early child ended',
+      (events) => eventsOfType(events, 'turn/end').length === 1,
+    )
+    const text = outputText(child)
+    expect(text.match(/before publication/g)).toHaveLength(1)
+    expect(text.indexOf('after publication')).toBeGreaterThan(text.indexOf('before publication'))
+    expect(eventsOfType(child, 'turn/start')).toHaveLength(1)
+  })
+
+  it('does not duplicate child output on in-process session/load after enabling delegation', async () => {
+    const ctx = hosts[0]!.ctx
+    const remote = externalRemote(ctx)
+    const { sessionId } = (await remote.createExternalSession(
+      { agentId: AGENT_LOAD, cwd: workdir },
+      sig(),
+    )) as { sessionId: string }
+    const id = await childDshId(sessionId, 'fixture-child-1')
+    const run = async (turn: number) => {
+      const parent = await promptAndWait(ctx, sessionId, `req-load-${turn}`, 'sub-basic')
+      expect(lastTurnEndKind(parent)).toBe('completed')
+      return settledChildEvents(
+        ctx,
+        sessionId,
+        id,
+        'live child turn ended',
+        (events) => eventsOfType(events, 'turn/end').length >= turn,
+      )
+    }
+    const first = await run(1)
+    const count = pluginRecords(first, 'output').length
+    expect(count).toBeGreaterThan(0)
+    await remote.setNativeSubagents({ sessionId, enabled: true }, sig())
+    // The second live turn is a barrier for all earlier replayed events.
+    const second = await run(2)
+    expect(pluginRecords(second, 'output')).toHaveLength(count * 2)
+    expect(outputText(second).match(/child independent output/g)).toHaveLength(2)
+  })
 
   it('a basic child materializes: catalog, header, descriptor, marker, turn facts only', async () => {
     const ctx = hosts[0]!.ctx

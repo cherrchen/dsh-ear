@@ -10,6 +10,7 @@ import { brandId } from '@dsh-ear/contracts'
 import type {
   AgentDefinitionId,
   ExternalAgentRuntimeApi,
+  ExternalSessionId,
   RuntimeBinding,
   RuntimeSessionId,
 } from '@dsh-ear/contracts'
@@ -59,6 +60,33 @@ describe('mintExternalSessionId', () => {
 })
 
 describe('createExternalSession', () => {
+  it('rejects overflow instead of publishing incomplete child history', async () => {
+    const env = createFakeLifecycleEnv()
+    const create = env.runtime.api.createSession
+    env.runtime.api.createSession = async (request) => {
+      const handle = await create(request)
+      for (let i = 0; i < 1025; i++) {
+        handle.emit({
+          type: 'child-session.updated',
+          child: {
+            id: brandId<ExternalSessionId>('early'),
+            activity: 'running',
+            cancellable: false,
+          },
+        })
+      }
+      return handle
+    }
+    await expect(
+      createExternalSession(deps(env), {
+        agentId: brandId<AgentDefinitionId>('def-1'),
+        cwd: '/work',
+      }),
+    ).rejects.toThrow(/child event buffer overflow/)
+    expect(env.runtimeHandle.closed).toBe(1)
+    expect(env.sessionData.created).toHaveLength(1)
+  })
+
   it('logs a rejected binding record once without replaying the append', async () => {
     const env = createFakeLifecycleEnv()
     const append = FakeSessionData.prototype.append

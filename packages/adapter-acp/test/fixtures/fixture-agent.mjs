@@ -22,6 +22,7 @@
  *   modes          – session/new returns legacy `modes`; set_mode supported
  *   config         – session/new returns `configOptions`; set_config_option ok
  *   facts          – prompt emits session_info/usage/commands/config_option updates
+ *   early-child    – announces a child and sends output before session/new returns
  *   early-update   – session/new|resume emits an available_commands_update
  *                    BEFORE responding (Devin-style pre-response updates)
  *   slow           – prompt streams a chunk every 100 ms (cancel window)
@@ -398,6 +399,23 @@ app
     if (has('instructions')) mcpLog('instructions', { sessionId, method: 'new' })
     sessions.set(sessionId, { history: [], mcpServers: params.mcpServers, ...sessionConfig() })
     await syncMcpServers(sessionId, params.mcpServers)
+    if (has('early-child')) {
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'subagent_update',
+          sessionId: 'fixture-child-early',
+          state: { state: 'running' },
+        },
+      })
+      await client.notify(methods.client.session.update, {
+        sessionId: 'fixture-child-early',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'before publication' },
+        },
+      })
+    }
     if (has('early-update')) {
       // Devin-style: session/update lands before the session/new response.
       await client.notify(methods.client.session.update, {
@@ -516,6 +534,16 @@ app
       sessionUpdate: kind,
       content: { type: 'text', text },
     })
+
+    if (has('early-child') && promptText(params.prompt) === 'finish early child') {
+      await send(chunk(' after publication'), 'fixture-child-early')
+      await send({
+        sessionUpdate: 'subagent_update',
+        sessionId: 'fixture-child-early',
+        state: { state: 'idle', stopReason: 'end_turn' },
+      })
+      return { stopReason: 'end_turn' }
+    }
 
     if (has('facts')) {
       // Session-scoped updates mid-turn: each projects to a distinct

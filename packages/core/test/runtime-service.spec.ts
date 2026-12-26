@@ -1169,6 +1169,37 @@ describe('harness-owned child sessions (ADR-0016)', () => {
     return { service, runtime, session, sink, cancels }
   }
 
+  it('allows observation during eager attach without publishing the provisional handle', async () => {
+    const { service, runtime } = makeService()
+    const gate = deferred()
+    runtime.onConnect = (connection) => {
+      connection.createGate = gate.promise
+    }
+    const id = brandId<RuntimeSessionId>('early-child')
+    const seen: string[] = []
+    let unsubscribe: (() => void) | undefined
+    const creation = service.createSession({
+      ...createRequest(id),
+      prepareEvents(subscribe) {
+        unsubscribe = subscribe(({ event }) => {
+          if (event.type === 'child-session.updated') seen.push(event.child.id)
+        })
+      },
+    })
+    const connection = await waitForConnection(runtime)
+    await waitFor(() => connection.createCalls === 1)
+    const sink = connection.createRequests[0]!.sink
+    sink.emit(childSnapshot('before'))
+    expect(service.getSession(id)).toBeUndefined()
+    gate.resolve()
+    const session = await creation
+    sink.emit(childSnapshot('after'))
+    unsubscribe?.()
+    sink.emit(childSnapshot('unsubscribed'))
+    expect(seen).toEqual(['before', 'after'])
+    await session.close()
+  })
+
   it('a child permission request survives the parent turn end', async () => {
     const { service, session, sink } = await sessionWithChild()
     const outcomes: string[] = []
