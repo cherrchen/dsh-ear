@@ -443,6 +443,7 @@ describe('resumeExternalSession', () => {
         delegation: {
           onSubagentMessage: () => true,
           drain: async () => {},
+          release: async () => {},
           restoreAccess: async () => {
             throw new Error('disk gone')
           },
@@ -482,6 +483,7 @@ describe('resumeExternalSession', () => {
             return true
           },
           drain: async () => {},
+          release: async () => {},
           restoreAccess: async () => {},
         },
       },

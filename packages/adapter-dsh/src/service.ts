@@ -271,6 +271,9 @@ export class DshIntegrationService extends Service {
               drain: async (agent: ExternalAgent) => {
                 await this.delegation?.drain(agent)
               },
+              release: async (id) => {
+                await this.delegation?.releaseSession(id)
+              },
               restoreAccess: async (session: Session) => {
                 const owner = this.delegation
                 if (owner === undefined) return
@@ -366,6 +369,7 @@ export class DshIntegrationService extends Service {
     // in the create RPC itself.
     const delegation = this.delegation
     const optedIn = delegation !== undefined && (await this.nativeSubagentsEnabled(String(request.agentId)))
+    let preparedId: RuntimeSessionId | undefined
     const live = await createExternalSession(this.lifecycleDeps(), {
       agentId: request.agentId,
       cwd: request.cwd,
@@ -376,17 +380,30 @@ export class DshIntegrationService extends Service {
         : {
             prepareTools: async (sessionId) => {
               await delegation.attachAndGrant(sessionId)
+              preparedId = sessionId
             },
           }),
+    }).catch(async (error: unknown) => {
+      // The runtime may fail after prepareTools but before returning a live
+      // owner. Only clean up grants issued by this specific attempt.
+      if (preparedId !== undefined) await delegation?.revokeAndDetach(preparedId).catch(() => {})
+      throw error
     })
     if (delegation !== undefined && optedIn) {
       try {
         await delegation.writeAccessRecord(live.session, true)
       } catch (error: unknown) {
         await delegation.revokeAndDetach(live.session.id as unknown as RuntimeSessionId).catch(() => {})
+        // dispose() only detaches for a later resume. A rejected creation
+        // must also close the native session and retire its durable binding.
+        await live.runtime.close().catch((closeError: unknown) => {
+          this.hostCtx.logger.warn(
+            `external session "${live.session.id}" rollback close failed: ${String(closeError)}`,
+          )
+        })
         await live.dispose().catch(() => {})
         this.hostCtx.logger.warn(
-          `external session "${live.session.id}" delegation access record failed at creation; session closed: ${String(error)}`,
+          `external session "${live.session.id}" delegation access record failed at creation: ${String(error)}`,
         )
         throw error
       }

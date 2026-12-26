@@ -74,6 +74,8 @@ export interface LifecycleDeps {
     ) => boolean
     /** Drain descendants before agent disposal; failures are contained inside. */
     readonly drain: (agent: ExternalAgent) => Promise<void>
+    /** Release the live ledger after all agent activity has stopped. */
+    readonly release: (id: SessionId) => Promise<void>
     /**
      * Re-attach and re-grant the delegation tools for a resumed session whose
      * latest access record is enabled; runs BEFORE the lazy first attach.
@@ -474,17 +476,20 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
       // cannot be the ancestor authority of a live child, and the drain's
       // interrupt admission needs the exact live agent (ADR-0015 decision 8).
       if (deps.delegation !== undefined) await deps.delegation.drain(agent)
-      await agent.dispose()
       try {
-        await scope?.dispose()
+        await agent.dispose().finally(() => deps.delegation?.release(session.id))
       } finally {
         try {
-          await data.close()
+          await scope?.dispose()
         } finally {
           try {
-            detachAgent?.()
+            await data.close()
           } finally {
-            detachSession?.()
+            try {
+              detachAgent?.()
+            } finally {
+              detachSession?.()
+            }
           }
         }
       }

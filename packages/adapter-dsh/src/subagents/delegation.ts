@@ -268,8 +268,13 @@ export class NativeSubagentDelegation {
     return this.ledgers.get(sessionId)
   }
 
-  /** Drop the in-memory ledger (session disposal); the durable log keeps every fact. */
-  dropLedger(sessionId: SessionId): void {
+  /** Final disposal only. A transport detach keeps its ledger and tool access. */
+  async releaseSession(sessionId: SessionId): Promise<void> {
+    const id = sessionId as unknown as RuntimeSessionId
+    if (this.toolIds.some((toolId) => this.grants.has(grantKey(id, toolId)))) {
+      await this.revokeAndDetach(id)
+    }
+    await this.writeTails.get(sessionId)
     this.ledgers.delete(sessionId)
     this.writeTails.delete(sessionId)
     for (const wake of this.waiters.get(sessionId) ?? []) wake()
@@ -287,6 +292,10 @@ export class NativeSubagentDelegation {
     fact: ExternalDelegationRecord,
     mode: 'gate' | 'best-effort',
   ): Promise<void> {
+    // A late activation result after disposal must not rebuild a released
+    // ledger or recreate a write tail. Only a gate can open the ledger.
+    const ledger = mode === 'gate' ? this.ledgerFor(session) : this.ledgers.get(session.id)
+    if (ledger === undefined) return
     const tail = this.writeTails.get(session.id) ?? Promise.resolve()
     const next = tail.then(() => {
       const written = writeDelegationRecord(session, fact, mode, (error: unknown) => {
@@ -294,7 +303,7 @@ export class NativeSubagentDelegation {
           `delegation ledger record failed for session "${String(session.id)}": ${String(error)}`,
         )
       })
-      if (written) this.ledgerFor(session).apply(fact)
+      if (written) ledger.apply(fact)
     })
     this.writeTails.set(
       session.id,
@@ -764,7 +773,7 @@ export class NativeSubagentDelegation {
         resolve()
       }
       const wake = () => {
-        if (interesting()) finish()
+        if (this.ledgers.get(session.id) !== ledger || interesting()) finish()
       }
       const onAbort = () => finish()
       const timer = setTimeout(finish, waitSeconds * 1_000)

@@ -841,6 +841,26 @@ describe('drain', () => {
     expect(status.state).toBe('interrupted')
   })
 
+  it('releases a status waiter even when the disposed ledger has no tasks', async () => {
+    const h = createHarness()
+    await enable(h)
+    const pending = h.invoke(DELEGATION_TOOL_NAMES.status, { wait_seconds: 45 })
+    await flush()
+    await h.delegation.releaseSession(h.session.id)
+    expect(jsonOf(await pending)).toEqual({ tasks: [] })
+  })
+
+  it('does not recreate the ledger on a late completion after release', async () => {
+    const h = createHarness()
+    await enable(h)
+    await h.invoke(DELEGATION_TOOL_NAMES.start, { description: 'd', prompt: 'p' })
+    await h.delegation.drain(h.agent)
+    await h.delegation.releaseSession(h.session.id)
+    settleText(h.subagents.starts[0]!.control, 'late completion')
+    await flush()
+    expect(h.delegation.peekLedger(h.session.id)).toBeUndefined()
+  })
+
   it('drain failures are contained and warned', async () => {
     const harness = createHarness()
     await enable(harness)

@@ -931,6 +931,33 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
     expect(records[0]?.data?.enabled).toBe(true)
   })
 
+  it('retains delegation across detach but releases the ledger and grants on final close', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    await service.setNativeSubagents(live.session.id, true)
+    expect(service.subagentDelegation?.peekLedger(live.session.id)?.enabled).toBe(true)
+    await service.closeSession(live.session.id)
+    expect(service.subagentDelegation?.peekLedger(live.session.id)).toBeUndefined()
+    expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
+  })
+
+  it('releases provisional delegation grants if creation fails after tool preparation', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', { nativeSubagentsEnabled: async () => true })
+    const create = env.runtime.api.createSession
+    env.runtime.api.createSession = async (request) => {
+      await create(request)
+      throw new Error('attachment failed')
+    }
+    await expect(
+      service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' }),
+    ).rejects.toThrow('attachment failed')
+    expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
+  })
+
   it('enable on a zero-turn session is refused INVALID_STATE and detaches nothing', async () => {
     const { env, service } = harness()
     await flush(8)
@@ -1054,20 +1081,50 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
     expect(tools.revoked.length).toBe(tools.grants.length)
   })
 
-  it('a failed access record at creation closes the session instead of leaking it', async () => {
-    const { host, service } = harness()
+  it('closes the binding and revokes tools when the creation access record fails', async () => {
+    const { env, host, service } = harness()
     await flush(8)
     host.ctx.provide('externalAgentNative', {
       nativeSubagentsEnabled: async () => true,
     })
-    // Every access-record append fails from the start: the creation-time
-    // write cannot land, so the published agent must not survive.
+    const sessionId = SessionId('external-failed-access')
     failNextAccessWrite()
     await expect(
+      service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work', sessionId }),
+    ).rejects.toThrow('log full')
+    expect(service.liveAgents().has(sessionId)).toBe(false)
+    expect(env.runtimeHandle.closed).toBe(1)
+    const persisted = await service.getBinding(sessionId)
+    expect(persisted?.status).toBe('closed')
+    expect(service.subagentDelegation?.peekLedger(sessionId)).toBeUndefined()
+    const tools = env.runtime.api.tools.state
+    expect(tools.revoked).toEqual(tools.grants.map((grant) => grant.grantId))
+    const restarted = harness({ bindings: [persisted!] })
+    await flush(8)
+    expect(restarted.env.runtime.resumed).toHaveLength(0)
+  })
+
+  it('keeps the original access failure and disposes the agent if rollback encounters errors', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', { nativeSubagentsEnabled: async () => true })
+    failNextAccessWrite()
+    const revoke = vi
+      .spyOn(service.subagentDelegation!, 'revokeAndDetach')
+      .mockRejectedValueOnce(new Error('transient detach failure'))
+    vi.spyOn(env.runtimeHandle, 'close').mockRejectedValueOnce(new Error('close refused'))
+    await expect(
       service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' }),
-    ).rejects.toThrow()
-    // Nothing live leaked: the session is not tracked and tools were revoked.
-    expect(service.getLiveForTest?.(SessionId('external-1'))).toBeUndefined()
+    ).rejects.toThrow('log full')
+    expect(
+      host.logger.calls.some(
+        (call) => call.message.includes('rollback close failed') && call.message.includes('close refused'),
+      ),
+    ).toBe(true)
+    expect(revoke).toHaveBeenCalledTimes(2)
+    expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
+    expect(env.sessionData.data[0]?.closed).toBe(1)
+    expect(service.liveAgents().size).toBe(0)
   })
 
   it('a session created on a delegation-opted-in runtime starts with the tools attached', async () => {
