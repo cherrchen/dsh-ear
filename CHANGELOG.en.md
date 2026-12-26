@@ -12,6 +12,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- An external main agent can delegate to native DSH subagents. When enabled, the harness gets three tools to start, query and cancel them. The subagents use DSH's own model and permissions, and you can watch, stop and continue them on the native subagent page. Off by default; enable it per harness for new sessions, or per session in the session configuration dialog.
+- Child sessions that a harness creates and exposes through ACP Subagents appear in the native subagent panel as read-only pages with their source, state and own output, including nested ones. A Stop button appears only when the harness advertises cancellation. Harnesses that expose no child sessions are unaffected.
+
+### Changed
+
+- Virtual models are refused as the deployment default at the write, instead of being saved and then restored.
+
+### Fixed
+
+- The model picker no longer briefly reverts to the default model when switching from a native model to an external harness model.
+- A failed switch rolls the model back once and shows the reason above the composer. Previously it was only logged.
+
 ## [0.0.4] - 2026-12-25
 
 ### Added

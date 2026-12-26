@@ -22,7 +22,7 @@ Proposed（2026-12-26，随 `feat/model-transition-and-subagent-integration` 的
 2. **三个受控工具**，经既有 Tool Contribution API 与 MCP Bridge 暴露：
    - `dsh_subagent_start`：派发任务，子 Agent 接受后立即返回；
    - `dsh_subagent_status`：查询一个或全部任务，可选有上限的等待，结束后返回结果；
-   - `dsh_subagent_cancel`：以父 Agent 的祖先权限请求停止。
+   - `dsh_subagent_cancel`：优先释放该次 activation，缺少句柄时以祖先权限请求停止。
 
    不暴露其他 DSH 工具。
 
@@ -30,7 +30,7 @@ Proposed（2026-12-26，随 `feat/model-transition-and-subagent-integration` 的
    - `agents[].nativeSubagents` 或注册表同名字段为 `true` 时，该 Runtime 的新会话在创建时获得授权；
    - Remote `setNativeSubagents` 与会话配置弹窗可对单个空闲会话启用或撤销。
 
-   ACP 只在会话创建或恢复时接收 MCP Server，因此运行中启用需要重新 attach；Harness 不支持恢复时明确拒绝。启用状态写入会话记录，恢复时据此重新授权。撤销立即生效。
+   ACP 只在会话创建或恢复时接收 MCP Server，因此运行中启用需要重新 attach；会话须已成功完成至少一轮，Harness 不支持恢复时明确拒绝。启用状态写入会话记录，恢复时据此重新授权。撤销立即生效。
 
 4. **模型、preset 与权限遵循 DSH 设置**：
    - 模型取 DSH 子 Agent 默认路由，否则取真实的部署默认模型，绝不使用虚拟标签；

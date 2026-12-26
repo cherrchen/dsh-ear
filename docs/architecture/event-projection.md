@@ -36,7 +36,7 @@ Runtime 事件词表的真源是 `packages/contracts/src/events.ts`。DSH 侧的
 
 ## 4. 记录种类 → 投影 → 节点（M5 实现）
 
-`plugin-records.ts` 是唯一 `appendPluginRecord` 调用方，写八种 `plugin:dsh-ear/<kind>` ignorable 记录（`promotion` 写在被提升的原生会话，`handoff` 写在发起承接的外部会话）；`replay: true` 的回放 envelope 不落记录。
+`plugin-records.ts` 是唯一 `appendPluginRecord` 调用方，写以下 `plugin:dsh-ear/<kind>` ignorable 记录（`promotion` 写在被提升的原生会话，`handoff` 写在发起承接的外部会话）；`replay: true` 的回放 envelope 不落记录。
 
 | 记录 kind      | 承载的 RuntimeEvent                                                                 | `externalAgentRuntime` 投影字段                            | 会话日志节点（ConversationNodeDefinition）                         | Chat 视图 kind                                                             |
 | -------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------- |
@@ -50,9 +50,16 @@ Runtime 事件词表的真源是 `packages/contracts/src/events.ts`。DSH 侧的
 | `promotion`    | —（空白原生会话选择虚拟模型后写入的导航标记）                                       | `promotedSessionId`                                        | 无                                                                 | —                                                                          |
 | `handoff`      | —（外部会话跨边界选择后写入的导航标记；失败时带 `error`）                           | `handoffSessionId`、`handoffError`                         | 无                                                                 | —                                                                          |
 
+子会话记录（[两条调用链](./dsh-integration.md#85-子-agent-的两个方向)）：
+
+- `delegation` 只写入外部父会话；`access` 决定 `nativeSubagents.enabled`，任务票据、消息和结果由委派账本读取。DSH 原生子会话的执行记录仍由 DSH 生成。
+- `child-session.updated` 在只读投影会话中写 `child` 所有权标记及快照，形成 `harnessChild`，不设置 `isExternal`。加载时的历史不授权取消；已有 DSH 历史不重复写入。
+- `child-session.event` 按子会话独立写入。`session.message` 在所属会话写 `output`，以 `messageId` 合并全量替换和追加片段，显示为 `external-session-message`，不进入用户输入队列。
+- `promotion` 可携带 `promotionError` 的原因；失败先回滚再写错误，下一次选择清除错误。
+
 补充事实：
 
 - 原生 `approval/asked` / `approval/decided`（非 ignorable）也进入投影 fold，维护 `pendingApprovals`；`permission` 记录维护 `pendingPermissions`——两者分别描述「宿主审批面」与「Harness 自报的权限请求」。
-- 投影定义：`packages/adapter-dsh/src/projection/external-runtime.ts`（`key: 'externalAgentRuntime'`，`wire.view`，`stateVersion: 1`），在 `service.ts` 与 inbox 投影一并注册；客户端镜像合并在 `packages/plugin/src/client/projection.ts`。
+- 投影定义：`packages/adapter-dsh/src/projection/external-runtime.ts`（`key: 'externalAgentRuntime'`，`wire.view`，`stateVersion: 2`），在 `service.ts` 与 inbox 投影一并注册；客户端镜像合并在 `packages/plugin/src/client/projection.ts`。
 - 记录 → 节点的纯折叠在 `packages/plugin/src/client/records.ts`（无 React/cordis 依赖，可脱离浏览器单测）；节点定义在 `nodes.ts`，渲染在 `views.tsx`，均经 `ctx.uiConversation.events.register` + `ChatNodeDataMap` 合并 + `conversation.chat.node` keyed slot 注册（先例：`dsh-client-ui-goal`）。
 - 历史回放与 live 走同一条 fold 路径（每条匹配记录都是 `role: 'start'`，引擎把后续 start 视作 update），重连复用原生事件窗口，无客户端自建缓存。

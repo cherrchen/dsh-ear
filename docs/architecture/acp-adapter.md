@@ -39,7 +39,7 @@
 
 ## 4. 会话（`session/`）
 
-- 每个 ACP `sessionId` 一个 `AgentSessionPort`（`AcpSession`）。
+- 每个根 ACP `sessionId` 一个 `AgentSessionPort`（`AcpSession`）。
 - `prompt(turn)` → `session/prompt`；`InputContent` → ACP ContentBlock（`protocol/content.ts`）。`turn.signal` abort → `session/cancel` 通知，然后等 agent 的 stopReason。
 - stopReason 映射：`end_turn`→completed、`cancelled`→cancelled、`refusal`→refused、`max_tokens`→max-tokens、`max_turn_requests`→max-turn-requests；JSON-RPC error → `{kind:'failed'}`（`PROTOCOL_ERROR`/`RUNTIME_FAILED`，auth → `AUTH_REQUIRED`）。
 - `setConfigOption` → `session/set_config_option`；agent 只提供 legacy `modes` 时暴露**一个**合成选项 `{id:'acp.mode', category:'mode'}`，底层走 `session/set_mode`（语义相同，见 `projection/config-options.ts`）。
@@ -49,7 +49,7 @@
 
 ### 响应前 update 缓冲
 
-部分 agent（实测 Devin）在 `session/new|resume` **响应返回之前**就发送 `session/update`。此时 sessionId 尚未注册，连接层在 create/attach in-flight 期间把未知 sessionId 的 update 缓存（上限 256 条、按 sessionId 分组、保持顺序），`registerSession` 时按序冲刷；仍无人认领且无 in-flight 请求时才 drop + warn。`session/load` 路径在请求前先注册会话（`replaying`），因此 load 期间的 update 直接以 `replay: true` 流出，不经缓冲。实现见 `session/connection.ts` 的 `withPendingSessionTracking` / `bufferUpdate` / `flushPendingUpdates`。
+部分 agent（实测 Devin）在 `session/new|resume` **响应返回之前**就发送 `session/update`。此时 sessionId 尚未注册，连接层在 create/attach in-flight 期间把未知 sessionId 的 update 缓存（上限 256 条、按到达顺序路由，宣告前的子会话内容不追认），`registerSession` 时按序冲刷；仍无人认领且无 in-flight 请求时才 drop + warn。`session/load` 路径在请求前先注册会话（`replaying`），因此 load 期间的 update 直接以 `replay: true` 流出，不经缓冲。实现见 `session/connection.ts` 的 `withPendingSessionTracking` / `bufferUpdate` / `flushPendingUpdates`。
 
 ## 5. 事件投影（`projection/`）
 
@@ -69,7 +69,20 @@
 | `usage_update`                   | `usage.reported`（仅上报字段）                                                                                        |
 | 未知类型                         | `extension` `{namespace:'acp', name:<tag>, payload}`                                                                  |
 
-`session/request_permission` → `sink.requestPermission`（Turn 结束/连接关闭时 signal abort）→ 回执 `{outcome:{outcome:'selected',optionId}}` 或 `{outcome:'cancelled'}`；未知 sessionId 的请求直接 cancelled。
+`session/request_permission` → `sink.requestPermission`（父回合请求随回合结束，子会话请求独立归属，断连统一取消）→ 回执 `{outcome:{outcome:'selected',optionId}}` 或 `{outcome:'cancelled'}`；未宣告的 sessionId 的请求直接 cancelled。
+
+### 子会话（ACP Subagents）
+
+客户端始终通告 `clientCapabilities.subagents: {}`。注册表在 `session/child-sessions.ts`，规则见 [ADR-0016](../decisions/ADR-0016-harness-owned-child-sessions.md)：
+
+| ACP                                         | RuntimeEvent                                |
+| ------------------------------------------- | ------------------------------------------- |
+| `subagent_update`                           | `child-session.updated`（完整快照）         |
+| 子会话的 `session/update`                   | `child-session.event`，包装上表中的对应事件 |
+| `session_message` / `session_message_chunk` | `session.message`                           |
+| 子会话的 `session/request_permission`       | 带 `childSessionId` 的权限请求              |
+
+对子会话只会发送 `session/cancel`（仅在已通告时）和对其请求的响应。
 
 ## 6. 已知限制
 

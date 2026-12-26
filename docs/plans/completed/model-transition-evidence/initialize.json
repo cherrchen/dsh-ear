@@ -1,0 +1,99 @@
+{
+  "devin": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "affogato",
+      "title": "Devin Agent",
+      "version": "3000.18.13"
+    },
+    "sessionCapabilities": {
+      "list": {},
+      "delete": {},
+      "additionalDirectories": {},
+      "close": {
+        "_meta": {
+          "cognition.ai/force": true
+        }
+      }
+    },
+    "loadSession": true
+  },
+  "opencode": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "OpenCode",
+      "version": "1.18.32"
+    },
+    "sessionCapabilities": {
+      "close": {},
+      "fork": {},
+      "list": {},
+      "resume": {}
+    },
+    "loadSession": true
+  },
+  "agy": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "Antigravity ACP Server",
+      "version": "1.6.0"
+    },
+    "sessionCapabilities": {
+      "resume": {},
+      "close": {},
+      "load": {},
+      "list": {},
+      "additionalDirectories": {},
+      "fork": {}
+    },
+    "loadSession": true
+  },
+  "codex-acp@2.18.0": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "@agentclientprotocol/codex-acp",
+      "title": "Codex",
+      "version": "2.18.0"
+    },
+    "sessionCapabilities": {
+      "resume": {},
+      "list": {},
+      "close": {},
+      "delete": {},
+      "fork": {},
+      "options": {},
+      "title": {},
+      "additionalDirectories": {},
+      "systemPrompt": {},
+      "_meta": {
+        "ephemeral": {}
+      }
+    },
+    "loadSession": true
+  },
+  "claude-agent-acp@0.119.2": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "@agentclientprotocol/claude-agent-acp",
+      "title": "Claude Agent",
+      "version": "0.119.2"
+    },
+    "sessionCapabilities": {
+      "additionalDirectories": {},
+      "close": {},
+      "delete": {},
+      "fork": {},
+      "list": {},
+      "options": {},
+      "resume": {},
+      "status": {},
+      "systemPrompt": {
+        "mode": {
+          "override": {}
+        }
+      },
+      "title": {}
+    },
+    "loadSession": true
+  }
+}

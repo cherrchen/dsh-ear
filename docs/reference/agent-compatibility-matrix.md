@@ -169,3 +169,18 @@ node --experimental-transform-types scripts/capture-acp-transcript.mjs \
 - 按 `@agentclientprotocol/sdk` v1 类型定义，`mode.override` 是**基线 append 之外**的附加模式；两个厂商的 initialize 通告都覆盖了 append 能力的存在，但**两者均未实际验证注入行为**（未跑 `session/new`+instructions+prompt）。
 - Claude 适配器独有的 `override` 模式**本插件从未使用**（只发送 `mode:'append'`，且仅在协商到 `systemPrompt` 时发送）。
 - 2026-12-24 在 macOS arm64 本地验证。2026-12-25 的 [CI 运行](https://github.com/cherrchen/dsh-ear/actions/runs/51782690322)中，Ubuntu、macOS、Windows 三个 distribution 任务的探针步骤均通过。两个适配器在这三个平台的 session/new、prompt、cancel、resume、permission、MCP 和工具调用均为 `NOT VERIFIED`。
+
+## 7. Harness 子会话（ACP Subagents）
+
+2026-12-26，macOS arm64。EAR 在 `initialize` 中通告 `clientCapabilities.subagents: {}`。协议没有对应的 Agent 能力，只有收到首个 `subagent_update` 才能确认支持。
+
+| Harness                    | 带该能力的 `initialize` | 静态证据                                      | 真实子会话 | 结论                                 |
+| -------------------------- | ----------------------- | --------------------------------------------- | ---------- | ------------------------------------ |
+| codex-acp `2.18.0`         | PASS                    | 包内代码与 README 声明：v1 客户端按该能力启用 | `NOT_RUN`  | PARTIALLY VERIFIED，预期支持         |
+| claude-agent-acp `0.119.2` | PASS                    | 包内代码按该能力启用标准形式                  | `NOT_RUN`  | PARTIALLY VERIFIED，预期支持         |
+| Devin `3000.18.13`         | PASS                    | 可执行文件中未发现协议字段                    | `NOT_RUN`  | 未验证；没有支持证据                 |
+| OpenCode `1.18.32`         | PASS                    | 可执行文件中未发现协议字段                    | `NOT_RUN`  | 未验证；没有支持证据                 |
+| Antigravity `1.6.0`        | PASS                    | 可执行文件中未发现协议字段                    | `NOT_RUN`  | 未验证；没有支持证据                 |
+| fixture-agent              | PASS                    | —                                             | VERIFIED   | 仅证明本插件的协议实现，不是厂商认证 |
+
+`NOT_RUN` 的原因：只有模型决定委派时 Harness 才会宣告子会话，需要付费回合，本轮未获授权。“未发现协议字段”只是字符串检索结果，压缩或混淆的代码可能漏检，不能证明不支持。
