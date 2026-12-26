@@ -79,6 +79,8 @@ export interface FakeCordisContext {
   readonly services: Map<string, unknown>
   /** Disposers collected from `ctx.effect` bodies. */
   readonly effects: (() => unknown)[]
+  /** Every root-level `ctx.emit(name, ...args)` broadcast. */
+  readonly emitted: { event: string; args: unknown[] }[]
 }
 
 /**
@@ -94,6 +96,7 @@ export function createFakeCordisContext(): FakeCordisContext {
   const plugins: { plugin: unknown; config: unknown }[] = []
   const services = new Map<string, unknown>()
   const effects: (() => unknown)[] = []
+  const emitted: { event: string; args: unknown[] }[] = []
   const calls: { scope: string; level: string; message: string }[] = []
 
   const makeLogger = (scope: string): FakeLogger => ({
@@ -187,6 +190,9 @@ export function createFakeCordisContext(): FakeCordisContext {
       void track()
       return { dispose: track }
     },
+    emit(name: string, ...args: unknown[]) {
+      emitted.push({ event: String(name), args })
+    },
     extend() {
       return ctx
     },
@@ -200,6 +206,7 @@ export function createFakeCordisContext(): FakeCordisContext {
     plugins,
     services,
     effects,
+    emitted,
   }
 }
 

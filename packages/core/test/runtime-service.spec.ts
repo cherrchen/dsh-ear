@@ -1128,3 +1128,158 @@ describe('manageCache seam', () => {
     })
   })
 })
+
+// ---------------------------------------------------------------------------
+// ADR-0016: harness-owned child sessions — permission lifecycle + cancellation
+// ---------------------------------------------------------------------------
+
+function childCaps(): AgentCapabilities {
+  return {
+    ...caps(),
+    session: { ...caps().session, childSessions: SUPPORTED },
+  }
+}
+
+function childSnapshot(id: string, extra: Record<string, unknown> = {}) {
+  return {
+    type: 'child-session.updated' as const,
+    child: {
+      id: brandId<ExternalSessionId>(id),
+      activity: 'running',
+      cancellable: true,
+      ...extra,
+    } as never,
+  }
+}
+
+describe('harness-owned child sessions (ADR-0016)', () => {
+  async function sessionWithChild(options: { cancellable?: boolean } = {}) {
+    const { service, runtime } = makeService()
+    runtime.capabilities = childCaps()
+    const session = await service.createSession(createRequest())
+    const sink = runtime.connections[0]!.createRequests[0]!.sink
+    const native = [...runtime.connections[0]!.owned][0]!
+    ;(native as { capabilities: AgentCapabilities }).capabilities = childCaps()
+    const cancels: string[] = []
+    ;(native as unknown as { cancelChildSession(id: ExternalSessionId): Promise<void> }).cancelChildSession =
+      async (id) => {
+        cancels.push(String(id))
+      }
+    sink.emit(childSnapshot('c1', { cancellable: options.cancellable ?? true }))
+    return { service, runtime, session, sink, cancels }
+  }
+
+  it('a child permission request survives the parent turn end', async () => {
+    const { service, session, sink } = await sessionWithChild()
+    const outcomes: string[] = []
+    session.subscribe(({ event }) => {
+      if (event.type === 'permission.resolved') outcomes.push(event.outcome.kind)
+    })
+    const permission = sink.requestPermission(
+      { options: [], childSessionId: 'c1' } as never,
+      new AbortController().signal,
+    )
+    // End the parent turn: the child request must NOT settle with it.
+    const submit = await session.submit([{ type: 'text', text: 'go' }])
+    await submit.settled
+    expect(outcomes).toEqual([])
+    sink.emit({
+      type: 'child-session.updated',
+      child: {
+        id: brandId<ExternalSessionId>('c1'),
+        activity: 'idle',
+        stopReason: 'cancelled',
+        cancellable: false,
+      } as never,
+    })
+    await expect(permission).resolves.toEqual({ kind: 'cancelled' })
+    expect(outcomes).toEqual(['cancelled'])
+    await service.dispose()
+  })
+
+  it('a parent (non-child) permission request still settles at turn end', async () => {
+    const { service, session, sink } = await sessionWithChild()
+    const permission = sink.requestPermission({ options: [] } as never, new AbortController().signal)
+    const submit = await session.submit([{ type: 'text', text: 'go' }])
+    await submit.settled
+    await expect(permission).resolves.toEqual({ kind: 'cancelled' })
+    await service.dispose()
+  })
+
+  it('cancelChildSession answers the child permission requests cancelled and notifies native', async () => {
+    const { service, session, sink, cancels } = await sessionWithChild()
+    const permission = sink.requestPermission(
+      { options: [], childSessionId: 'c1' } as never,
+      new AbortController().signal,
+    )
+    await session.cancelChildSession(brandId<ExternalSessionId>('c1'))
+    await expect(permission).resolves.toEqual({ kind: 'cancelled' })
+    expect(cancels).toEqual(['c1'])
+    await service.dispose()
+  })
+
+  it('cancelChildSession refuses an unknown child with NOT_FOUND', async () => {
+    const { service, session } = await sessionWithChild()
+    await expect(session.cancelChildSession(brandId<ExternalSessionId>('nope'))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    })
+    await service.dispose()
+  })
+
+  it('cancelChildSession refuses a child that never advertised cancel', async () => {
+    const { service, session } = await sessionWithChild({ cancellable: false })
+    await expect(session.cancelChildSession(brandId<ExternalSessionId>('c1'))).rejects.toMatchObject({
+      code: 'UNSUPPORTED',
+    })
+    await service.dispose()
+  })
+
+  it('cancelChildSession refuses when the harness lacks the childSessions capability', async () => {
+    const { service, runtime } = makeService()
+    const session = await service.createSession(createRequest())
+    const sink = runtime.connections[0]!.createRequests[0]!.sink
+    sink.emit(childSnapshot('c1'))
+    await expect(session.cancelChildSession(brandId<ExternalSessionId>('c1'))).rejects.toMatchObject({
+      code: 'UNSUPPORTED',
+    })
+    await service.dispose()
+  })
+
+  it('session close settles outstanding child permission requests', async () => {
+    const { service, session, sink } = await sessionWithChild()
+    const permission = sink.requestPermission(
+      { options: [], childSessionId: 'c1' } as never,
+      new AbortController().signal,
+    )
+    await session.close()
+    await expect(permission).resolves.toEqual({ kind: 'cancelled' })
+    await service.dispose()
+  })
+
+  it('a replayed idle+cancelled report never settles live child permissions', async () => {
+    const { service, sink, session } = await sessionWithChild()
+    const permission = sink.requestPermission(
+      { options: [], childSessionId: 'c1' } as never,
+      new AbortController().signal,
+    )
+    sink.emit(
+      {
+        type: 'child-session.updated',
+        child: {
+          id: brandId<ExternalSessionId>('c1'),
+          activity: 'idle',
+          stopReason: 'cancelled',
+          cancellable: false,
+        } as never,
+      },
+      { replay: true },
+    )
+    const settled = await Promise.race([
+      permission.then(() => 'settled'),
+      new Promise((resolve) => setTimeout(() => resolve('pending'), 30)),
+    ])
+    expect(settled).toBe('pending')
+    await session.close()
+    await service.dispose()
+  })
+})

@@ -84,10 +84,11 @@ function createRuntimeApi() {
   const revoked: string[] = []
   const attaches: { sessionId: string; toolId: string }[] = []
   const detaches: { sessionId: string; toolId: string }[] = []
+  const contributorFaces: unknown[] = []
   const runtime = {
     tools: {
       contributor() {
-        return {
+        const face = {
           register(definition: { name: string; timeoutMs?: number }, handler: ToolHandler) {
             const tool: RegisteredTool = {
               toolId: brandId<ContributedToolId>(`tool-${tools.length}`),
@@ -127,10 +128,12 @@ function createRuntimeApi() {
           list: () => [],
           dispose: async () => {},
         }
+        contributorFaces.push(face)
+        return face
       },
     },
   }
-  return { runtime: runtime as never, tools, grants, revoked, attaches, detaches }
+  return { runtime: runtime as never, tools, grants, revoked, attaches, detaches, contributorFaces }
 }
 
 interface ActivationControl {
@@ -155,6 +158,7 @@ function createSubagentsFace(options?: {
   startError?: Error
   maxDepth?: number
   pendStart?: boolean
+  disposeError?: Error
 }) {
   const starts: { spec: Record<string, unknown>; control: ActivationControl }[] = []
   const interrupts: { childId: string; authorityKind: string }[] = []
@@ -194,6 +198,7 @@ function createSubagentsFace(options?: {
         // whatever partial output the child captured.
         dispose: async () => {
           disposes.push(String(spec.childId))
+          if (options?.disposeError !== undefined) throw options.disposeError
           if (!control.settled) {
             control.resolve({
               output: control.output === '' ? [] : [{ type: 'text', text: control.output }],
@@ -341,6 +346,35 @@ describe('tool registration', () => {
     await harness.delegation.revokeAndDetach(brandId('rt-s-parent'))
     expect(harness.runtime.revoked).toHaveLength(3)
     expect(harness.runtime.detaches).toHaveLength(3)
+  })
+
+  it('a partial attach failure rolls every already-granted tool back', async () => {
+    const harness = createHarness()
+    const face = harness.runtime.contributorFaces[0] as {
+      attach: (sessionId: never, toolId: never) => Promise<unknown>
+    }
+    const baseAttach = face.attach.bind(face)
+    let calls = 0
+    face.attach = async (sessionId: never, toolId: never) => {
+      calls += 1
+      if (calls === 2) throw new Error('attach exploded')
+      return baseAttach(sessionId, toolId)
+    }
+    await expect(harness.delegation.attachAndGrant(brandId('rt-s-parent'))).rejects.toThrow('attach exploded')
+    // The first tool's grant is revoked and everything detached: no partial
+    // exposure is ever a valid end state.
+    expect(harness.runtime.revoked.length).toBeGreaterThan(0)
+    expect(harness.runtime.detaches.length).toBeGreaterThan(0)
+  })
+
+  it('writeAccessRecord is a gate: a failed write propagates', async () => {
+    const harness = createHarness()
+    const baseAppend = (harness.session as { append: unknown }).append
+    void baseAppend
+    ;(harness.session as { append: unknown }).append = () => {
+      throw new Error('log full')
+    }
+    await expect(harness.delegation.writeAccessRecord(harness.session, true)).rejects.toThrow()
   })
 })
 
@@ -726,6 +760,21 @@ describe('dsh_subagent_cancel', () => {
     const status = jsonOf(await harness.invoke(DELEGATION_TOOL_NAMES.status, { id: view.id as string }))
     expect(status.state).toBe('cancelled')
     expect(status.output).toBe('partial work')
+  })
+
+  it('a rejected dispose never produces the synthetic aborted settlement', async () => {
+    const harness = createHarness({ subagents: { disposeError: new Error('close exploded') } })
+    await enable(harness)
+    const view = jsonOf(await harness.invoke(DELEGATION_TOOL_NAMES.start, { description: 'd', prompt: 'p' }))
+    const result = await harness.invoke(DELEGATION_TOOL_NAMES.cancel, { id: view.id as string })
+    expect(result.isError).toBeUndefined()
+    expect(harness.subagents.disposes).toEqual([view.id])
+    // The close never completed, so nothing honest can be concluded: the
+    // task must NOT collapse into a synthetic cancelled/aborted settlement.
+    const status = jsonOf(await harness.invoke(DELEGATION_TOOL_NAMES.status, { id: view.id as string }))
+    expect(status.state).not.toBe('cancelled')
+    expect(status.stopReason).not.toBe('aborted')
+    expect(harness.warnings.some((entry) => entry.includes('dispose on cancel failed'))).toBe(true)
   })
 
   it('unknown id is NOT_FOUND', async () => {

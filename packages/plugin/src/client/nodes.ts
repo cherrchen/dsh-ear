@@ -44,15 +44,18 @@ import {
   foldDeltaUpdate,
   foldPlan,
   foldPlanUpdate,
+  foldSessionMessage,
   foldSessionState,
   foldToolCall,
   foldToolCallUpdate,
   foldTurnEnded,
+  sessionMessageContextId,
   toolCallContextId,
   planContextId,
   type ExternalDeltaState,
   type ExternalCallState,
   type ExternalPlanState,
+  type ExternalSessionMessageState,
   type ExternalStatusState,
   type ExternalTurnNoticeState,
   type PluginRecordView,
@@ -115,9 +118,22 @@ export interface ExternalRuntimeNoticeChatData {
 /** Union payload of the `external-notice` chat kind. */
 export type ExternalNoticeChatData = ExternalTurnNoticeChatData | ExternalRuntimeNoticeChatData
 
+/** One inter-session message, compact and attributed (ADR-0016). */
+export interface ExternalSessionMessageChatData {
+  readonly text: string
+  readonly senderId?: string
+  readonly recipientId?: string
+  readonly time: number
+}
+
 /** The ChatNodeDataMap keys this plugin contributes. */
 export type ExternalChatNodeKind =
-  'external-message' | 'external-reasoning' | 'external-tool' | 'external-plan' | 'external-notice'
+  | 'external-message'
+  | 'external-reasoning'
+  | 'external-tool'
+  | 'external-plan'
+  | 'external-notice'
+  | 'external-session-message'
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
@@ -131,6 +147,8 @@ declare module '@deepseek-ai/dsh-client-ui-chat/client' {
     'external-plan': ExternalPlanChatData
     /** Turn-outcome or runtime-failure notice. */
     'external-notice': ExternalNoticeChatData
+    /** Inter-session message (never a user message). */
+    'external-session-message': ExternalSessionMessageChatData
   }
 }
 
@@ -401,6 +419,34 @@ export const externalStatusDefinition: ConversationNodeDefinition<ExternalStatus
   },
 }
 
+/** Inter-session messages (ADR-0016): compact, attributed, never user text. */
+export const externalSessionMessageDefinition: ConversationNodeDefinition<ExternalSessionMessageState> = {
+  kind: 'external-agent/session-message',
+  target: 'chat',
+  match: (event) => {
+    const id = sessionMessageContextId(event)
+    return id === undefined ? null : { id, role: 'start' }
+  },
+  start: (_context, match) => {
+    const state = foldSessionMessage(undefined, match.event)
+    if (state === undefined) {
+      throw new Error('external-agent/session-message start requires a session.message record')
+    }
+    return state
+  },
+  update: (context, match) => foldSessionMessage(context.state, match.event) ?? context.state,
+  buildViewNode: (context) => {
+    const state = context.state
+    if (state === undefined) return null
+    return externalNode(context, 'external-session-message', state.firstSeq - 0.1, {
+      text: state.text,
+      ...(state.senderId === undefined ? {} : { senderId: state.senderId }),
+      ...(state.recipientId === undefined ? {} : { recipientId: state.recipientId }),
+      time: state.time,
+    })
+  },
+}
+
 /** Every definition this plugin registers, in stable order. */
 export const EXTERNAL_NODE_DEFINITIONS: readonly ConversationNodeDefinition[] = [
   externalMessageDefinition,
@@ -409,4 +455,5 @@ export const EXTERNAL_NODE_DEFINITIONS: readonly ConversationNodeDefinition[] = 
   externalPlanDefinition,
   externalTurnNoticeDefinition,
   externalStatusDefinition,
+  externalSessionMessageDefinition,
 ]

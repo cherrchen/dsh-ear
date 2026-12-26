@@ -576,7 +576,12 @@ export class ExternalAgentNativeService extends Service {
   acknowledgePromotion(sessionId: string, target: string): void {
     const session = this.hostCtx.sessions.get(SessionId(sessionId))
     if (session === undefined) return
-    if (this.promotedSessionOf(session) !== target) return
+    // A stale acknowledgement must never match: once the marker settled —
+    // or a newer pick already replaced the target this ack was written for —
+    // releasing the admission would unlock a source whose NEXT promotion is
+    // already in flight, and settling would roll back underneath it.
+    const state = this.promotionStateOf(session)
+    if (state.settled || target === '' || state.target !== target) return
     this.releaseAdmission(sessionId)
     this.settlePromotedSource(session)
   }
@@ -590,6 +595,7 @@ export class ExternalAgentNativeService extends Service {
   private settlePromotedSource(session: Session): void {
     if (this.hostCtx.sessions.get(session.id) !== session) return
     if (!this.wasPromoted(session)) return
+    if (this.promotionSettled(session)) return
     const latest = this.latestSelectionOf(session)
     if (latest === undefined || !this.isVirtualSelection(latest)) return
     const fallback = this.previousSelectionOf(session) ?? this.captureDefault()

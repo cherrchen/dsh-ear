@@ -17,6 +17,7 @@ import type {
   CreateSessionRequest,
   DeliveryMode,
   ExecutionBoundary,
+  ExternalSessionId,
   InputContent,
   InputId,
   InputItem,
@@ -95,6 +96,8 @@ interface PendingPermission {
   readonly resolve: (outcome: PermissionOutcome) => void
   readonly signal: AbortSignal
   readonly onAbort: () => void
+  /** ADR-0016: survives the parent turn's end; settles with its child instead. */
+  readonly childSessionId?: string
 }
 
 interface EndpointPublish {
@@ -139,6 +142,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   private activeTurn: ActiveTurn | undefined
   private readonly subscribers = new Set<RuntimeEventListener>()
   private readonly pendingPermissions = new Map<PermissionRequestId, PendingPermission>()
+  /** Harness-owned children observed on this session (keyed by external id). */
+  private readonly children = new Map<string, { cancellable: boolean }>()
   private readonly idleWaiters: (() => void)[] = []
   private seq = 0
   private attachPromise: Promise<void> | undefined
@@ -941,7 +946,9 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       // when the prompt itself failed.
       this.setExecution(outcome.kind === 'failed' ? 'unknown' : 'confirmed')
     }
-    this.settleAllPermissions({ kind: 'cancelled' })
+    // Child permission requests survive their parent turn's end (ADR-0016):
+    // they settle with the child itself, or with the whole session.
+    this.settleNonChildPermissions({ kind: 'cancelled' })
     this.emitEvent({
       type: 'turn.ended',
       turnId: turn.turnId,
@@ -1025,6 +1032,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         resolve,
         signal,
         onAbort: () => this.settlePermission(id, { kind: 'cancelled' }),
+        ...(request.childSessionId === undefined ? {} : { childSessionId: request.childSessionId as string }),
       }
       this.pendingPermissions.set(id, entry)
       signal.addEventListener('abort', entry.onAbort, { once: true })
@@ -1048,6 +1056,53 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     }
   }
 
+  private settleNonChildPermissions(outcome: PermissionOutcome): void {
+    for (const [id, entry] of [...this.pendingPermissions.entries()]) {
+      if (entry.childSessionId === undefined) this.settlePermission(id, outcome)
+    }
+  }
+
+  private settleChildPermissions(childSessionId: string, outcome: PermissionOutcome): void {
+    for (const [id, entry] of [...this.pendingPermissions.entries()]) {
+      if (entry.childSessionId === childSessionId) this.settlePermission(id, outcome)
+    }
+  }
+
+  /**
+   * ADR-0016: cancel one harness-owned child. Answers the child's pending
+   * permission requests `cancelled` immediately — the protocol has the child
+   * confirm cancellation itself, but the client owns its outstanding requests.
+   */
+  async cancelChildSession(childId: ExternalSessionId): Promise<void> {
+    this.assertUsable()
+    const key = childId as string
+    const child = this.children.get(key)
+    if (child === undefined) {
+      throw new RuntimeError('NOT_FOUND', `unknown child session: ${key}`, {
+        details: { childId: key },
+      })
+    }
+    const native = this.nativeSession
+    const capability = native?.capabilities.session.childSessions
+    if (
+      native === undefined ||
+      !isAttachedState(this.sessionState) ||
+      capability === undefined ||
+      !capability.supported ||
+      native.cancelChildSession === undefined
+    ) {
+      throw unsupported(
+        'session.cancelChildSession',
+        capability?.supported === false ? capability.reason : 'the harness cannot cancel child sessions',
+      )
+    }
+    if (!child.cancellable) {
+      throw unsupported('session.cancelChildSession', 'the child session did not advertise cancel')
+    }
+    this.settleChildPermissions(key, { kind: 'cancelled' })
+    await native.cancelChildSession(childId)
+  }
+
   // ------------------------------------------------------------------
   // Events, state, persistence, misc
   // ------------------------------------------------------------------
@@ -1066,6 +1121,19 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   }
 
   private emitEvent(event: RuntimeEvent, replay = false): void {
+    if (event.type === 'child-session.updated') {
+      const child = event.child
+      const key = child.id as string
+      // Replayed history never authorizes cancellation: the child may have
+      // restarted since, and only a live advertisement is evidence.
+      this.children.set(key, { cancellable: replay ? false : child.cancellable })
+      // A live idle+cancelled report settles that child's outstanding
+      // permission requests (ADR-0016). Replayed history must not: the child
+      // may have restarted since.
+      if (!replay && child.activity === 'idle' && child.stopReason === 'cancelled') {
+        this.settleChildPermissions(key, { kind: 'cancelled' })
+      }
+    }
     const envelope: RuntimeEventEnvelope = {
       sessionId: this.id,
       seq: this.seq++,
@@ -1141,6 +1209,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     this.endpointRec = undefined
     this.advertisedConfigOptions = []
     this.unsubscribeClosed = undefined
+    this.children.clear()
     try {
       unsubscribe?.()
     } catch (error) {

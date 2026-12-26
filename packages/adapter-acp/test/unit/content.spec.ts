@@ -91,7 +91,7 @@ describe('contentBlockToOutput', () => {
 })
 
 describe('toolCallContentsToContract', () => {
-  it('maps content/diff/terminal and drops session references', () => {
+  it('maps content/diff/terminal and session references as display-only references', () => {
     const mapped = toolCallContentsToContract([
       { type: 'content', content: { type: 'text', text: 'out' } },
       { type: 'diff', path: '/f', oldText: null, newText: 'n' },
@@ -102,6 +102,7 @@ describe('toolCallContentsToContract', () => {
       { type: 'content', content: { type: 'text', text: 'out' } },
       { type: 'diff', path: '/f', newText: 'n' },
       { type: 'terminal', terminalId: 't1' },
+      { type: 'session', sessionId: 's' },
     ])
   })
 

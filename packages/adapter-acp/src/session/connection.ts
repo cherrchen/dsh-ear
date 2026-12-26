@@ -25,11 +25,12 @@ import type {
 import type {
   AgentCapabilities,
   ConfigOption,
+  ExternalSessionId,
   ResumeStrategy,
   RuntimeFailure,
   SessionInstructions,
 } from '@dsh-ear/contracts'
-import { RuntimeError } from '@dsh-ear/contracts'
+import { RuntimeError, brandId } from '@dsh-ear/contracts'
 import type {
   AgentSessionPort,
   CreateNativeSessionRequest,
@@ -110,12 +111,19 @@ function exitFailure(exit: AcpProcessExit, stderrTail: string): RuntimeFailure {
 function toPermissionRequest(
   params: RequestPermissionRequest,
   session: AcpSession,
+  childId: string | undefined,
 ): Parameters<SessionEventSink['requestPermission']>[0] {
   // The permission's toolCall is a ToolCallUpdate; merging it yields the
-  // current ObservedToolCall snapshot for the request.
-  const observed = session.projection.toolCalls.applyUpdate(params.toolCall)
+  // current ObservedToolCall snapshot for the request. Child sessions merge
+  // through their own projection, never the root's (ADR-0016).
+  const projector =
+    childId === undefined ? session.projection.toolCalls : session.children.get(childId)?.projection.toolCalls
+  const observed = (projector ?? session.projection.toolCalls).applyUpdate(params.toolCall)
   return {
-    ...(session.projection.turnId === undefined ? {} : { turnId: session.projection.turnId }),
+    ...(session.projection.turnId === undefined || childId !== undefined
+      ? {}
+      : { turnId: session.projection.turnId }),
+    ...(childId === undefined ? {} : { childSessionId: brandId<ExternalSessionId>(childId) }),
     toolCall: observed,
     options: params.options.map((option) => ({
       optionId: option.optionId,
@@ -140,8 +148,9 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
   private readonly flavor: AcpFlavor | undefined
   private readonly shutdownGraceMs: number
   private readonly sessions = new Map<string, AcpSession>()
-  private readonly pendingUpdates = new Map<string, SessionUpdate[]>()
-  private pendingUpdateCount = 0
+  /** Child session id → owning root session (ADR-0016 routing). */
+  private readonly childOwners = new Map<string, AcpSession>()
+  private readonly pendingUpdates: { sessionId: string; update: SessionUpdate }[] = []
   private inFlightCreates = 0
   private readonly closedListeners = new Set<(failure: RuntimeFailure | undefined) => void>()
   private closePromise: Promise<void> | undefined
@@ -228,6 +237,24 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
     this.host.logger.warn('acp session/close failed', { failure })
   }
 
+  claimChildSession(childId: string, owner: object): boolean {
+    if (this.sessions.has(childId)) return false
+    const existing = this.childOwners.get(childId)
+    if (existing !== undefined && existing !== owner) return false
+    this.childOwners.set(childId, owner as AcpSession)
+    return true
+  }
+
+  releaseChildSessions(owner: object): void {
+    for (const [childId, entry] of [...this.childOwners]) {
+      if (entry === owner) this.childOwners.delete(childId)
+    }
+  }
+
+  warn(message: string, details: Record<string, unknown>): void {
+    this.host.logger.warn(message, details)
+  }
+
   private mapError(error: unknown, context: ErrorContext): RuntimeError {
     const mapped = this.flavor?.mapError?.(error, context)
     if (mapped !== undefined) {
@@ -248,6 +275,12 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
       session.emitUpdate(params.update)
       return
     }
+    // Child-session traffic routes to the owning root session (ADR-0016).
+    const owner = this.childOwners.get(params.sessionId)
+    if (owner !== undefined) {
+      owner.emitChildUpdate(params.sessionId, params.update)
+      return
+    }
     // The agent may emit updates before answering session/new|resume; the
     // sessionId only becomes known when the response lands. Buffer them
     // (bounded) while a create/attach is in flight and flush on register.
@@ -260,22 +293,21 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
   }
 
   private bufferUpdate(sessionId: string, update: SessionUpdate): boolean {
-    if (this.pendingUpdateCount >= MAX_PENDING_UPDATES) return false
-    const buffered = this.pendingUpdates.get(sessionId) ?? []
-    buffered.push(update)
-    this.pendingUpdates.set(sessionId, buffered)
-    this.pendingUpdateCount += 1
+    if (this.pendingUpdates.length >= MAX_PENDING_UPDATES) return false
+    this.pendingUpdates.push({ sessionId, update })
     return true
   }
 
   private flushPendingUpdates(sessionId: string, session: AcpSession): void {
-    const buffered = this.pendingUpdates.get(sessionId)
-    if (buffered === undefined) return
-    this.pendingUpdates.delete(sessionId)
-    this.pendingUpdateCount -= buffered.length
-    for (const update of buffered) {
-      session.emitUpdate(update)
+    const rest: { sessionId: string; update: SessionUpdate }[] = []
+    for (const entry of this.pendingUpdates) {
+      if (entry.sessionId === sessionId) session.emitUpdate(entry.update)
+      else if (this.childOwners.get(entry.sessionId) === session) {
+        session.emitChildUpdate(entry.sessionId, entry.update)
+      } else rest.push(entry)
     }
+    this.pendingUpdates.length = 0
+    this.pendingUpdates.push(...rest)
   }
 
   /**
@@ -289,13 +321,12 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
       return await operation()
     } finally {
       this.inFlightCreates -= 1
-      if (this.inFlightCreates === 0 && this.pendingUpdateCount > 0) {
+      if (this.inFlightCreates === 0 && this.pendingUpdates.length > 0) {
         this.host.logger.warn('acp session/update for unclaimed sessions dropped', {
-          count: this.pendingUpdateCount,
-          sessionIds: [...this.pendingUpdates.keys()],
+          count: this.pendingUpdates.length,
+          sessionIds: [...new Set(this.pendingUpdates.map((entry) => entry.sessionId))],
         })
-        this.pendingUpdates.clear()
-        this.pendingUpdateCount = 0
+        this.pendingUpdates.length = 0
       }
     }
   }
@@ -305,14 +336,22 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
     params: RequestPermissionRequest,
     signal: AbortSignal,
   ): Promise<RequestPermissionResponse> {
-    const session = this.sessions.get(params.sessionId)
+    let session = this.sessions.get(params.sessionId)
+    let childId: string | undefined
+    if (session === undefined) {
+      const owner = this.childOwners.get(params.sessionId)
+      if (owner !== undefined) {
+        session = owner
+        childId = params.sessionId
+      }
+    }
     if (session === undefined) {
       this.host.logger.warn('acp permission request for unknown session cancelled', {
         sessionId: params.sessionId,
       })
       return { outcome: { outcome: 'cancelled' } }
     }
-    const request = toPermissionRequest(params, session)
+    const request = toPermissionRequest(params, session, childId)
     const outcome = await session.requestPermission(request, signal)
     return outcome.kind === 'selected'
       ? { outcome: { outcome: 'selected', optionId: outcome.optionId } }
@@ -384,6 +423,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
         })
         return session
       } catch (error) {
+        session.markReleased()
         this.sessions.delete(sessionId)
         throw error
       } finally {
@@ -449,6 +489,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
         session.markReleased()
       }
       this.sessions.clear()
+      this.childOwners.clear()
       try {
         this.conn.close()
       } catch {

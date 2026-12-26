@@ -1,0 +1,224 @@
+[
+  {
+    "seq": 2,
+    "event": {
+      "type": "session.state",
+      "state": "running"
+    }
+  },
+  {
+    "seq": 3,
+    "event": {
+      "type": "turn.started",
+      "turnId": "turn-3",
+      "inputIds": [
+        "input-2"
+      ]
+    }
+  },
+  {
+    "seq": 4,
+    "event": {
+      "type": "tool.observed",
+      "call": {
+        "id": "tc-shared",
+        "title": "Parent tool",
+        "kind": "read",
+        "status": "in-progress",
+        "origin": "harness-native",
+        "content": [],
+        "locations": []
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 5,
+    "event": {
+      "type": "child-session.updated",
+      "child": {
+        "id": "fixture-child-1",
+        "title": "basic child",
+        "description": "fixture basic child",
+        "activity": "running",
+        "cancellable": true,
+        "cwd": "/tmp/fixture-child-cwd"
+      }
+    }
+  },
+  {
+    "seq": 6,
+    "event": {
+      "type": "child-session.event",
+      "childId": "fixture-child-1",
+      "event": {
+        "type": "tool.observed",
+        "call": {
+          "id": "tc-shared",
+          "title": "Child tool",
+          "kind": "execute",
+          "status": "in-progress",
+          "origin": "harness-native",
+          "content": [],
+          "locations": []
+        }
+      }
+    }
+  },
+  {
+    "seq": 7,
+    "event": {
+      "type": "child-session.event",
+      "childId": "fixture-child-1",
+      "event": {
+        "type": "tool.observed",
+        "call": {
+          "id": "tc-shared",
+          "title": "Child tool",
+          "kind": "execute",
+          "status": "completed",
+          "origin": "harness-native",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "child tool output"
+              }
+            }
+          ],
+          "locations": []
+        }
+      }
+    }
+  },
+  {
+    "seq": 8,
+    "event": {
+      "type": "tool.observed",
+      "call": {
+        "id": "tc-shared",
+        "title": "Parent tool",
+        "kind": "read",
+        "status": "completed",
+        "origin": "harness-native",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "parent tool output"
+            }
+          }
+        ],
+        "locations": []
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 9,
+    "event": {
+      "type": "child-session.event",
+      "childId": "fixture-child-1",
+      "event": {
+        "type": "message.delta",
+        "messageId": "cm-1",
+        "role": "assistant",
+        "content": {
+          "type": "text",
+          "text": "child independent output"
+        }
+      }
+    }
+  },
+  {
+    "seq": 10,
+    "event": {
+      "type": "session.message",
+      "messageId": "sm-1",
+      "senderId": "fixture-session-1",
+      "recipientId": "fixture-child-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "parent says hello"
+        }
+      ],
+      "update": "replace"
+    }
+  },
+  {
+    "seq": 11,
+    "event": {
+      "type": "session.message",
+      "messageId": "sm-1",
+      "content": [
+        {
+          "type": "text",
+          "text": " — more"
+        }
+      ],
+      "update": "append"
+    }
+  },
+  {
+    "seq": 12,
+    "event": {
+      "type": "child-session.updated",
+      "child": {
+        "id": "fixture-child-1",
+        "title": "basic child",
+        "description": "fixture basic child",
+        "activity": "idle",
+        "stopReason": "end_turn",
+        "cancellable": true,
+        "cwd": "/tmp/fixture-child-cwd"
+      }
+    }
+  },
+  {
+    "seq": 13,
+    "event": {
+      "type": "message.delta",
+      "role": "assistant",
+      "content": {
+        "type": "text",
+        "text": "parent done"
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 14,
+    "event": {
+      "type": "turn.ended",
+      "turnId": "turn-3",
+      "outcome": {
+        "kind": "completed"
+      },
+      "execution": "confirmed"
+    }
+  },
+  {
+    "seq": 15,
+    "event": {
+      "type": "session.state",
+      "state": "idle"
+    }
+  },
+  {
+    "seq": 16,
+    "event": {
+      "type": "session.state",
+      "state": "closing"
+    }
+  },
+  {
+    "seq": 17,
+    "event": {
+      "type": "session.state",
+      "state": "closed"
+    }
+  }
+]

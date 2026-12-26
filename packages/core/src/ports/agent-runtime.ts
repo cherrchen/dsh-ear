@@ -100,6 +100,12 @@ export interface AgentSessionPort {
    */
   updateToolEndpoints?(endpoints: readonly ToolEndpoint[]): Promise<void>
   /**
+   * Cancel one harness-owned child session's foreground work (ADR-0016).
+   * Present only when the protocol has a child-cancel channel; the core
+   * refuses with `UNSUPPORTED` otherwise.
+   */
+  cancelChildSession?(childId: ExternalSessionId): Promise<void>
+  /**
    * Close the native session when supported, otherwise only release local resources.
    * Called only for an explicit session close (or to discard a just-created
    * session); detach and connection loss release the connection instead and

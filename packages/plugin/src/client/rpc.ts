@@ -114,6 +114,8 @@ export interface ExternalAgentRuntimeClient {
    * tools up at the next prompt; it is refused while the session is busy,
    * cannot resume, or has no completed turn yet.
    */
+  /** Cancel one harness-owned child session's foreground work (ADR-0016). */
+  cancelChildSession(sessionId: string, signal?: AbortSignal): Promise<void>
   setNativeSubagents(
     sessionId: string,
     enabled: boolean,
@@ -189,6 +191,7 @@ export function createExternalAgentClient(rpc: ClientConnectionRpc): ExternalAge
       const value = await call<{ sessionId: string }>('promoteSession', { sessionId }, signal)
       return value.sessionId
     },
+    cancelChildSession: (sessionId, signal) => call<void>('cancelChildSession', { sessionId }, signal),
     setNativeSubagents: (sessionId, enabled, signal) =>
       call<{ enabled: boolean; exposure: string }>('setNativeSubagents', { sessionId, enabled }, signal),
   }

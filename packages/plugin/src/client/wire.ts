@@ -92,9 +92,18 @@ export interface TerminalContent {
   readonly terminalId: string
 }
 
+/** A reference to a session a tool call operates on; display only. */
+export interface SessionReferenceContent {
+  readonly type: 'session'
+  readonly sessionId: string
+}
+
 /** Content attached to an observed tool call. */
 export type ToolCallContent =
-  { readonly type: 'content'; readonly content: OutputContent } | DiffContent | TerminalContent
+  | { readonly type: 'content'; readonly content: OutputContent }
+  | DiffContent
+  | TerminalContent
+  | SessionReferenceContent
 
 /** Category hint for an observed tool call; drives presentation only. */
 export type ObservedToolKind =
@@ -205,6 +214,14 @@ export type RuntimeEvent =
   | { readonly type: 'session.info'; readonly title?: string }
   | { readonly type: 'usage.reported'; readonly turnId?: string; readonly usage: ReportedUsage }
   | {
+      readonly type: 'session.message'
+      readonly messageId: string
+      readonly senderId?: string
+      readonly recipientId?: string
+      readonly content: readonly OutputContent[]
+      readonly update: 'replace' | 'append'
+    }
+  | {
       readonly type: 'extension'
       readonly namespace: string
       readonly name: string
@@ -290,6 +307,17 @@ export interface ExternalAgentRuntimeProjection {
   readonly promotionError?: string
   /** Native-subagent delegation access of this external session (ADR-0015). */
   readonly nativeSubagents?: { readonly enabled: boolean }
+  /** Harness-owned child projection identity (ADR-0016); `isExternal` stays false. */
+  readonly harnessChild?: {
+    readonly externalSessionId: string
+    readonly agentDefinitionId: string
+    readonly activity: 'running' | 'requires-action' | 'idle' | 'unknown' | 'unconfirmed' | 'disconnected'
+    readonly stopReason?: string
+    readonly error?: { readonly message: string; readonly code?: string }
+    readonly description?: string
+    readonly title?: string
+    readonly cancellable: boolean
+  }
 }
 
 /**
@@ -574,6 +602,7 @@ export function asRuntimeEvent(value: unknown): RuntimeEvent | undefined {
     case 'commands.updated':
     case 'session.info':
     case 'usage.reported':
+    case 'session.message':
     case 'extension':
       return value as unknown as RuntimeEvent
     default:

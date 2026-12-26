@@ -360,6 +360,106 @@ export function ExternalSessionBadge({ sessionId, useProjection, client, t }: Ex
 }
 
 /* ------------------------------------------------------------------------ */
+/* HarnessChildBadge — read-only header for harness-owned child sessions.     */
+/* ------------------------------------------------------------------------ */
+
+type ChildActivity = NonNullable<ExternalAgentRuntimeProjection['harnessChild']>['activity']
+
+function childActivityKey(activity: ChildActivity): Parameters<T>[0] {
+  switch (activity) {
+    case 'running':
+      return 'child.activity.running'
+    case 'requires-action':
+      return 'child.activity.requiresAction'
+    case 'idle':
+      return 'child.activity.idle'
+    case 'unconfirmed':
+      return 'child.activity.unconfirmed'
+    case 'disconnected':
+      return 'child.activity.disconnected'
+    default:
+      return 'child.activity.unknown'
+  }
+}
+
+/**
+ * Header surface for harness-owned child sessions (ADR-0016): harness
+ * display name, the 子智能体/read-only source label, an activity label, an
+ * inline error when the child reported one, and a Stop button ONLY while the
+ * harness advertised cancel. Returns null for every other session — the
+ * projection's `harnessChild` marker is the only authority, and `isExternal`
+ * stays false for these sessions by contract.
+ */
+export function HarnessChildBadge({ sessionId, useProjection, client, t }: ExternalSessionBadgeProps) {
+  const projection = useProjection('externalAgentRuntime')
+  const child = (projection as ExternalAgentRuntimeProjection | undefined)?.harnessChild
+  const agentId = child?.agentDefinitionId
+  const [harnessName, setHarnessName] = useState<string | undefined>(undefined)
+  const [stopping, setStopping] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    if (agentId === undefined || agentId === '' || typeof client.listRuntimes !== 'function') return
+    let cancelled = false
+    void client
+      .listRuntimes()
+      .then((views) => {
+        if (!cancelled) setHarnessName(views.find((view) => view.id === agentId)?.displayName)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [agentId, client])
+  if (child === undefined) return null
+  const displayName = harnessName !== undefined && harnessName !== '' ? harnessName : child.agentDefinitionId
+  const label = child.title ?? child.description
+  const stop = (): void => {
+    if (stopping) return
+    setStopping(true)
+    setError(undefined)
+    void client
+      .cancelChildSession(sessionId)
+      .catch((cause) => {
+        setError(t('child.stopError', { message: describeError(cause) }))
+      })
+      .finally(() => {
+        setStopping(false)
+      })
+  }
+  return (
+    <span className={css.badge} data-harness-child-badge>
+      {displayName !== undefined && displayName !== '' && (
+        <span className={css.agentId} data-external-agent-name={displayName}>
+          {displayName}
+        </span>
+      )}
+      <span className={css.hint} data-harness-child-source>
+        {t('child.source')} · {t('child.readonly')}
+        {label !== undefined && label !== '' ? ` · ${label}` : ''}
+      </span>
+      <span className={css.hint} data-harness-child-activity={child.activity}>
+        {t(childActivityKey(child.activity))}
+      </span>
+      {child.error !== undefined && (
+        <span className={css.hint} data-harness-child-error title={child.error.message}>
+          {child.error.message}
+        </span>
+      )}
+      {error !== undefined && (
+        <span className={css.hint} data-harness-child-stop-error>
+          {error}
+        </span>
+      )}
+      {child.cancellable && child.activity !== 'disconnected' && (
+        <Button variant="ghost" size="sm" disabled={stopping} onClick={stop} data-harness-child-stop>
+          {t('child.stop')}
+        </Button>
+      )}
+    </span>
+  )
+}
+
+/* ------------------------------------------------------------------------ */
 /* ExternalModeSelect — harness-owned mode chips in the composer.             */
 /* ------------------------------------------------------------------------ */
 

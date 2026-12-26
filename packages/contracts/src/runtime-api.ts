@@ -9,7 +9,14 @@
 import type { AgentDefinition, AgentProbe } from './agent-definition.ts'
 import type { AgentCapabilities } from './capabilities.ts'
 import type { ConfigOption, PermissionOutcome, RuntimeEventListener } from './events.ts'
-import type { AgentDefinitionId, InputId, PermissionRequestId, RuntimeSessionId, TurnId } from './ids.ts'
+import type {
+  AgentDefinitionId,
+  ExternalSessionId,
+  InputId,
+  PermissionRequestId,
+  RuntimeSessionId,
+  TurnId,
+} from './ids.ts'
 import type { InputContent } from './content.ts'
 import type {
   DeliveryMode,
@@ -88,6 +95,14 @@ export interface RuntimeSessionHandle {
   setConfigOption(optionId: string, value: string): Promise<readonly ConfigOption[]>
   /** @throws RuntimeError `NOT_FOUND` when the request is no longer pending. */
   respondToPermission(requestId: PermissionRequestId, outcome: PermissionOutcome): void
+  /**
+   * Cancel one harness-owned child session's foreground work (ADR-0016).
+   * Also answers the child's pending permission requests `cancelled`.
+   * @throws RuntimeError `NOT_FOUND` when no such child is known,
+   *   `UNSUPPORTED` when the child did not advertise cancel or the harness
+   *   cannot cancel children.
+   */
+  cancelChildSession(childId: ExternalSessionId): Promise<void>
   /** Subscribe to this session's events from now on. @returns the unsubscribe function. */
   subscribe(listener: RuntimeEventListener): () => void
   /** Resolve once no turn is running and nothing is queued. */

@@ -245,6 +245,31 @@ describe('DelegationLedger.fold', () => {
     expect(ledger.list()).toHaveLength(0)
   })
 
+  it('a log that dies mid-fold surfaces nothing — not even a stale access grant', () => {
+    const events = [eventOf({ kind: 'access', enabled: true }, 1), eventOf(requested('child-1'), 2)]
+    const session = {
+      id: 's-corrupt',
+      ownEvents: () => {
+        let index = 0
+        return {
+          next: () => {
+            index += 1
+            if (index === 1) return { value: events[0], done: false }
+            throw new Error('log corrupt mid-read')
+          },
+          [Symbol.iterator]() {
+            return this
+          },
+        }
+      },
+    } as unknown as Session
+    const ledger = DelegationLedger.fold(session)
+    // The access record WAS read before the corruption — and must still not
+    // surface: partial folds are never honest.
+    expect(ledger.enabled).toBe(false)
+    expect(ledger.list()).toHaveLength(0)
+  })
+
   it('skips foreign plugin records', () => {
     const foreign = {
       type: 'plugin:dsh-ear/binding',

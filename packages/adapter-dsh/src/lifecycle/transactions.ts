@@ -34,6 +34,7 @@ import { ExternalAgent } from '../agent/external-agent.ts'
 import type { InboxProjectionState } from '../agent/inbox.ts'
 import { applyHarnessSelection } from '../agent/harness-selection.ts'
 import { SessionRecordWriter } from '../persistence/plugin-records.ts'
+import { HarnessChildrenProjector } from '../subagents/harness-children.ts'
 import type { OpenedBindingStore } from '../persistence/binding-store.ts'
 
 /** Host services the transactions need, resolved once by the owning service. */
@@ -86,7 +87,9 @@ export interface LiveExternalAgent {
   readonly session: Session
   readonly runtime: RuntimeSessionHandle
   readonly binding: RuntimeBinding
-  /** Ordered teardown: agent → scope → Session data close → registries. */
+  /** Harness-owned child projection tree (ADR-0016). */
+  readonly children: HarnessChildrenProjector
+  /** Ordered teardown: children → agent → scope → Session data close → registries. */
   dispose(): Promise<void>
 }
 
@@ -316,6 +319,18 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
   let detachSession: (() => void) | undefined
   let detachAgent: (() => void) | undefined
   let scope: Scope | undefined
+  // The harness-children projector (ADR-0016) is fed from the same runtime
+  // stream as the agent but owns every child-scoped fact; parent recording
+  // is untouched. It materializes before the agent so the approval bridge
+  // can name child titles in its ask reasons.
+  const projector = new HarnessChildrenProjector({
+    hostCtx: deps.hostCtx,
+    rootSession: session,
+    agentDefinitionId: options.agentDefinitionId,
+    sessions: deps.sessions,
+    sessionData: deps.sessionData,
+  })
+  const unsubscribeProjector = runtime.subscribe((envelope) => projector.handleEvent(envelope))
   try {
     const lastTurn = deps.agents.turnBoundaryOf(session).lastTurn
     const records = new SessionRecordWriter(session, undefined, (error) => {
@@ -332,6 +347,7 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
       ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
       ...(deps.declaredModels === undefined ? {} : { declaredModels: deps.declaredModels }),
       ...(deps.handoff === undefined ? {} : { handoff: deps.handoff }),
+      childTitle: (childSessionId) => projector.childTitle(childSessionId),
       ...(deps.delegation === undefined
         ? {}
         : {
@@ -369,9 +385,14 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     // emit the event itself on first input. Only non-empty sets record.
     const advertised = options.runtime.configOptions()
     if (advertised.length > 0) records.writeConfigOptions(advertised)
+    // Crash repair (ADR-0016): children still active when the previous host
+    // died are marked disconnected; replayed history is never re-recorded.
+    if (source === 'resume') await projector.repairAfterResume()
   } catch (error: unknown) {
     // Reverse rollback: agent quiescence (including runtime detach) →
     // scope → Session data close → registries.
+    unsubscribeProjector()
+    await projector.dispose().catch(() => {})
     if (agent === undefined) await runtime.detach().catch(() => {})
     else await agent.dispose().catch(() => {})
     await scope?.dispose().catch(() => {})
@@ -393,7 +414,13 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     session,
     runtime,
     binding: options.binding,
+    children: projector,
     async dispose(): Promise<void> {
+      // Harness-owned children close leaf-first BEFORE the parent's teardown
+      // (ADR-0016): the projector's dispose also serves as the disconnect
+      // trigger for still-active children.
+      unsubscribeProjector()
+      await projector.dispose()
       // Descendants drain BEFORE the agent's own teardown: a disposed parent
       // cannot be the ancestor authority of a live child, and the drain's
       // interrupt admission needs the exact live agent (ADR-0015 decision 8).

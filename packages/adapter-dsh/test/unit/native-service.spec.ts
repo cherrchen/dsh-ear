@@ -788,6 +788,32 @@ describe('ExternalAgentNativeService promotion', () => {
     await h.dispose()
   })
 
+  it('a late ack for the settled target neither unlocks nor rolls back a re-promotion', async () => {
+    const h = await harness()
+    const { session, appended } = seedNative(h, {})
+    const send = vi.fn()
+    const agent = { id: session.id, send }
+    h.agents.set(session.id, agent)
+    const virtual = { type: 'model/selection', data: { provider: 'devin', model: 'swe-2' } }
+    // Promotion A commits; the client acknowledges it — the source settles.
+    emitSessionEvent(h, session, virtual)
+    await flush(12)
+    expect(h.external.created).toHaveLength(1)
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(agent.send).toBe(send)
+    const settledSelections = appended.filter((input) => input[0] === 'model/selection').length
+    // The user picks the virtual model again: promotion B rearms the guard.
+    emitSessionEvent(h, session, virtual)
+    expect(() => agent.send({}, 'next-turn', true)).toThrow(/Switching/)
+    // A late duplicate ack for A arrives while B is in flight: it must not
+    // unlock the source nor append a second rollback underneath B.
+    h.native.acknowledgePromotion(session.id, 'external-1')
+    expect(() => agent.send({}, 'next-turn', true)).toThrow(/Switching/)
+    expect(appended.filter((input) => input[0] === 'model/selection')).toHaveLength(settledSelections)
+    await flush(12)
+    await h.dispose()
+  })
+
   it('removes the instance guard on unload when the original method was inherited', async () => {
     const h = await harness()
     const { session } = seedNative(h, {})

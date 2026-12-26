@@ -66,6 +66,18 @@ export const externalAgentRuntimeProjectionSchema = z.object({
   handoffError: z.string().optional(),
   promotionError: z.string().optional(),
   nativeSubagents: z.object({ enabled: z.boolean() }).optional(),
+  harnessChild: z
+    .object({
+      externalSessionId: z.string(),
+      agentDefinitionId: z.string(),
+      activity: z.enum(['running', 'requires-action', 'idle', 'unknown', 'unconfirmed', 'disconnected']),
+      stopReason: z.string().optional(),
+      error: z.custom<{ message: string; code?: string }>().optional(),
+      description: z.string().optional(),
+      title: z.string().optional(),
+      cancellable: z.boolean(),
+    })
+    .optional(),
 }) as unknown as z.ZodType<ExternalAgentRuntimeProjection>
 
 const EMPTY: ExternalAgentRuntimeProjection = Object.freeze({
@@ -88,6 +100,7 @@ type RecordKind =
   | 'promotion'
   | 'handoff'
   | 'delegation'
+  | 'child'
 
 function recordKindOf(event: SessionEvent): RecordKind | undefined {
   if (event.ignorable !== true) return undefined
@@ -105,6 +118,7 @@ function recordKindOf(event: SessionEvent): RecordKind | undefined {
     case 'promotion':
     case 'handoff':
     case 'delegation':
+    case 'child':
       return kind
     default:
       return undefined
@@ -125,6 +139,19 @@ interface EventRecord {
   /** Delegation record discriminants the fold consumes. */
   readonly kind?: string
   readonly enabled?: boolean
+}
+
+/** Harness-child record payload view (ADR-0016); the union is owned by the writer. */
+interface ChildRecordData {
+  readonly kind?: string
+  readonly externalSessionId?: string
+  readonly agentDefinitionId?: string
+  readonly activity?: 'running' | 'requires-action' | 'idle' | 'unknown' | 'unconfirmed' | 'disconnected'
+  readonly stopReason?: string
+  readonly error?: { readonly message: string; readonly code?: string }
+  readonly cancellable?: boolean
+  readonly title?: string
+  readonly description?: string
 }
 
 function pendingOf(request: PermissionRequest): ExternalPendingPermission {
@@ -235,6 +262,52 @@ function foldRecord(
       const enabled = record.enabled === true
       if (state.nativeSubagents?.enabled === enabled) return state
       return { ...state, nativeSubagents: { enabled } }
+    }
+    case 'child': {
+      // ADR-0016: the marker establishes identity; each snapshot refreshes
+      // the activity view. `isExternal` deliberately stays false — a harness
+      // child is a read-only projection, not a runtime-driven session.
+      const child = data as ChildRecordData | undefined
+      if (child?.kind === 'marker') {
+        const externalSessionId = child.externalSessionId
+        const agentDefinitionId = child.agentDefinitionId
+        if (externalSessionId === undefined || agentDefinitionId === undefined) return state
+        const existing = state.harnessChild
+        if (existing !== undefined && existing.externalSessionId === externalSessionId) return state
+        return {
+          ...state,
+          harnessChild: {
+            externalSessionId,
+            agentDefinitionId,
+            activity: 'unconfirmed',
+            cancellable: false,
+          },
+        }
+      }
+      if (child?.kind !== 'snapshot') return state
+      const existing = state.harnessChild
+      if (existing === undefined || child.activity === undefined) return state
+      const next: NonNullable<ExternalAgentRuntimeProjection['harnessChild']> = {
+        externalSessionId: existing.externalSessionId,
+        agentDefinitionId: existing.agentDefinitionId,
+        activity: child.activity,
+        cancellable: child.cancellable === true,
+        ...(child.stopReason === undefined ? {} : { stopReason: child.stopReason }),
+        ...(child.error === undefined ? {} : { error: child.error }),
+        ...(child.title === undefined ? {} : { title: child.title }),
+        ...(child.description === undefined ? {} : { description: child.description }),
+      }
+      if (
+        existing.activity === next.activity &&
+        existing.cancellable === next.cancellable &&
+        existing.stopReason === next.stopReason &&
+        existing.title === next.title &&
+        existing.description === next.description &&
+        existing.error === next.error
+      ) {
+        return state
+      }
+      return { ...state, harnessChild: next }
     }
     case 'turn': {
       const event = record.event

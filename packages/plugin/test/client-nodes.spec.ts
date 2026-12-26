@@ -19,6 +19,7 @@ import {
   externalMessageDefinition,
   externalPlanDefinition,
   externalReasoningDefinition,
+  externalSessionMessageDefinition,
   externalStatusDefinition,
   externalToolDefinition,
   externalTurnNoticeDefinition,
@@ -224,11 +225,85 @@ describe('notice definitions', () => {
 })
 
 describe('registry surface', () => {
-  it('exports six definitions covering every emitted chat kind', () => {
-    expect(EXTERNAL_NODE_DEFINITIONS).toHaveLength(6)
+  it('exports seven definitions covering every emitted chat kind', () => {
+    expect(EXTERNAL_NODE_DEFINITIONS).toHaveLength(7)
     for (const def of EXTERNAL_NODE_DEFINITIONS) {
       expect(def.target).toBe('chat')
       expect(def.kind.startsWith('external-agent/')).toBe(true)
     }
+  })
+})
+
+describe('externalSessionMessageDefinition (ADR-0016)', () => {
+  const sessionMessage = (
+    messageId: string,
+    seq: number,
+    extra: Record<string, unknown> = {},
+  ): SessionEventLike =>
+    outputEvent(
+      {
+        type: 'session.message',
+        messageId,
+        senderId: 'root-1',
+        recipientId: 'child-1',
+        content: [{ type: 'text', text: 'hello child' }],
+        update: 'replace',
+        ...extra,
+      } as RuntimeEvent,
+      seq,
+    )
+
+  it('matches by messageId and never collides across messages', () => {
+    const a = externalSessionMessageDefinition.match(sessionMessage('m1', 1))
+    const b = externalSessionMessageDefinition.match(sessionMessage('m2', 2))
+    expect(a?.id).toBe('sesmsg:m1')
+    expect(b?.id).toBe('sesmsg:m2')
+    expect(
+      externalSessionMessageDefinition.match(recordEvent('output', 3, { event: { type: 'message.delta' } })),
+    ).toBeNull()
+  })
+
+  it('start folds text and attribution into the view node', () => {
+    const match = startMatch(sessionMessage('m1', 5))
+    const state = externalSessionMessageDefinition.start(contextFor(), match as never, NO_READER)
+    const view = externalSessionMessageDefinition.buildViewNode!(contextWithState(state) as never)
+    expect(view?.kind).toBe('external-session-message')
+    const data = view?.data as { text: string; senderId?: string; recipientId?: string }
+    expect(data.text).toBe('hello child')
+    expect(data.senderId).toBe('root-1')
+    expect(data.recipientId).toBe('child-1')
+  })
+
+  it('append updates continue the text; replace updates start over', () => {
+    const start = externalSessionMessageDefinition.start(
+      contextFor() as never,
+      startMatch(sessionMessage('m1', 5)) as never,
+      NO_READER,
+    )
+    const appended = externalSessionMessageDefinition.update(
+      contextWithState(start) as never,
+      updateMatch(
+        sessionMessage('m1', 6, {
+          content: [{ type: 'text', text: ' — more' }],
+          update: 'append',
+          senderId: undefined,
+          recipientId: undefined,
+        }),
+      ) as never,
+    )
+    expect(appended.text).toBe('hello child — more')
+    // Attribution persists across chunks that omit it.
+    expect(appended.senderId).toBe('root-1')
+    const replaced = externalSessionMessageDefinition.update(
+      contextWithState(appended) as never,
+      updateMatch(
+        sessionMessage('m1', 7, { content: [{ type: 'text', text: 'fresh' }], update: 'replace' }),
+      ) as never,
+    )
+    expect(replaced.text).toBe('fresh')
+  })
+
+  it('is registered in EXTERNAL_NODE_DEFINITIONS', () => {
+    expect(EXTERNAL_NODE_DEFINITIONS).toContain(externalSessionMessageDefinition)
   })
 })

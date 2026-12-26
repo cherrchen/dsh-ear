@@ -55,6 +55,7 @@ function harness(
     configGet: [] as string[],
     configSet: [] as { sessionId: string; optionId: string; value: string }[],
     permission: [] as { sessionId: string; requestId: string; outcome: PermissionOutcome }[],
+    cancelledChildren: [] as string[],
   }
   const agents = [
     {
@@ -88,6 +89,10 @@ function harness(
     getBinding: async (id: unknown) =>
       (options.bindings ?? []).find((entry) => String(entry.sessionId) === String(id)),
     listBindings: async () => options.bindings ?? [],
+    cancelChildSession: async (id: unknown) => {
+      calls.cancelledChildren.push(String(id))
+      if (options.nativeSubagentsError !== undefined) throw options.nativeSubagentsError
+    },
     setNativeSubagents: async (id: unknown, enabled: boolean) => {
       calls.nativeSubagents.push({ sessionId: String(id), enabled })
       if (options.nativeSubagentsError !== undefined) throw options.nativeSubagentsError
@@ -115,6 +120,7 @@ describe('ExternalAgentRuntimeRemoteService registration', () => {
     const methods = remoteMethods(service)
     expect(methods.map((marker) => marker.exportName ?? marker.method).sort()).toEqual([
       'acknowledgePromotion',
+      'cancelChildSession',
       'closeSession',
       'configOptions',
       'createExternalSession',
@@ -487,6 +493,29 @@ describe('setNativeSubagents (ADR-0015)', () => {
     await expectRemoteError(
       missing.service.setNativeSubagents({ sessionId: 's-1', enabled: true }, SIGNAL),
       'external-agent/not-found',
+    )
+  })
+})
+
+describe('cancelChildSession (ADR-0016)', () => {
+  it('delegates to the integration service with the branded child session id', async () => {
+    const { service, calls } = harness()
+    await service.cancelChildSession({ sessionId: 'harness-child-abc' }, SIGNAL)
+    expect(calls.cancelledChildren).toEqual(['harness-child-abc'])
+  })
+
+  it('maps refusals onto RemoteError', async () => {
+    const missing = harness({ nativeSubagentsError: new RuntimeError('NOT_FOUND', 'no live child') })
+    await expectRemoteError(
+      missing.service.cancelChildSession({ sessionId: 'harness-child-x' }, SIGNAL),
+      'external-agent/not-found',
+    )
+    const unsupported = harness({
+      nativeSubagentsError: new RuntimeError('UNSUPPORTED', 'child is not cancellable'),
+    })
+    await expectRemoteError(
+      unsupported.service.cancelChildSession({ sessionId: 'harness-child-x' }, SIGNAL),
+      'external-agent/unsupported',
     )
   })
 })

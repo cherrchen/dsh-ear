@@ -64,7 +64,12 @@ import {
   ExternalReasoningView,
   ExternalToolView,
 } from './views.tsx'
-import { ExternalModeSelect, ExternalRuntimeDock, ExternalSessionBadge } from './surfaces.tsx'
+import {
+  ExternalModeSelect,
+  ExternalRuntimeDock,
+  ExternalSessionBadge,
+  HarnessChildBadge,
+} from './surfaces.tsx'
 import { RuntimeSectionIcon, RuntimeSettingsSection } from './runtime-settings.tsx'
 
 export { CHANNEL } from '../contract.ts'
@@ -152,6 +157,18 @@ export function apply(ctx: ClientContext): void {
         inject: () => face,
       },
       ExternalSessionBadge,
+    ),
+  )
+  ctx.slots.inject('conversation.session.header.actions', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.session.header.actions',
+        id: 'external-agent-child',
+        order: 31,
+        locale: NS,
+        inject: () => face,
+      },
+      HarnessChildBadge,
     ),
   )
 

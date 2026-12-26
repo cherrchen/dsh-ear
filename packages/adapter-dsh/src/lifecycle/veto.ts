@@ -13,6 +13,10 @@
  *       ledger registered this exact childId BEFORE the upstream call
  *       (the predicate owns that check), the child header's origin is
  *       `subagent`, and it is not a seeded session; or
+ *   (d) its OWN log carries the `plugin:dsh-ear/child` ownership marker —
+ *       a harness-owned child projection session (ADR-0016), which never
+ *       publishes a native Agent; this also covers nested children whose
+ *       direct parent has no binding; or
  *   (c) it is a seeded (fork/subagent) session whose inherited prefix
  *       carries one of this plugin's `plugin:` records — a native fork of
  *       an external session. Fork children get a fresh session id and no
@@ -34,6 +38,7 @@ import type { BindingStore } from '@dsh-ear/core'
 import type { RuntimeSessionId } from '@dsh-ear/contracts'
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { ExternalAgent } from '../agent/external-agent.ts'
 
 /** Every record namespace this plugin can write into a session log. */
@@ -73,7 +78,7 @@ export function installCreationVeto(
     const parent = agent.session.header.parentSession
     if (parent !== undefined) {
       const parentBinding = await bindings.get(parent as unknown as RuntimeSessionId)
-      if (parentBinding !== undefined && !isAdmittedDelegation(ctx, agent, admission)) {
+      if (parentBinding !== undefined && !isAdmittedDelegation(ctx, agent, parent, admission)) {
         throw new Error(
           `refusing to publish native child "${sessionId}" of external session ` +
             `"${String(parent)}": it is not a registered delegation child ` +
@@ -92,7 +97,34 @@ export function installCreationVeto(
         )
       }
     }
+    // Rule (d) — ADR-0016: a harness-owned child projection session never
+    // publishes a native Agent. The ownership marker travels in the child's
+    // own log, so this also covers nested children whose direct parent has
+    // no binding (rule (b) cannot see them).
+    if (hasHarnessChildMarker(agent.session)) {
+      throw new Error(
+        `refusing to publish a native agent for session "${sessionId}": ` +
+          `its own log carries the harness-owned child marker ` +
+          `"plugin:dsh-ear/child"; harness-owned child sessions are read-only ` +
+          `projections owned by @dsh-ear/adapter-dsh`,
+      )
+    }
   })
+}
+
+/** Whether the session's own log carries the ADR-0016 ownership marker. */
+function hasHarnessChildMarker(session: Session): boolean {
+  try {
+    for (const event of session.ownEvents()) {
+      const record = pluginRecordOf(event)
+      if (record?.type !== 'plugin:dsh-ear/child') continue
+      const data = record.data as { kind?: unknown } | undefined
+      if (data?.kind === 'marker') return true
+    }
+  } catch {
+    // An unreadable log cannot prove ownership; the other rules still stand.
+  }
+  return false
 }
 
 /**
@@ -104,14 +136,13 @@ export function installCreationVeto(
 function isAdmittedDelegation(
   ctx: Context,
   agent: { readonly session: Session },
+  parentId: NonNullable<Session['header']['parentSession']>,
   admission: DelegationAdmission | undefined,
 ): boolean {
   if (admission === undefined) return false
   const header = agent.session.header
   if (header.origin !== 'subagent') return false
   if (header.isSeeded === true) return false
-  const parentId = header.parentSession
-  if (parentId === undefined) return false
   const parentAgent = ctx.agents.get(parentId)
   if (!(parentAgent instanceof ExternalAgent)) return false
   return admission(parentAgent.session, String(agent.session.id))

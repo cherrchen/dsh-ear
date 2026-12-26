@@ -80,7 +80,10 @@ describe('permissionOutcomeFor', () => {
 })
 
 /** Deferred ask harness recording every bridge interaction. */
-function harness(askImpl?: (request: { signal: AbortSignal }) => Promise<ApprovalOutcome>) {
+function harness(
+  askImpl?: (request: { signal: AbortSignal }) => Promise<ApprovalOutcome>,
+  childTitle?: (childSessionId: string) => string | undefined,
+) {
   const asks: { toolName: string; reason: string; signal: AbortSignal }[] = []
   const responses: { requestId: string; outcome: RuntimePermissionOutcome }[] = []
   const warnings: string[] = []
@@ -97,6 +100,7 @@ function harness(askImpl?: (request: { signal: AbortSignal }) => Promise<Approva
       responses.push({ requestId: String(requestId), outcome })
     },
     label: 'agent-x',
+    ...(childTitle === undefined ? {} : { childTitle }),
     warn: (message) => {
       warnings.push(message)
     },
@@ -142,6 +146,28 @@ describe('ExternalAgentApprovals.offer', () => {
     pending[0]!.resolve('rejected')
     await settle()
     expect(responses).toEqual([{ requestId: 'r2', outcome: { kind: 'selected', optionId: 'reject-1' } }])
+  })
+
+  it('names the child title in the reason for child permission requests', async () => {
+    const { approvals, asks, pending, settle } = harness(undefined, (id) =>
+      id === 'c1' ? 'Researcher' : undefined,
+    )
+    approvals.offer({ ...request('rc1'), childSessionId: brandId('c1') } as PermissionRequest)
+    expect(asks[0]!.reason).toContain('child session "Researcher"')
+    expect(asks[0]!.reason).toContain('agent-x')
+    pending[0]!.resolve('allowed-once')
+    await settle()
+  })
+
+  it('falls back to the raw child id when the title lookup misses or is absent', async () => {
+    const withLookup = harness(undefined, () => undefined)
+    withLookup.approvals.offer({ ...request('rc2'), childSessionId: brandId('c2') } as PermissionRequest)
+    expect(withLookup.asks[0]!.reason).toContain('child session "c2"')
+    withLookup.pending[0]!.resolve('allowed-once')
+    const withoutLookup = harness()
+    withoutLookup.approvals.offer({ ...request('rc3'), childSessionId: brandId('c3') } as PermissionRequest)
+    expect(withoutLookup.asks[0]!.reason).toContain('child session "c3"')
+    withoutLookup.pending[0]!.resolve('allowed-once')
   })
 
   it('is idempotent per request id', () => {

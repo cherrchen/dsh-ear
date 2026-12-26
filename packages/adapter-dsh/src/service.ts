@@ -23,6 +23,7 @@ import type {
   AgentDefinitionId,
   ExternalAgentRuntimeApi,
   ExternalAgentRuntimeProjection,
+  ExternalSessionId,
   RuntimeBinding,
   RuntimeSessionId,
 } from '@dsh-ear/contracts'
@@ -379,7 +380,16 @@ export class DshIntegrationService extends Service {
           }),
     })
     if (delegation !== undefined && optedIn) {
-      await delegation.writeAccessRecord(live.session, true)
+      try {
+        await delegation.writeAccessRecord(live.session, true)
+      } catch (error: unknown) {
+        await delegation.revokeAndDetach(live.session.id as unknown as RuntimeSessionId).catch(() => {})
+        await live.dispose().catch(() => {})
+        this.hostCtx.logger.warn(
+          `external session "${live.session.id}" delegation access record failed at creation; session closed: ${String(error)}`,
+        )
+        throw error
+      }
     }
     await this.attachToWorkspaceOnce(live.session)
     this.live.set(live.session.id, live)
@@ -400,6 +410,24 @@ export class DshIntegrationService extends Service {
     } catch {
       return false
     }
+  }
+
+  /**
+   * Cancel one harness-owned child session by its DSH session id (ADR-0016).
+   * Resolves the owning live external session through the deterministic child
+   * projection, then delegates to the runtime handle — unknown ids read
+   * `NOT_FOUND`, non-cancellable ones `UNSUPPORTED`.
+   */
+  async cancelChildSession(dshChildId: SessionId): Promise<void> {
+    for (const live of this.live.values()) {
+      const externalId = live.children.externalIdForDshId(String(dshChildId))
+      if (externalId === undefined) continue
+      await live.runtime.cancelChildSession(brandId<ExternalSessionId>(externalId))
+      return
+    }
+    throw new RuntimeError('NOT_FOUND', `no live harness-owned child session "${dshChildId}"`, {
+      details: { sessionId: String(dshChildId) },
+    })
   }
 
   /**
@@ -461,8 +489,15 @@ export class DshIntegrationService extends Service {
     try {
       transaction = live.agent.runMaintenance(async () => {
         await delegation.attachAndGrant(runtimeSessionId)
-        await delegation.writeAccessRecord(live.session, true)
-        await live.runtime.detach()
+        try {
+          await delegation.writeAccessRecord(live.session, true)
+          await live.runtime.detach()
+        } catch (error: unknown) {
+          // Half-enabled is never a valid end state: the grant dies with the
+          // transaction so ledger, grants and attachment never disagree.
+          await delegation.revokeAndDetach(runtimeSessionId).catch(() => {})
+          throw error
+        }
       })
     } catch {
       throw new RuntimeError(

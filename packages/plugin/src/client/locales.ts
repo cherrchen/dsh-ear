@@ -33,6 +33,19 @@ export type ExternalAgentKey =
   | 'node.notice.turn.maxTurnRequests'
   | 'node.notice.turn.failed'
   | 'node.notice.runtime.failed'
+  | 'node.sessionMessage.unknownParty'
+  | 'node.tool.sessionRef'
+  /* Harness-child header (ADR-0016). */
+  | 'child.source'
+  | 'child.readonly'
+  | 'child.activity.running'
+  | 'child.activity.requiresAction'
+  | 'child.activity.idle'
+  | 'child.activity.unknown'
+  | 'child.activity.unconfirmed'
+  | 'child.activity.disconnected'
+  | 'child.stop'
+  | 'child.stopError'
   /* Markdown / diff chrome (primitive label contracts). */
   | 'md.copy'
   | 'md.copied'
@@ -200,6 +213,18 @@ export const zh: Record<ExternalAgentKey, string> = {
   'node.notice.turn.maxTurnRequests': '轮次达到请求上限',
   'node.notice.turn.failed': '轮次失败',
   'node.notice.runtime.failed': '外部 Harness 失败',
+  'node.sessionMessage.unknownParty': '未知会话',
+  'node.tool.sessionRef': '会话 {id}',
+  'child.source': '子智能体',
+  'child.readonly': '只读',
+  'child.activity.running': '运行中',
+  'child.activity.requiresAction': '需要操作',
+  'child.activity.idle': '空闲',
+  'child.activity.unknown': '未知',
+  'child.activity.unconfirmed': '未确认',
+  'child.activity.disconnected': '已断开',
+  'child.stop': '停止',
+  'child.stopError': '停止失败：{message}',
   'md.copy': '复制',
   'md.copied': '已复制',
   'md.footnotes': '脚注',
@@ -357,6 +382,18 @@ export const en: Record<ExternalAgentKey, string> = {
   'node.notice.turn.maxTurnRequests': 'Turn stopped at the request limit',
   'node.notice.turn.failed': 'Turn failed',
   'node.notice.runtime.failed': 'External harness failed',
+  'node.sessionMessage.unknownParty': 'unknown session',
+  'node.tool.sessionRef': 'Session {id}',
+  'child.source': 'Subagent',
+  'child.readonly': 'Read-only',
+  'child.activity.running': 'Running',
+  'child.activity.requiresAction': 'Requires action',
+  'child.activity.idle': 'Idle',
+  'child.activity.unknown': 'Unknown',
+  'child.activity.unconfirmed': 'Unconfirmed',
+  'child.activity.disconnected': 'Disconnected',
+  'child.stop': 'Stop',
+  'child.stopError': 'Stop failed: {message}',
   'md.copy': 'Copy',
   'md.copied': 'Copied',
   'md.footnotes': 'Footnotes',

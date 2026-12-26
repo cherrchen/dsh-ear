@@ -319,13 +319,20 @@ export class NativeSubagentDelegation {
    * the harness only learns MCP servers at session creation/load.
    */
   async attachAndGrant(sessionId: RuntimeSessionId): Promise<void> {
-    for (const toolId of this.toolIds) {
-      await this.contributor.attach(sessionId, toolId)
-      const grant = this.contributor.grant(sessionId, toolId)
-      const key = grantKey(sessionId, toolId)
-      const list = this.grants.get(key) ?? []
-      list.push(grant)
-      this.grants.set(key, list)
+    try {
+      for (const toolId of this.toolIds) {
+        await this.contributor.attach(sessionId, toolId)
+        const grant = this.contributor.grant(sessionId, toolId)
+        const key = grantKey(sessionId, toolId)
+        const list = this.grants.get(key) ?? []
+        list.push(grant)
+        this.grants.set(key, list)
+      }
+    } catch (error: unknown) {
+      // A partial attach is never a valid end state: revoke whatever landed
+      // and detach the rest before the caller sees the failure.
+      await this.revokeAndDetach(sessionId).catch(() => {})
+      throw error
     }
   }
 
@@ -436,7 +443,7 @@ export class NativeSubagentDelegation {
    * record to decide whether the tools re-attach.
    */
   async writeAccessRecord(session: Session, enabled: boolean): Promise<void> {
-    await this.record(session, { kind: 'access', enabled }, 'best-effort')
+    await this.record(session, { kind: 'access', enabled }, 'gate')
   }
 
   // ------------------------------------------------------------------
@@ -807,9 +814,11 @@ export class NativeSubagentDelegation {
           // and the child would run anyway. Awaited, bounded by the
           // execution's own signal; a rejection is contained because the
           // ledger fact matters more than the teardown detail.
+          let disposeRejected = false
           const disposal = activation.dispose().then(
             () => undefined,
             (error: unknown) => {
+              disposeRejected = true
               this.deps.warn(`subagent "${id}" dispose on cancel failed: ${String(error)}`)
             },
           )
@@ -823,6 +832,7 @@ export class NativeSubagentDelegation {
           await boundedWait(this.writeTails.get(session.id) ?? Promise.resolve(), context.signal)
           const after = ledger.get(id)
           if (
+            !disposeRejected &&
             !context.signal.aborted &&
             after !== undefined &&
             (after.state === 'starting' || after.state === 'running')

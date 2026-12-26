@@ -84,8 +84,37 @@ declare module '@deepseek-ai/dsh-session' {
      * rebuilds the delegation state from it after a host restart.
      */
     'plugin:dsh-ear/delegation': ExternalDelegationRecord
+    /**
+     * Harness-owned child session facts (ADR-0016): the `marker` kind is the
+     * ownership record the creation veto rule (d) reads — a session whose own
+     * log carries it must never publish a native Agent. `snapshot` kinds carry
+     * each harness-reported activity change verbatim; `disconnected` is the
+     * only projector-local display state, never harness-reported.
+     */
+    'plugin:dsh-ear/child': ExternalChildRecord
   }
 }
+
+/** Harness-owned child session record (ADR-0016), discriminated by `kind`. */
+export type ExternalChildRecord =
+  | {
+      readonly kind: 'marker'
+      readonly source: 'harness'
+      /** Runtime session id of the external root session. */
+      readonly rootSessionId: string
+      /** The harness's own session id for this child. */
+      readonly externalSessionId: string
+      readonly agentDefinitionId: string
+    }
+  | {
+      readonly kind: 'snapshot'
+      readonly activity: 'running' | 'requires-action' | 'idle' | 'unknown' | 'unconfirmed' | 'disconnected'
+      readonly stopReason?: string
+      readonly error?: { readonly message: string; readonly code?: string }
+      readonly cancellable: boolean
+      readonly title?: string
+      readonly description?: string
+    }
 
 /**
  * One recorded runtime event. `event` is the contracts {@link RuntimeEvent}
@@ -195,6 +224,7 @@ const RECORD_TYPE = {
   promotion: 'plugin:dsh-ear/promotion',
   handoff: 'plugin:dsh-ear/handoff',
   delegation: 'plugin:dsh-ear/delegation',
+  child: 'plugin:dsh-ear/child',
 } as const
 
 type RecordType = (typeof RECORD_TYPE)[keyof typeof RECORD_TYPE]
@@ -251,6 +281,26 @@ export function writeDelegationRecord(
   }
 }
 
+/**
+ * Write one harness-child record onto the CHILD projection session
+ * (ADR-0016). Always best-effort: the harness remains the authority and a
+ * rejected append must never break the parent session.
+ * @returns whether the record was written.
+ */
+export function writeChildRecord(
+  session: Session,
+  record: ExternalChildRecord,
+  onError?: (error: unknown) => void,
+): boolean {
+  try {
+    writerFor(session)(session, RECORD_TYPE.child, record)
+    return true
+  } catch (error) {
+    onError?.(error)
+    return false
+  }
+}
+
 type DeltaEvent = Extract<RuntimeEvent, { type: 'message.delta' | 'reasoning.delta' }>
 
 /** Text carried by one delta event, or `undefined` for non-text events. */
@@ -290,6 +340,7 @@ function recordTypeFor(event: RuntimeEvent): RecordType | undefined {
     case 'reasoning.delta':
     case 'tool.observed':
     case 'plan.updated':
+    case 'session.message':
       return RECORD_TYPE.output
     case 'turn.ended':
       return RECORD_TYPE.turn

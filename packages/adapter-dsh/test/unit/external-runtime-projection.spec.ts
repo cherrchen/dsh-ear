@@ -474,3 +474,91 @@ describe('native-subagent access records (ADR-0015)', () => {
     expect(apply(state, record('delegation', { kind: 'access', enabled: true }))).toBe(state)
   })
 })
+
+describe('harness-child records (ADR-0016)', () => {
+  const marker = (externalSessionId?: string, agentDefinitionId?: string) =>
+    record('child', {
+      kind: 'marker',
+      source: 'harness',
+      rootSessionId: 'root-1',
+      externalSessionId,
+      agentDefinitionId,
+    })
+  const snap = (data: Record<string, unknown>) => record('child', { kind: 'snapshot', ...data })
+
+  it('the marker establishes identity as unconfirmed and never external', () => {
+    let state = def.init()
+    state = apply(state, marker('ext-c1', 'def-1'))
+    expect(state.harnessChild).toEqual({
+      externalSessionId: 'ext-c1',
+      agentDefinitionId: 'def-1',
+      activity: 'unconfirmed',
+      cancellable: false,
+    })
+    expect(state.isExternal).not.toBe(true)
+    // A repeated marker for the same child is referentially stable.
+    expect(apply(state, marker('ext-c1', 'def-1'))).toBe(state)
+    // A different child replaces the identity (one projection per session).
+    const replaced = apply(state, marker('ext-c2', 'def-1'))
+    expect(replaced.harnessChild?.externalSessionId).toBe('ext-c2')
+  })
+
+  it('ignores markers missing identity fields', () => {
+    const state = def.init()
+    expect(apply(state, marker(undefined, 'def-1'))).toBe(state)
+    expect(apply(state, marker('ext-c1', undefined))).toBe(state)
+  })
+
+  it('ignores snapshots before the marker and non-snapshot records', () => {
+    const state = def.init()
+    expect(apply(state, snap({ activity: 'running', cancellable: true }))).toBe(state)
+    expect(apply(state, record('child', { kind: 'something-else' }))).toBe(state)
+  })
+
+  it('each snapshot refreshes the activity view with optional fields', () => {
+    let state = def.init()
+    state = apply(state, marker('ext-c1', 'def-1'))
+    state = apply(
+      state,
+      snap({
+        activity: 'running',
+        cancellable: true,
+        title: 'titled child',
+        description: 'desc',
+      }),
+    )
+    expect(state.harnessChild).toEqual({
+      externalSessionId: 'ext-c1',
+      agentDefinitionId: 'def-1',
+      activity: 'running',
+      cancellable: true,
+      title: 'titled child',
+      description: 'desc',
+    })
+    state = apply(
+      state,
+      snap({
+        activity: 'idle',
+        cancellable: false,
+        stopReason: 'end_turn',
+        error: { message: 'm', code: 'C' },
+      }),
+    )
+    expect(state.harnessChild?.activity).toBe('idle')
+    expect(state.harnessChild?.stopReason).toBe('end_turn')
+    expect(state.harnessChild?.error).toEqual({ message: 'm', code: 'C' })
+    // Optional fields absent from this snapshot are simply absent.
+    expect(state.harnessChild?.title).toBeUndefined()
+  })
+
+  it('is referentially stable when a snapshot changes nothing', () => {
+    let state = def.init()
+    state = apply(state, marker('ext-c1', 'def-1'))
+    state = apply(state, snap({ activity: 'running', cancellable: true }))
+    const error = { message: 'm' }
+    const errored = apply(state, snap({ activity: 'idle', cancellable: false, error }))
+    expect(apply(errored, snap({ activity: 'idle', cancellable: false, error }))).toBe(errored)
+    // A snapshot without an activity folds to nothing.
+    expect(apply(errored, snap({ cancellable: true }))).toBe(errored)
+  })
+})

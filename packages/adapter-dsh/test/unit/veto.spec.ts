@@ -275,3 +275,106 @@ describe('delegation admission (ADR-0015 decision 5)', () => {
     await expect(listener?.({ agent })).rejects.toThrow(/forks of external sessions are not supported/)
   })
 })
+
+/** An agent whose OWN log carries the given events (rule (d) scan surface). */
+function agentWithOwnEvents(
+  id: string,
+  events: readonly { type: string; seq: number; ignorable?: boolean; data?: unknown }[],
+) {
+  return {
+    id: SessionId(id),
+    session: {
+      header: {},
+      ownEvents: () => events,
+    },
+  }
+}
+
+const CHILD_MARKER = {
+  type: 'plugin:dsh-ear/child',
+  seq: 3,
+  ignorable: true,
+  data: {
+    kind: 'marker',
+    source: 'harness',
+    rootSessionId: 'root-session',
+    externalSessionId: 'c1',
+    agentDefinitionId: 'def-1',
+  },
+}
+
+describe('installCreationVeto rule (d) — ADR-0016 harness-owned children', () => {
+  it('refuses a non-ExternalAgent agent whose own log carries the child marker', async () => {
+    const fake = createFakeCordisContext()
+    installCreationVeto(fake.ctx, bindingsWith({}))
+    const listener = fake.listeners.get('agent/created')?.[0]
+    const agent = agentWithOwnEvents('harness-child-abc', [CHILD_MARKER])
+    await expect(listener?.({ agent })).rejects.toThrow(/harness-owned child marker/)
+    await expect(listener?.({ agent })).rejects.toThrow(/read-only/)
+  })
+
+  it('refuses a nested child whose direct parent has no binding', async () => {
+    const fake = createFakeCordisContext()
+    // No bindings at all: rules (a) and (b) cannot see this session — only
+    // its own log proves the harness-owned projection.
+    installCreationVeto(fake.ctx, bindingsWith({}))
+    const listener = fake.listeners.get('agent/created')?.[0]
+    const nested = agentWithOwnEvents('harness-child-nested', [
+      { type: 'subagent/descriptor', seq: 0 },
+      CHILD_MARKER,
+    ])
+    await expect(listener?.({ agent: nested })).rejects.toThrow(/harness-owned child marker/)
+  })
+
+  it('passes a session whose log has child snapshots but no marker kind', async () => {
+    const fake = createFakeCordisContext()
+    installCreationVeto(fake.ctx, bindingsWith({}))
+    const listener = fake.listeners.get('agent/created')?.[0]
+    const agent = agentWithOwnEvents('s-plain', [
+      {
+        type: 'plugin:dsh-ear/child',
+        seq: 1,
+        ignorable: true,
+        data: { kind: 'snapshot', activity: 'running', cancellable: true },
+      },
+    ])
+    await expect(listener?.({ agent })).resolves.toBeUndefined()
+  })
+
+  it('passes a session whose log has no plugin child records at all', async () => {
+    const fake = createFakeCordisContext()
+    installCreationVeto(fake.ctx, bindingsWith({}))
+    const listener = fake.listeners.get('agent/created')?.[0]
+    const agent = agentWithOwnEvents('s-plain', [
+      { type: 'turn/start', seq: 0 },
+      { type: 'subagent/descriptor', seq: 1 },
+    ])
+    await expect(listener?.({ agent })).resolves.toBeUndefined()
+  })
+
+  it('passes plugin-owned ExternalAgent instances even with the marker', async () => {
+    const fake = createFakeCordisContext()
+    installCreationVeto(fake.ctx, bindingsWith({}))
+    const listener = fake.listeners.get('agent/created')?.[0]
+    const external = Object.create(ExternalAgent.prototype) as object
+    Object.defineProperty(external, 'id', { value: SessionId('harness-child-x') })
+    await expect(listener?.({ agent: external })).resolves.toBeUndefined()
+  })
+
+  it('fails closed other rules when the log is unreadable, without crashing', async () => {
+    const fake = createFakeCordisContext()
+    installCreationVeto(fake.ctx, bindingsWith({}))
+    const listener = fake.listeners.get('agent/created')?.[0]
+    const agent = {
+      id: SessionId('s-broken'),
+      session: {
+        header: {},
+        ownEvents: () => {
+          throw new Error('corrupt log')
+        },
+      },
+    }
+    // The unreadable log cannot prove ownership; the agent is not refused by (d).
+    await expect(listener?.({ agent })).resolves.toBeUndefined()
+  })
+})

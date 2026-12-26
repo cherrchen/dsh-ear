@@ -96,6 +96,8 @@ export interface ExternalAgentDeps {
    * cross-runtime switching unsupported.
    */
   readonly handoff?: (selection: ModelSelection, cwd: string | undefined) => Promise<string>
+  /** Resolve a harness-owned child session's display title (ADR-0016). */
+  readonly childTitle?: (childSessionId: string) => string | undefined
 }
 
 interface TurnEndWaiter {
@@ -256,6 +258,7 @@ export class ExternalAgent implements Agent {
       },
       label: deps.agentDefinitionId,
       warn: (message) => deps.hostCtx.logger.warn(message),
+      ...(deps.childTitle === undefined ? {} : { childTitle: deps.childTitle }),
     })
     this.unsubscribeRuntime = deps.runtime.subscribe((envelope) => this.onRuntimeEvent(envelope))
     this.syncCapabilities()

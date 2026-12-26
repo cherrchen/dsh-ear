@@ -393,6 +393,95 @@ describe('resumeExternalSession', () => {
     expect(live.agent).toBeInstanceOf(ExternalAgent)
   })
 
+  it('resumes without the delegation tools when access restore fails, wiring the inbound hook', async () => {
+    const env = createFakeLifecycleEnv()
+    const sessionId = SessionId('external-resume-restore-fail')
+    env.bindings.records.set(sessionId, binding(sessionId))
+    env.sessionData.nextData = createFakeSessionData({
+      id: sessionId,
+      header: { cwd: '/work', agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
+      events: [],
+    })
+    const warnings: string[] = []
+    const originalWarn = env.host.ctx.logger.warn.bind(env.host.ctx.logger)
+    env.host.ctx.logger.warn = (message: unknown) => {
+      warnings.push(String(message))
+      originalWarn(message as never)
+    }
+    const base = deps(env)
+    const live = await resumeExternalSession(
+      {
+        ...base,
+        delegation: {
+          onSubagentMessage: () => true,
+          drain: async () => {},
+          restoreAccess: async () => {
+            throw new Error('disk gone')
+          },
+        },
+      },
+      sessionId,
+    )
+    expect(live.agent).toBeInstanceOf(ExternalAgent)
+    expect(warnings.some((line) => line.includes('delegation access restore failed'))).toBe(true)
+    expect(warnings.some((line) => line.includes('disk gone'))).toBe(true)
+  })
+
+  it('wires child title lookup and the inbound subagent hook into the constructed agent', async () => {
+    const env = createFakeLifecycleEnv()
+    const sessionId = SessionId('external-resume-wiring')
+    env.bindings.records.set(sessionId, binding(sessionId))
+    env.sessionData.nextData = createFakeSessionData({
+      id: sessionId,
+      header: { cwd: '/work', agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
+      events: [],
+    })
+    const asks: { reason: string }[] = []
+    env.host.ctx.provide('approval', {
+      request: async (request: { reason: string }) => {
+        asks.push(request)
+        return 'allowed-once'
+      },
+    })
+    const inbound: { childId: string; text: string }[] = []
+    const base = deps(env)
+    const live = await resumeExternalSession(
+      {
+        ...base,
+        delegation: {
+          onSubagentMessage: (_session, senderChildId, _kind, text) => {
+            inbound.push({ childId: senderChildId, text })
+            return true
+          },
+          drain: async () => {},
+          restoreAccess: async () => {},
+        },
+      },
+      sessionId,
+    )
+    // A child-attributed permission request names the child in the ask reason.
+    const handle = env.runtime.resumedHandles.at(-1)!
+    handle.emit({
+      type: 'permission.requested',
+      request: {
+        id: brandId('perm-c1'),
+        childSessionId: brandId('child-x'),
+        options: [{ optionId: 'allow-1', name: 'Allow once', kind: 'allow-once' }],
+      },
+    } as never)
+    await flush(6)
+    expect(asks).toHaveLength(1)
+    expect(asks[0]!.reason).toContain('child session "child-x"')
+    // An inbound agent-message is absorbed by the hook, never thrown.
+    live.agent.inject({
+      id: 'child-msg-1',
+      role: 'user',
+      source: { kind: 'agent-message', senderSessionId: 'child-x' },
+      content: [{ type: 'text', text: 'note for lead' }],
+    } as never)
+    expect(inbound).toEqual([{ childId: 'child-x', text: 'note for lead' }])
+  })
+
   it('flushes the restored prefix and constructor suffix before resume publication', async () => {
     const env = createFakeLifecycleEnv()
     const sessionId = SessionId('external-resume-flush-order')

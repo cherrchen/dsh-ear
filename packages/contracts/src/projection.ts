@@ -86,4 +86,21 @@ export interface ExternalAgentRuntimeProjection {
    * `enabled` mirrors the latest one.
    */
   readonly nativeSubagents?: { readonly enabled: boolean }
+  /**
+   * Harness-owned child projection identity (ADR-0016): present on sessions
+   * whose own log carries the `plugin:dsh-ear/child` marker. `isExternal`
+   * stays false for them — they are not runtime-driven sessions, and every
+   * consumer of `isExternal` (promotion, composer ownership) must keep
+   * treating them as foreign.
+   */
+  readonly harnessChild?: {
+    readonly externalSessionId: string
+    readonly agentDefinitionId: string
+    readonly activity: 'running' | 'requires-action' | 'idle' | 'unknown' | 'unconfirmed' | 'disconnected'
+    readonly stopReason?: string
+    readonly error?: { readonly message: string; readonly code?: string }
+    readonly description?: string
+    readonly title?: string
+    readonly cancellable: boolean
+  }
 }

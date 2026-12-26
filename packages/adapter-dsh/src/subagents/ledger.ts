@@ -194,7 +194,10 @@ export class DelegationLedger {
         ledger.apply(record.data as ExternalDelegationRecord)
       }
     } catch {
-      // An unreadable log yields an empty ledger: no tickets, no access.
+      // An unreadable log must surface NOTHING — a partially folded ledger
+      // could carry a stale access-enabled fact without the later records
+      // that would have constrained it.
+      return new DelegationLedger()
     }
     ledger.closeInterrupted()
     return ledger

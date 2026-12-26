@@ -252,6 +252,20 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
     }
   }
 
+  /**
+   * Cancel one harness-owned child session's foreground work (ADR-0016);
+   * the request carries the child's DSH session id.
+   */
+  @Remote('cancelChildSession')
+  async cancelChildSession(request: SessionRefRequest, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    try {
+      await this.hostCtx.externalAgentDsh.cancelChildSession(SessionId(request.sessionId))
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
   /* ------------------------------------------------------------------ */
   /* Native runtime configuration (Phase B)                              */
   /* ------------------------------------------------------------------ */

@@ -12,7 +12,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
-import { ExternalModeSelect, ExternalRuntimeDock, ExternalSessionBadge } from '../src/client/surfaces.tsx'
+import {
+  ExternalModeSelect,
+  ExternalRuntimeDock,
+  ExternalSessionBadge,
+  HarnessChildBadge,
+} from '../src/client/surfaces.tsx'
 import type {
   ExternalModeSelectProps,
   ExternalRuntimeDockProps,
@@ -621,5 +626,107 @@ describe('ExternalRuntimeDock handoff redirect', () => {
     const noWorkspace = dockProps(externalProjection({ handoffSessionId: 'session-2' }), true)
     render(<ExternalRuntimeDock {...(noWorkspace.props as unknown as ExternalRuntimeDockProps)} />)
     expect(workspace.openSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('HarnessChildBadge (ADR-0016)', () => {
+  const childProjection = (
+    over: Partial<NonNullable<ExternalAgentRuntimeProjection['harnessChild']>> = {},
+  ): ExternalAgentRuntimeProjection =>
+    ({
+      isExternal: false,
+      agentDefinitionId: 'def-1',
+      runtimeState: 'running',
+      configOptions: [],
+      commands: [],
+      pendingPermissions: [],
+      pendingApprovals: [],
+      harnessChild: {
+        externalSessionId: 'ext-c1',
+        agentDefinitionId: 'def-1',
+        activity: 'running',
+        cancellable: true,
+        ...over,
+      },
+    }) as ExternalAgentRuntimeProjection
+
+  function badgeProps(projection: unknown, client: ExternalAgentRuntimeClient): ExternalSessionBadgeProps {
+    return {
+      sessionId: sid('harness-child-abc'),
+      useProjection: projectionProp(projection),
+      client,
+      t,
+    } as ExternalSessionBadgeProps
+  }
+
+  it('renders harness name, read-only source label, and activity for a harness child', async () => {
+    const { client } = clientMock()
+    render(<HarnessChildBadge {...badgeProps(childProjection({ title: 'searcher' }), client)} />)
+    await waitFor(() => expect(screen.queryByText('Devin')).not.toBeNull())
+    expect(document.querySelector('[data-harness-child-source]')?.textContent).toContain(t('child.source'))
+    expect(document.querySelector('[data-harness-child-source]')?.textContent).toContain(t('child.readonly'))
+    expect(document.querySelector('[data-harness-child-source]')?.textContent).toContain('searcher')
+    expect(document.querySelector('[data-harness-child-activity]')?.textContent).toBe(
+      t('child.activity.running'),
+    )
+  })
+
+  it('returns null for sessions without the harnessChild marker', () => {
+    const { client } = clientMock()
+    const { container } = render(<HarnessChildBadge {...badgeProps(externalProjection(), client)} />)
+    expect(container.innerHTML).toBe('')
+  })
+
+  it('shows the Stop button only while cancellable and not disconnected', async () => {
+    const { client } = clientMock()
+    const { unmount } = render(<HarnessChildBadge {...badgeProps(childProjection(), client)} />)
+    expect(document.querySelector('[data-harness-child-stop]')).not.toBeNull()
+    unmount()
+    render(<HarnessChildBadge {...badgeProps(childProjection({ cancellable: false }), client)} />)
+    expect(document.querySelector('[data-harness-child-stop]')).toBeNull()
+    cleanup()
+    render(<HarnessChildBadge {...badgeProps(childProjection({ activity: 'disconnected' }), client)} />)
+    expect(document.querySelector('[data-harness-child-stop]')).toBeNull()
+  })
+
+  it('Stop calls cancelChildSession with the DSH child session id', async () => {
+    const cancelChildSession = vi.fn(async () => {})
+    const { client } = clientMock()
+    Object.assign(client, { cancelChildSession })
+    render(<HarnessChildBadge {...badgeProps(childProjection(), client)} />)
+    fireEvent.click(document.querySelector('[data-harness-child-stop]') as Element)
+    await waitFor(() => expect(cancelChildSession).toHaveBeenCalledWith(sid('harness-child-abc')))
+  })
+
+  it('a cancel refusal surfaces inline', async () => {
+    const cancelChildSession = vi.fn(async () => {
+      throw new Error('the child session did not advertise cancel')
+    })
+    const { client } = clientMock()
+    Object.assign(client, { cancelChildSession })
+    render(<HarnessChildBadge {...badgeProps(childProjection(), client)} />)
+    fireEvent.click(document.querySelector('[data-harness-child-stop]') as Element)
+    await waitFor(() => expect(document.querySelector('[data-harness-child-stop-error]')).not.toBeNull())
+    expect(document.querySelector('[data-harness-child-stop-error]')?.textContent).toContain(
+      'did not advertise cancel',
+    )
+  })
+
+  it('renders the child error inline when reported', () => {
+    const { client } = clientMock()
+    render(
+      <HarnessChildBadge
+        {...badgeProps(childProjection({ error: { message: 'child exploded', code: 'E' } }), client)}
+      />,
+    )
+    expect(document.querySelector('[data-harness-child-error]')?.textContent).toContain('child exploded')
+  })
+
+  it('labels disconnected activity', () => {
+    const { client } = clientMock()
+    render(<HarnessChildBadge {...badgeProps(childProjection({ activity: 'disconnected' }), client)} />)
+    expect(document.querySelector('[data-harness-child-activity]')?.textContent).toBe(
+      t('child.activity.disconnected'),
+    )
   })
 })

@@ -65,6 +65,15 @@ export interface TerminalContent {
   readonly terminalId: string
 }
 
+/** A reference to a session a tool call operates on; display only, never an ownership claim. */
+export interface SessionReferenceContent {
+  readonly type: 'session'
+  readonly sessionId: string
+}
+
 /** Content attached to an observed tool call. */
 export type ToolCallContent =
-  { readonly type: 'content'; readonly content: OutputContent } | DiffContent | TerminalContent
+  | { readonly type: 'content'; readonly content: OutputContent }
+  | DiffContent
+  | TerminalContent
+  | SessionReferenceContent
