@@ -451,7 +451,7 @@ export class DshIntegrationService extends Service {
    * Enable or revoke native-subagent delegation for one live external
    * session (ADR-0015 decision 3).
    *
-   * Before the first prompt, replace only the empty native session.
+   * On a blank session, save the choice and defer MCP setup to the first prompt.
    * Once history exists, only a successful turn permits lazy re-attach.
    *
    * Disable takes effect immediately: grants are revoked and the tools
@@ -472,6 +472,7 @@ export class DshIntegrationService extends Service {
     }
     const runtimeSessionId = sessionId as unknown as RuntimeSessionId
     if (!enabled) {
+      live.agent.deferToolSetup(undefined)
       await delegation.revokeAndDetach(runtimeSessionId)
       await delegation.writeAccessRecord(live.session, false)
       return { enabled: false, exposure: 'detached' }
@@ -497,11 +498,29 @@ export class DshIntegrationService extends Service {
     let transaction: Promise<void>
     try {
       transaction = live.agent.runMaintenance(async () => {
+        if (history === 'blank') {
+          await delegation.writeAccessRecord(live.session, true)
+          live.agent.deferToolSetup(async () => {
+            if (!delegation.ledgerFor(live.session).enabled) return
+            await delegation.attachAndGrant(runtimeSessionId)
+            try {
+              // Revocation may race asynchronous tool attachment.
+              if (!delegation.ledgerFor(live.session).enabled) {
+                await delegation.revokeAndDetach(runtimeSessionId)
+                return
+              }
+              await live.runtime.refreshBlankSession()
+            } catch (error) {
+              await delegation.revokeAndDetach(runtimeSessionId).catch(() => {})
+              throw error
+            }
+          })
+          return
+        }
         await delegation.attachAndGrant(runtimeSessionId)
         try {
-          if (history === 'blank') await live.runtime.refreshBlankSession()
           await delegation.writeAccessRecord(live.session, true)
-          if (history === 'completed') await live.runtime.detach()
+          await live.runtime.detach()
         } catch (error: unknown) {
           // Half-enabled is never a valid end state: the grant dies with the
           // transaction so ledger, grants and attachment never disagree.
@@ -517,7 +536,7 @@ export class DshIntegrationService extends Service {
       )
     }
     await transaction
-    return { enabled: true, exposure: history === 'blank' ? 'attached' : 'pending' }
+    return { enabled: true, exposure: 'pending' }
   }
 
   private turnHistory(session: Session): 'blank' | 'completed' | 'incomplete' {

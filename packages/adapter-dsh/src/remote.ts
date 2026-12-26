@@ -231,7 +231,7 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
   }
 
   /**
-   * Enable on a blank session by replacing its empty harness session.
+   * Save the choice on a blank session. The first prompt prepares MCP.
    * Completed sessions reattach on demand. Revocation is immediate.
    */
   @Remote('setNativeSubagents')

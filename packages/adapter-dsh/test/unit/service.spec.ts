@@ -24,6 +24,7 @@ import {
   flush,
   inboxStateOfSession,
   textMessage,
+  turnEndedEnvelope,
 } from '../support/fakes.ts'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { harnessChildDshId } from '../../src/subagents/harness-children.ts'
@@ -958,21 +959,50 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
     expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
   })
 
-  it('enables before the first turn without loading the blank session', async () => {
+  it('stays idle and only prepares tools when the first prompt arrives', async () => {
     const { env, service } = harness()
     await flush(8)
     const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
-    let refreshed = false
-    env.runtimeHandle.refreshBlankSession = async () => {
+    const refresh = vi.fn(async () => {
       expect(env.runtime.api.tools.state.grants).toHaveLength(3)
-      refreshed = true
-    }
+      expect(env.runtimeHandle.submits).toHaveLength(0)
+    })
+    env.runtimeHandle.refreshBlankSession = refresh
     expect(await service.setNativeSubagents(live.session.id, true)).toEqual({
       enabled: true,
-      exposure: 'attached',
+      exposure: 'pending',
     })
-    expect(refreshed).toBe(true)
-    expect(env.runtimeHandle.detached).toBe(0)
+    expect(env.runtime.api.tools.state.attaches).toHaveLength(0)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(env.runtimeHandle.submits).toHaveLength(0)
+    expect(live.agent.status).toBe('idle')
+    live.agent.followup(textMessage('first'))
+    await flush(6)
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(env.runtimeHandle.submits).toHaveLength(1)
+    turnEndedEnvelope(env.runtimeHandle, 'rt-turn-1')
+    await flush()
+    live.agent.followup(textMessage('second'))
+    await flush()
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(env.runtimeHandle.submits).toHaveLength(2)
+    turnEndedEnvelope(env.runtimeHandle, 'rt-turn-2')
+  })
+
+  it('cancels pending setup when disabled before the first prompt', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const refresh = vi.fn(async () => {})
+    env.runtimeHandle.refreshBlankSession = refresh
+    await service.setNativeSubagents(live.session.id, true)
+    await service.setNativeSubagents(live.session.id, false)
+    live.agent.followup(textMessage('first'))
+    await flush()
+    expect(refresh).not.toHaveBeenCalled()
+    expect(env.runtime.api.tools.state.grants).toHaveLength(0)
+    expect(env.runtimeHandle.submits).toHaveLength(1)
+    turnEndedEnvelope(env.runtimeHandle, 'rt-turn-1')
   })
 
   it('a turn that ended aborted does not count as completed', async () => {
@@ -993,7 +1023,11 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
     env.runtimeHandle.refreshBlankSession = async () => {
       throw new Error('launch failed')
     }
-    await expect(service.setNativeSubagents(live.session.id, true)).rejects.toThrow('launch failed')
+    await service.setNativeSubagents(live.session.id, true)
+    live.agent.followup(textMessage('first'))
+    await live.agent.whenIdle()
+    expect(env.runtimeHandle.submits).toHaveLength(0)
+    expect(live.session.ownEvents().filter((event) => event.type === 'turn/end')).toHaveLength(1)
     expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
     expect(env.runtimeHandle.detached).toBe(0)
   })

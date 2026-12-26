@@ -657,10 +657,14 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     const ctx = hosts[0]!.ctx
     const remote = externalRemote(ctx)
     const { sessionId } = await remote.createExternalSession({ agentId: AGENT_OFF, cwd: workdir }, sig())
+    const before = readMcpLog().length
     await expect(remote.setNativeSubagents({ sessionId, enabled: true }, sig())).resolves.toMatchObject({
       enabled: true,
-      exposure: 'attached',
+      exposure: 'pending',
     })
+    const blank = await readAllEvents(ctx, sessionController(ctx), sessionId)
+    expect(blank.some((event) => event.type === 'turn/start' || event.type === 'user/message')).toBe(false)
+    expect(readMcpLog().slice(before)).toEqual([])
     const events = await promptAndWait(ctx, sessionId, 'req-blank-toggle', 'status please')
     expect(lastTurnEndKind(events)).toBe('completed')
     expect(outputText(events)).toContain('dsh_subagent_start')

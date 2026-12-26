@@ -575,9 +575,15 @@ describe('ExternalAgent model, options and maintenance', () => {
   })
 
   it('runMaintenance executes while idle and rejects during a turn', async () => {
-    const { agent, runtime } = harness()
+    const { host, agent, runtime } = harness()
+    const statuses: string[] = []
+    host.ctx.on('agent/status', (payload: { status: string }) => {
+      statuses.push(payload.status)
+    })
     await expect(agent.runMaintenance(async () => 'done')).resolves.toBe('done')
+    expect(statuses).toEqual([])
     agent.followup(textMessage('busy'))
+    expect(statuses).toEqual(['running'])
     await flush()
     expect(() => agent.runMaintenance(async () => 'nope')).toThrowError(/cannot run maintenance/)
     turnEndedEnvelope(runtime, 'rt-turn-1')

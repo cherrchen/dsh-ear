@@ -111,7 +111,7 @@ export interface ExternalAgentRuntimeClient {
   /** Cancel one harness-owned child session's foreground work (ADR-0016). */
   cancelChildSession(sessionId: string, signal?: AbortSignal): Promise<void>
   /**
-   * Enable on a blank session by replacing its empty harness session.
+   * Save the choice on a blank session. The first prompt prepares MCP.
    * Completed sessions reattach on demand. Revocation is immediate.
    */
   setNativeSubagents(

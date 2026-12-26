@@ -143,6 +143,7 @@ export class ExternalAgent implements Agent {
   private phase: 'idle' | 'running' = 'idle'
   private nextTurnNumber: number
   private driver: Promise<void> | undefined
+  private pendingToolSetup: (() => Promise<void>) | undefined
   private maintenance:
     | { readonly promise: Promise<unknown>; readonly settled: Promise<void>; readonly abort: AbortController }
     | undefined
@@ -380,6 +381,11 @@ export class ExternalAgent implements Agent {
     })
   }
 
+  /** Replace or cancel the setup reserved for the next actual submission. */
+  deferToolSetup(setup: (() => Promise<void>) | undefined): void {
+    this.pendingToolSetup = setup
+  }
+
   runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
     this.assertAlive()
     if (this.phase !== 'idle' || this.maintenance !== undefined || this.handoffInFlight) {
@@ -396,7 +402,9 @@ export class ExternalAgent implements Agent {
       } finally {
         this.maintenance = undefined
         resolveSettled()
-        this.wake()
+        // A real send already woke the driver, which waits on settled.
+        // Waking here would mark an untouched Hero session as running.
+        this.checkIdle()
       }
     })()
     this.maintenance = { promise, settled, abort }
@@ -740,6 +748,17 @@ export class ExternalAgent implements Agent {
             { surfaceOp: 'append' },
           ])
           this.session.append(inputs)
+        }
+        // Only after the step has claimed real input. A failed setup ends
+        // this turn once, without requeueing or silently omitting tools.
+        const setup = this.pendingToolSetup
+        if (setup !== undefined) {
+          await setup()
+          if (this.pendingToolSetup === setup) this.pendingToolSetup = undefined
+          if (this.pendingCancelCause !== undefined || this.disposing) {
+            await close({ kind: 'aborted', reason: this.takeCancelCause() ?? { kind: 'user' } })
+            return
+          }
         }
         const receipt = await this.deps.runtime.submit(input, { mode: 'queue' })
         receiptTurnId = receipt.turnId
