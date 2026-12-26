@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Fixed a `domain 'dsh_ear' is closed` error when starting a new chat in a workspace with a blank session after reloading the plugin.
 - The model picker no longer briefly reverts to the default model when switching from a native model to an external harness model.
 - A failed switch rolls the model back once and shows the reason above the composer. Previously it was only logged.
 - You can send messages again after switching back to a native model during a second attempt to open an external model from the same blank session.

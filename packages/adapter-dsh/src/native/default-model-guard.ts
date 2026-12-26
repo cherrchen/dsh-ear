@@ -17,6 +17,7 @@
  */
 
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
+import { installServiceGuard } from '../lifecycle/service-guard.ts'
 
 /** The default-model service slice this guard intercepts. */
 interface DefaultModelService {
@@ -42,7 +43,6 @@ export function installDefaultModelGuard(
   const defaults = host.get('agentDefaultModel') as DefaultModelService | undefined
   if (defaults === undefined || typeof defaults.saveSelection !== 'function') return () => {}
   const original = defaults.saveSelection
-  const own = Object.getOwnPropertyDescriptor(defaults, 'saveSelection')
   const guarded = function guardedSaveSelection(
     this: DefaultModelService,
     selection: ModelSelection,
@@ -53,10 +53,5 @@ export function installDefaultModelGuard(
     if (isVirtual(selection)) return Promise.resolve()
     return original.call(this, selection)
   }
-  defaults.saveSelection = guarded
-  return () => {
-    if (defaults.saveSelection !== guarded) return
-    if (own) Object.defineProperty(defaults, 'saveSelection', own)
-    else Reflect.deleteProperty(defaults, 'saveSelection')
-  }
+  return installServiceGuard(defaults, 'saveSelection', guarded)
 }

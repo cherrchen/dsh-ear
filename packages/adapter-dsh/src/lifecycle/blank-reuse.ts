@@ -1,5 +1,6 @@
 import type { RuntimeSessionId } from '@dsh-ear/contracts'
 import type { BindingStore } from '@dsh-ear/core'
+import { installServiceGuard } from './service-guard.ts'
 
 interface CreateRequest {
   readonly sessionId?: string
@@ -25,7 +26,6 @@ export function installBlankReuseGuard(
   const controller = host.get('sessionController') as SessionController | undefined
   if (typeof controller?.create !== 'function') return () => {}
   const original = controller.create
-  const own = Object.getOwnPropertyDescriptor(controller, 'create')
   const guarded = async function (this: SessionController, request: CreateRequest) {
     if (request.sessionId !== undefined) {
       const binding = await bindings.get(request.sessionId as RuntimeSessionId)
@@ -36,10 +36,5 @@ export function installBlankReuseGuard(
     }
     return original.call(this, request)
   }
-  controller.create = guarded
-  return () => {
-    if (controller.create !== guarded) return
-    if (own) Object.defineProperty(controller, 'create', own)
-    else Reflect.deleteProperty(controller, 'create')
-  }
+  return installServiceGuard(controller, 'create', guarded)
 }
