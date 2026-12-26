@@ -21,6 +21,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { NativeSubagentDelegation, DELEGATION_TOOL_NAMES } from '../../src/subagents/delegation.ts'
 import type { SubagentsFace } from '../../src/subagents/delegation.ts'
+import { DELEGATION_MESSAGE_CAP, DelegationLedger } from '../../src/subagents/ledger.ts'
 import { ExternalAgent } from '../../src/agent/external-agent.ts'
 import { createFakeCordisContext, flush } from '../support/fakes.ts'
 
@@ -640,6 +641,23 @@ describe('dsh_subagent_status', () => {
     expect((first.messages as { text: string }[]).map((message) => message.text)).toEqual(['hello lead'])
     const second = jsonOf(await harness.invoke(DELEGATION_TOOL_NAMES.status, { id: childId }))
     expect(second.messages).toBeUndefined()
+  })
+
+  it('preserves truncation at the message boundary in live status and the cold fold', async () => {
+    const h = createHarness()
+    await enable(h)
+    const view = jsonOf(await h.invoke(DELEGATION_TOOL_NAMES.start, { description: 'd', prompt: 'p' }))
+    const id = view.id as string
+    const limit = 'x'.repeat(DELEGATION_MESSAGE_CAP)
+    for (const text of [limit, limit + '!']) {
+      h.delegation.acceptSubagentMessage(h.session, id, 'agent-message', text)
+    }
+    await flush()
+    const status = jsonOf(await h.invoke(DELEGATION_TOOL_NAMES.status, { id }))
+    expect(status.messages).toEqual([{ text: limit }, { text: limit, truncated: true }])
+    const cold = DelegationLedger.fold(h.session).get(id)
+    expect(cold?.messages.map(({ truncated }) => truncated)).toEqual([false, true])
+    expect(cold?.messages[1]?.text).toBe(limit)
   })
 
   it('a waiting status call wakes on a new child message', async () => {

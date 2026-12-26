@@ -144,6 +144,28 @@ describe('HarnessChildrenProjector materialization', () => {
     expect(meta.delegationDepth).toBe(1)
   })
 
+  it('clears stale approval labels, snapshot metadata and inherited cwd', async () => {
+    const { env, projector } = setup()
+    projector.handleEvent(
+      envelope(snapshot({ id: 'c1', title: 'old title', description: 'old description', cwd: '/old' })),
+    )
+    await flush(10)
+    expect(projector.childTitle('c1')).toBe('old title')
+    projector.handleEvent(envelope(snapshot({ id: 'c1' })))
+    projector.handleEvent(envelope(snapshot({ id: 'nested', parentId: brandId('c1') })))
+    await flush(20)
+    expect(projector.childTitle('c1')).toBeUndefined()
+    const { data } = childData(env, 'root-session', 'c1')
+    const last = eventsOfType(data!, 'plugin:dsh-ear/child').at(-1)?.data
+    expect(last).toMatchObject({ kind: 'snapshot' })
+    expect(last).not.toHaveProperty('title')
+    expect(last).not.toHaveProperty('description')
+    const nested = env.sessionData.created.find(
+      (item) => item.id === harnessChildDshId('root-session', 'nested'),
+    )
+    expect(nested?.meta).toMatchObject({ cwd: '/root-cwd' })
+  })
+
   it('inherits cwd from the root when the child reports none', async () => {
     const { env, projector } = setup()
     projector.handleEvent(envelope(snapshot({ id: 'c1' })))

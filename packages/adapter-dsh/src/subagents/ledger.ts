@@ -172,7 +172,11 @@ export class DelegationLedger {
         const task = this.tasks.get(record.childId)
         if (task === undefined) return
         const capped = capDelegationText(record.text, DELEGATION_MESSAGE_CAP)
-        task.messages.push({ text: capped.text, truncated: capped.truncated, read: false })
+        task.messages.push({
+          text: capped.text,
+          truncated: record.truncated === true || capped.truncated,
+          read: false,
+        })
         return
       }
     }

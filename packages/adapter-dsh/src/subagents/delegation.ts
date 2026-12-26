@@ -381,7 +381,12 @@ export class NativeSubagentDelegation {
       const capped = capDelegationText(text, DELEGATION_MESSAGE_CAP)
       void this.record(
         session,
-        { kind: 'message', childId: senderChildId, text: capped.text },
+        {
+          kind: 'message',
+          childId: senderChildId,
+          text: capped.text,
+          ...(capped.truncated ? { truncated: true } : {}),
+        },
         'best-effort',
       ).catch(() => {})
       return true

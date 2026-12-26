@@ -193,7 +193,12 @@ export type ExternalDelegationRecord =
       readonly diagnostic?: string
     }
   | { readonly kind: 'failed'; readonly childId: string; readonly error: string; readonly code?: string }
-  | { readonly kind: 'message'; readonly childId: string; readonly text: string }
+  | {
+      readonly kind: 'message'
+      readonly childId: string
+      readonly text: string
+      readonly truncated?: boolean
+    }
 
 /**
  * The binding snapshot carried by the ownership marker. Ids are plain

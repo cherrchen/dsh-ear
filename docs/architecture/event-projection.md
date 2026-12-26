@@ -52,8 +52,8 @@ Runtime 事件词表的真源是 `packages/contracts/src/events.ts`。DSH 侧的
 
 子会话记录（[两条调用链](./dsh-integration.md#85-子-agent-的两个方向)）：
 
-- `delegation` 只写入外部父会话；`access` 决定 `nativeSubagents.enabled`，任务票据、消息和结果由委派账本读取。DSH 原生子会话的执行记录仍由 DSH 生成。
-- `child-session.updated` 在只读投影会话中写 `child` 所有权标记及快照，形成 `harnessChild`，不设置 `isExternal`。加载时的历史不授权取消；已有 DSH 历史不重复写入。
+- `delegation` 只写入外部父会话；`access` 决定 `nativeSubagents.enabled`，任务票据、消息和结果由委派账本读取。子智能体发给父会话的单条消息最多保留 8,000 个 UTF-16 码元，超限时在日志和状态查询中标记 `truncated: true`。恢复时兼容旧记录，已截短但未保存标记的历史消息无法补判。DSH 原生子会话的执行记录仍由 DSH 生成。
+- `child-session.updated` 在只读投影会话中写 `child` 所有权标记及快照，形成 `harnessChild`，不设置 `isExternal`。ACP 适配器先应用增量补丁，DSH 再以完整快照覆盖标题、描述和工作目录，允许清空旧值。加载历史不授权取消。首次发现的子会话按序导入本轮全部历史；冷恢复根据已有目录判断，同进程重连在断开时按子会话排队标记，均跳过已有历史，继续记录实时输出。
 - `child-session.event` 按子会话独立写入。`session.message` 在所属会话写 `output`，以 `messageId` 合并全量替换和追加片段，显示为 `external-session-message`，不进入用户输入队列。
 - `promotion` 可携带 `promotionError` 的原因；失败先回滚再写错误，下一次选择清除错误。
 

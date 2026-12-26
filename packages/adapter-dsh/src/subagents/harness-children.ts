@@ -235,9 +235,10 @@ export class HarnessChildrenProjector {
 
   /** Snapshot field updates, applied strictly inside the serialization chain. */
   private applySnapshotFields(entry: ChildState, snapshot: ChildSessionSnapshot): void {
-    if (snapshot.title !== undefined) entry.title = snapshot.title
-    if (snapshot.description !== undefined) entry.description = snapshot.description
-    if (snapshot.cwd !== undefined) entry.cwd = snapshot.cwd
+    // ACP has already merged the patch. Missing snapshot fields were cleared.
+    entry.title = snapshot.title
+    entry.description = snapshot.description
+    entry.cwd = snapshot.cwd
     entry.activity = snapshot.activity
     entry.stopReason = snapshot.stopReason
     entry.error = snapshot.error
