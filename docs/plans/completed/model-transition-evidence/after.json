@@ -1,0 +1,44 @@
+{
+  "expected": ["scripted/plain", "devin/swe-2-high"],
+  "labels": ["scripted/plain", "devin/swe-2-high"],
+  "runs": [
+    {
+      "at": 1798265788037,
+      "model": "scripted/plain",
+      "editors": 1,
+      "frames": 11
+    },
+    {
+      "at": 1798265788211,
+      "model": "devin/swe-2-high",
+      "editors": 1,
+      "frames": 72
+    }
+  ],
+  "events": [
+    {
+      "at": 1798265788187,
+      "sessionId": "session-9e01a430-09c2-4a47-87b1-ab70835a494e",
+      "type": "model/selection",
+      "value": "devin/swe-2-high"
+    },
+    {
+      "at": 1798265788403,
+      "sessionId": "external-7173a376-b5b0-4e07-a542-5d9a4a27fb49",
+      "type": "model/selection",
+      "value": "devin/swe-2-high"
+    },
+    {
+      "at": 1798265788417,
+      "sessionId": "session-9e01a430-09c2-4a47-87b1-ab70835a494e",
+      "type": "plugin:dsh-ear/promotion",
+      "value": "{\"sessionId\":\"external-7173a376-b5b0-4e07-a542-5d9a4a27fb49\",\"agentDefinitionId\":\"devin\",\"model\":\"swe-2-high\"}"
+    },
+    {
+      "at": 1798265788445,
+      "sessionId": "session-9e01a430-09c2-4a47-87b1-ab70835a494e",
+      "type": "model/selection",
+      "value": "scripted/plain"
+    }
+  ]
+}

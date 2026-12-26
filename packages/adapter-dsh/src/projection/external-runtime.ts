@@ -64,6 +64,20 @@ export const externalAgentRuntimeProjectionSchema = z.object({
   promotedSessionId: z.string().optional(),
   handoffSessionId: z.string().optional(),
   handoffError: z.string().optional(),
+  promotionError: z.string().optional(),
+  nativeSubagents: z.object({ enabled: z.boolean() }).optional(),
+  harnessChild: z
+    .object({
+      externalSessionId: z.string(),
+      agentDefinitionId: z.string(),
+      activity: z.enum(['running', 'requires-action', 'idle', 'unknown', 'unconfirmed', 'disconnected']),
+      stopReason: z.string().optional(),
+      error: z.custom<{ message: string; code?: string }>().optional(),
+      description: z.string().optional(),
+      title: z.string().optional(),
+      cancellable: z.boolean(),
+    })
+    .optional(),
 }) as unknown as z.ZodType<ExternalAgentRuntimeProjection>
 
 const EMPTY: ExternalAgentRuntimeProjection = Object.freeze({
@@ -85,6 +99,8 @@ type RecordKind =
   | 'output'
   | 'promotion'
   | 'handoff'
+  | 'delegation'
+  | 'child'
 
 function recordKindOf(event: SessionEvent): RecordKind | undefined {
   if (event.ignorable !== true) return undefined
@@ -101,6 +117,8 @@ function recordKindOf(event: SessionEvent): RecordKind | undefined {
     case 'output':
     case 'promotion':
     case 'handoff':
+    case 'delegation':
+    case 'child':
       return kind
     default:
       return undefined
@@ -118,6 +136,22 @@ interface EventRecord {
   readonly sessionId?: string
   /** Handoff failure text, when the target session could not be created. */
   readonly error?: string
+  /** Delegation record discriminants the fold consumes. */
+  readonly kind?: string
+  readonly enabled?: boolean
+}
+
+/** Harness-child record payload view (ADR-0016); the union is owned by the writer. */
+interface ChildRecordData {
+  readonly kind?: string
+  readonly externalSessionId?: string
+  readonly agentDefinitionId?: string
+  readonly activity?: 'running' | 'requires-action' | 'idle' | 'unknown' | 'unconfirmed' | 'disconnected'
+  readonly stopReason?: string
+  readonly error?: { readonly message: string; readonly code?: string }
+  readonly cancellable?: boolean
+  readonly title?: string
+  readonly description?: string
 }
 
 function pendingOf(request: PermissionRequest): ExternalPendingPermission {
@@ -199,17 +233,81 @@ function foldRecord(
       }
     }
     case 'promotion': {
+      if (record.error !== undefined && record.error !== '') {
+        return state.promotionError === record.error ? state : { ...state, promotionError: record.error }
+      }
       const promoted = record.sessionId
-      if (promoted === undefined || promoted === '' || state.promotedSessionId === promoted) return state
-      return { ...state, promotedSessionId: promoted }
+      if (promoted === undefined || promoted === '') return state
+      // A successful promotion retires the failure text of an earlier attempt.
+      const { promotionError: _cleared, ...rest } = state
+      if (state.promotedSessionId === promoted && state.promotionError === undefined) return state
+      return { ...rest, promotedSessionId: promoted }
     }
     case 'handoff': {
       if (record.error !== undefined && record.error !== '') {
         return state.handoffError === record.error ? state : { ...state, handoffError: record.error }
       }
       const target = record.sessionId
-      if (target === undefined || target === '' || state.handoffSessionId === target) return state
-      return { ...state, handoffSessionId: target }
+      if (target === undefined || target === '') return state
+      // A successful handoff retires the failure text of an earlier attempt.
+      const { handoffError: _cleared, ...rest } = state
+      if (state.handoffSessionId === target && state.handoffError === undefined) return state
+      return { ...rest, handoffSessionId: target }
+    }
+    case 'delegation': {
+      // Only access records touch the wire view: the client needs the
+      // session's current delegation state for the modal switch, nothing
+      // more. Task traffic stays in the ledger and the child pages.
+      if (record.kind !== 'access') return state
+      const enabled = record.enabled === true
+      if (state.nativeSubagents?.enabled === enabled) return state
+      return { ...state, nativeSubagents: { enabled } }
+    }
+    case 'child': {
+      // ADR-0016: the marker establishes identity; each snapshot refreshes
+      // the activity view. `isExternal` deliberately stays false — a harness
+      // child is a read-only projection, not a runtime-driven session.
+      const child = data as ChildRecordData | undefined
+      if (child?.kind === 'marker') {
+        const externalSessionId = child.externalSessionId
+        const agentDefinitionId = child.agentDefinitionId
+        if (externalSessionId === undefined || agentDefinitionId === undefined) return state
+        const existing = state.harnessChild
+        if (existing !== undefined && existing.externalSessionId === externalSessionId) return state
+        return {
+          ...state,
+          harnessChild: {
+            externalSessionId,
+            agentDefinitionId,
+            activity: 'unconfirmed',
+            cancellable: false,
+          },
+        }
+      }
+      if (child?.kind !== 'snapshot') return state
+      const existing = state.harnessChild
+      if (existing === undefined || child.activity === undefined) return state
+      const next: NonNullable<ExternalAgentRuntimeProjection['harnessChild']> = {
+        externalSessionId: existing.externalSessionId,
+        agentDefinitionId: existing.agentDefinitionId,
+        activity: child.activity,
+        cancellable: child.cancellable === true,
+        ...(child.stopReason === undefined ? {} : { stopReason: child.stopReason }),
+        ...(child.error === undefined ? {} : { error: child.error }),
+        ...(child.title === undefined ? {} : { title: child.title }),
+        ...(child.description === undefined ? {} : { description: child.description }),
+      }
+      if (
+        existing.activity === next.activity &&
+        existing.cancellable === next.cancellable &&
+        existing.stopReason === next.stopReason &&
+        existing.title === next.title &&
+        existing.description === next.description &&
+        existing.error === next.error
+      ) {
+        return state
+      }
+      return { ...state, harnessChild: next }
     }
     case 'turn': {
       const event = record.event
@@ -263,11 +361,19 @@ export const externalAgentRuntimeProjectionDefinition = {
       const next = state.pendingApprovals.filter((entry) => entry !== id)
       return next.length === state.pendingApprovals.length ? state : { ...state, pendingApprovals: next }
     }
+    if (event.type === 'model/selection') {
+      // A newer pick supersedes any switch failure: the rollback lands BEFORE
+      // the failure record, so whatever selection arrives later than the
+      // record is always a fresh user action.
+      if (state.handoffError === undefined && state.promotionError === undefined) return state
+      const { handoffError: _handoff, promotionError: _promotion, ...rest } = state
+      return rest
+    }
     return state
   },
   wire: {
     viewSchema: externalAgentRuntimeProjectionSchema,
     view: (state: ExternalAgentRuntimeProjection) => state,
   },
-  stateVersion: 1,
+  stateVersion: 2,
 } satisfies ProjectionDefinition<'externalAgentRuntime', ExternalAgentRuntimeProjection>

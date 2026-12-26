@@ -66,6 +66,12 @@ export interface SessionCapabilities {
    * (ACP `systemPrompt` in `append` mode). Absent means never negotiated.
    */
   readonly systemPromptAppend?: Capability
+  /**
+   * The harness exposes child sessions it owns (ADR-0016). Absent until a
+   * real live child announcement was observed — never claimed from negotiation
+   * alone, since the protocol defines no agent capability for it.
+   */
+  readonly childSessions?: Capability
 }
 
 /** Capabilities of one connected external harness. */

@@ -27,6 +27,7 @@ import type {
   AgentDefinitionId,
   ExternalAgentRuntimeApi,
   RuntimeBinding,
+  RuntimeEventEnvelope,
   RuntimeSessionHandle,
   RuntimeSessionId,
 } from '@dsh-ear/contracts'
@@ -34,6 +35,7 @@ import { ExternalAgent } from '../agent/external-agent.ts'
 import type { InboxProjectionState } from '../agent/inbox.ts'
 import { applyHarnessSelection } from '../agent/harness-selection.ts'
 import { SessionRecordWriter } from '../persistence/plugin-records.ts'
+import { HarnessChildrenProjector } from '../subagents/harness-children.ts'
 import type { OpenedBindingStore } from '../persistence/binding-store.ts'
 
 /** Host services the transactions need, resolved once by the owning service. */
@@ -57,6 +59,29 @@ export interface LifecycleDeps {
    * unsupported.
    */
   readonly handoff?: (selection: ModelSelection, cwd: string | undefined) => Promise<string>
+  /**
+   * Native-subagent delegation wiring (ADR-0015). Absent disables every
+   * delegation concern: no inbound hook, no drain, no re-grant on resume.
+   */
+  readonly delegation?: {
+    /** Pull-only inbound hook handed to every ExternalAgent. */
+    readonly onSubagentMessage: (
+      session: Session,
+      senderChildId: string,
+      kind: 'agent-message' | 'subagent-settled',
+      text: string,
+      stopReason?: string,
+    ) => boolean
+    /** Drain descendants before agent disposal; failures are contained inside. */
+    readonly drain: (agent: ExternalAgent) => Promise<void>
+    /** Release the live ledger after all agent activity has stopped. */
+    readonly release: (id: SessionId) => Promise<void>
+    /**
+     * Re-attach and re-grant the delegation tools for a resumed session whose
+     * latest access record is enabled; runs BEFORE the lazy first attach.
+     */
+    readonly restoreAccess: (session: Session) => Promise<void>
+  }
 }
 
 /** A fully published external agent plus its ordered teardown. */
@@ -65,7 +90,9 @@ export interface LiveExternalAgent {
   readonly session: Session
   readonly runtime: RuntimeSessionHandle
   readonly binding: RuntimeBinding
-  /** Ordered teardown: agent → scope → Session data close → registries. */
+  /** Harness-owned child projection tree (ADR-0016). */
+  readonly children: HarnessChildrenProjector
+  /** Ordered teardown: children → agent → scope → Session data close → registries. */
   dispose(): Promise<void>
 }
 
@@ -92,6 +119,43 @@ export function mintExternalSessionId(): SessionId {
 }
 
 /**
+ * Child announcements can precede the create response. Keep just the child
+ * stream and connection boundaries until the parent accepts catalog writes.
+ * A partial stream cannot be projected safely, so overflow rejects creation.
+ */
+class PendingChildEvents {
+  private readonly events: RuntimeEventEnvelope[] = []
+  private unsubscribe: (() => void) | undefined
+  private overflow = false
+
+  readonly observe = (subscribe: RuntimeSessionHandle['subscribe']): void => {
+    this.unsubscribe = subscribe((envelope) => {
+      const type = envelope.event.type
+      if (type !== 'child-session.updated' && type !== 'child-session.event' && type !== 'session.state')
+        return
+      if (this.events.length >= 1024) {
+        this.overflow = true
+        return
+      }
+      this.events.push(envelope)
+    })
+  }
+
+  flush(projector: HarnessChildrenProjector): void {
+    if (this.overflow)
+      throw new RuntimeError('RUNTIME_FAILED', 'child event buffer overflow during session creation')
+    for (const envelope of this.events) projector.handleEvent(envelope)
+    this[Symbol.dispose]()
+  }
+
+  [Symbol.dispose](): void {
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
+    this.events.length = 0
+  }
+}
+
+/**
  * Create one external session end-to-end: runtime session first (no DSH side
  * effects), then the DSH publication transaction. Any failure after the
  * runtime create closes the runtime session (binding → `closed`).
@@ -104,14 +168,23 @@ export async function createExternalSession(
     sessionId?: SessionId
     /** Virtual model selection the user picked in the native picker. */
     modelSelection?: ModelSelection
+    /**
+     * Tool preparation hook threaded into `runtime.createSession` — runs
+     * before the native session RPC so contributed tools are exposed at
+     * session creation (ADR-0015 delegation opt-in).
+     */
+    prepareTools?: (sessionId: RuntimeSessionId) => Promise<void>
   },
 ): Promise<LiveExternalAgent> {
   const sessionId = request.sessionId ?? mintExternalSessionId()
+  using pending = new PendingChildEvents()
   const runtime = await deps.runtime.createSession({
+    prepareEvents: pending.observe,
     agentId: request.agentId,
     cwd: request.cwd,
     sessionId: sessionId as unknown as RuntimeSessionId,
     host: { kind: 'dsh', ref: sessionId },
+    ...(request.prepareTools === undefined ? {} : { prepareTools: request.prepareTools }),
   })
   if (request.modelSelection !== undefined) {
     // The harness owns the actual model/effort vocabulary: write the user's
@@ -127,6 +200,7 @@ export async function createExternalSession(
   }
   try {
     return await publishCreated(deps, {
+      pending,
       sessionId,
       cwd: request.cwd,
       runtime,
@@ -145,6 +219,7 @@ async function publishCreated(
     sessionId: SessionId
     cwd: string
     runtime: RuntimeSessionHandle
+    pending: PendingChildEvents
     agentId: AgentDefinitionId
     modelSelection?: ModelSelection
   },
@@ -167,6 +242,7 @@ async function publishCreated(
     data,
     runtime: request.runtime,
     source: 'startup',
+    pending: request.pending,
     agentDefinitionId: request.agentId,
     binding,
     ...(request.modelSelection === undefined
@@ -201,6 +277,8 @@ export async function resumeExternalSession(
   const runtime = await deps.runtime.resumeSession(sessionId as unknown as RuntimeSessionId, {
     attach: 'lazy',
   })
+  using pending = new PendingChildEvents()
+  pending.observe((listener) => runtime.subscribe(listener))
   if (deps.hostCtx.get('sessionPersistence') === undefined) {
     await runtime.detach().catch(() => {})
     throw new Error(`cannot resume external session "${sessionId}": session persistence is not configured`)
@@ -217,15 +295,34 @@ export async function resumeExternalSession(
     const owned = data
     data = undefined
     handedOff = true
-    return await initialize(deps, {
+    const live = await initialize(deps, {
       session: preparation.session,
       data: owned,
       runtime,
       source: 'resume',
+      pending,
       agentDefinitionId: binding.agentDefinitionId,
       binding,
       ...(selection === undefined ? {} : { modelSelection: selection }),
     })
+    // Delegation access survives restarts through the session's own ledger:
+    // when the latest access record is enabled, the tools re-attach and
+    // re-grant here — before the first input triggers the lazy re-attach,
+    // so the harness learns them at session/load (ADR-0015 decision 3).
+    // Contained: a re-grant failure must not reject the resume of an
+    // already-published agent — the session simply comes back without the
+    // delegation tools and the next toggle/access write can retry.
+    if (deps.delegation !== undefined) {
+      try {
+        await deps.delegation.restoreAccess(live.session)
+      } catch (error: unknown) {
+        deps.hostCtx.logger.warn(
+          `external session "${live.session.id}" delegation access restore failed; ` +
+            `resuming without the delegation tools: ${String(error)}`,
+        )
+      }
+    }
+    return live
   } catch (error: unknown) {
     if (!handedOff) {
       await data?.close().catch(() => {})
@@ -241,6 +338,7 @@ interface InitializeOptions {
   readonly session: Session
   readonly data: SessionData
   readonly runtime: RuntimeSessionHandle
+  readonly pending: PendingChildEvents
   readonly source: SessionStartSource
   readonly agentDefinitionId: AgentDefinitionId
   readonly binding: RuntimeBinding
@@ -270,6 +368,18 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
   let detachSession: (() => void) | undefined
   let detachAgent: (() => void) | undefined
   let scope: Scope | undefined
+  // The harness-children projector (ADR-0016) is fed from the same runtime
+  // stream as the agent but owns every child-scoped fact; parent recording
+  // is untouched. It materializes before the agent so the approval bridge
+  // can name child titles in its ask reasons.
+  const projector = new HarnessChildrenProjector({
+    hostCtx: deps.hostCtx,
+    rootSession: session,
+    agentDefinitionId: options.agentDefinitionId,
+    sessions: deps.sessions,
+    sessionData: deps.sessionData,
+  })
+  let unsubscribeProjector: () => void
   try {
     const lastTurn = deps.agents.turnBoundaryOf(session).lastTurn
     const records = new SessionRecordWriter(session, undefined, (error) => {
@@ -286,6 +396,17 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
       ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
       ...(deps.declaredModels === undefined ? {} : { declaredModels: deps.declaredModels }),
       ...(deps.handoff === undefined ? {} : { handoff: deps.handoff }),
+      childTitle: (childSessionId) => projector.childTitle(childSessionId),
+      ...(deps.delegation === undefined
+        ? {}
+        : {
+            onSubagentMessage: (
+              senderChildId: string,
+              kind: 'agent-message' | 'subagent-settled',
+              text: string,
+              stopReason?: string,
+            ) => deps.delegation?.onSubagentMessage(session, senderChildId, kind, text, stopReason) === true,
+          }),
     })
     scope = agent.agentScope
     // Constructor seed and restore markers must reach storage before store
@@ -313,9 +434,16 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     // emit the event itself on first input. Only non-empty sets record.
     const advertised = options.runtime.configOptions()
     if (advertised.length > 0) records.writeConfigOptions(advertised)
+    // Crash repair (ADR-0016): children still active when the previous host
+    // died are marked disconnected; replayed history is never re-recorded.
+    if (source === 'resume') await projector.repairAfterResume()
+    // Switch subscriptions synchronously after publication and crash repair.
+    options.pending.flush(projector)
+    unsubscribeProjector = runtime.subscribe((envelope) => projector.handleEvent(envelope))
   } catch (error: unknown) {
     // Reverse rollback: agent quiescence (including runtime detach) →
     // scope → Session data close → registries.
+    await projector.dispose().catch(() => {})
     if (agent === undefined) await runtime.detach().catch(() => {})
     else await agent.dispose().catch(() => {})
     await scope?.dispose().catch(() => {})
@@ -337,18 +465,31 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
     session,
     runtime,
     binding: options.binding,
+    children: projector,
     async dispose(): Promise<void> {
-      await agent.dispose()
+      // Harness-owned children close leaf-first BEFORE the parent's teardown
+      // (ADR-0016): the projector's dispose also serves as the disconnect
+      // trigger for still-active children.
+      unsubscribeProjector()
+      await projector.dispose()
+      // Descendants drain BEFORE the agent's own teardown: a disposed parent
+      // cannot be the ancestor authority of a live child, and the drain's
+      // interrupt admission needs the exact live agent (ADR-0015 decision 8).
+      if (deps.delegation !== undefined) await deps.delegation.drain(agent)
       try {
-        await scope?.dispose()
+        await agent.dispose().finally(() => deps.delegation?.release(session.id))
       } finally {
         try {
-          await data.close()
+          await scope?.dispose()
         } finally {
           try {
-            detachAgent?.()
+            await data.close()
           } finally {
-            detachSession?.()
+            try {
+              detachAgent?.()
+            } finally {
+              detachSession?.()
+            }
           }
         }
       }

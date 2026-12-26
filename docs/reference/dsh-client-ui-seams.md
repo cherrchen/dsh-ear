@@ -51,7 +51,7 @@
   2. `declare module '@deepseek-ai/dsh-client-ui-chat/client' { interface ChatNodeDataMap { 'command-input': GoalCommandInputData } }`（同文件 `:16-21`）；
   3. `ctx.uiConversation.events.register(goalCommandInputDefinition)`（`dsh-client-ui-goal@0.3.0-rc.4:src/client/index.ts` apply 内）；
   4. `ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({name:'conversation.chat.node', key:'command-input', locale:NS}, GoalCommandInputView))`（同文件）。
-- **本插件的同构实现**：`packages/plugin/src/client/nodes.ts` 用同一链路注册五个 kind（`external-message/-reasoning/-tool/-plan/-notice`），`ChatNodeDataMap` 合并在 nodes.ts:123-136；渲染器经 keyed slot 注册（`packages/plugin/src/client/index.ts` apply）。`externalNode` 构造器镜像原生 `chatNode` helper，`groupTree:'turn'` 控制是否留在 turn-process 折叠之外。
+- **本插件的同构实现**：`packages/plugin/src/client/nodes.ts` 用同一链路注册六个 kind（`external-message/-reasoning/-tool/-plan/-notice/-session-message`），`ChatNodeDataMap` 合并在 nodes.ts；渲染器经 keyed slot 注册（`packages/plugin/src/client/index.ts` apply）。`externalNode` 构造器镜像原生 `chatNode` helper，`groupTree:'turn'` 控制是否留在 turn-process 折叠之外。
 
 ### 1.5 plugin record 的流向结论（关键事实）
 
@@ -172,7 +172,7 @@
 - 0.3.0 起模型选择客户端重构为 **`ModelDirectoryResolver`（`ctx.modelDirectories`）**（`dsh-client-ui-model-selection@0.3.0-rc.4:src/client/service.ts:37`；`directoryFor(sessionId)` `:67-98`）——**/model 弹层与 composer seat 两个入口共享同一 per-session directory**（index.ts 头注释）：合并 Host `models/catalog`（settings controller 的 `models` namespace）与 Session 的持久 model-selection 投影，提交走同一会话的 Remote `selectModel`；`select` 用 generation 计数防止陈旧响应覆写（`directory.ts`）。
 - composer seat `conversation.input.model`（single,session）由 `dsh-client-ui-model-selection` 注册（`src/client/index.ts` apply 末尾），children：**`conversation.input.model.label`**（single inline）、**`conversation.input.model.options`**（list）、**`conversation.input.model.pane`**（**keyed，rc.4 新增**——detail pane 位）。
 - `available = modelSelectable(sessions.subagentAddress(sessionId))`——普通 Session 与 `continuable` subagent 可用；外部会话是根会话 → **`available=true`，选择器照常显示**。
-- **菜单 pane 机制（`ModelSelect.tsx`）**：`pane` 状态分 `root/model/effort/detail`（`:50-58`）；`show()` 在 `currentChoice===undefined` 时直接 `setPane(MODEL_PANE)`（`:276`）——裸外部会话（无原生 `model/selection`）菜单永远落在 model pane（实测显示空态）；`conversation.input.model.options` 只在 `pane.kind==='root'` 渲染（`:579`）；退回 root 的 Escape 反向以 `currentChoice!==undefined` 为前置（`:333-334`）。**结论与 rc.5 一致：`input.model.options` 对无当前选择的会话实际不可达**；Phase B 后虚拟 `<runtime>/<model>` 是当前选择，该子槽可达但本插件不使用——运行时自有配置入口定为 header 徽标 → `ExternalConfigModal`。
+- **菜单 pane 机制（`ModelSelect.tsx`）**：`pane` 状态分 `root/model/effort/detail`（`:50-58`）；`show()` 在 `currentChoice===undefined` 时直接 `setPane(MODEL_PANE)`（`:276`）——裸外部会话（无原生 `model/selection`）菜单永远落在 model pane（实测显示空态）；`conversation.input.model.options` 只在 `pane.kind==='root'` 渲染（`:579`）；退回 root 的 Escape 反向以 `currentChoice!==undefined` 为前置（`:333-334`）。**结论与 rc.5 一致：`input.model.options` 对无当前选择的会话实际不可达**；Phase B 后虚拟 `<runtime>/<model>` 是当前选择，该子槽可达，插件在此注册「DSH 子智能体」开关（order 为 -10，在默认顺序的智能体团队协作之前）。完整配置入口仍为 header 徽标 → `ExternalConfigModal`。
 - 选择动作：`directory.select(selection)` → `session.selectModel` remote → host `commands.ts:165-194`：`requireModel` + `ctx.llm.resolveCallConfig` + `agent.model.select(selected)`（:169,:177,:178）→ ExternalAgent 的 `select()` 语义自定（拒绝/承接）；失败包成 `RemoteError('session/model-unavailable')`（:185-192）→ 客户端收到干净的 RemoteError。
 - **没有公开 seam 按会话隐藏该 seat**（single-kind、owner 固定、`available` 只判 subagent）；当前保留该 seat 是有意的，虚拟模型与推理等级在其中可用。
 
@@ -183,7 +183,7 @@
   - 会话头：`conversation.session.header.actions`（list，`id:'external-agent'`、`order:30`）——Harness 显示名、运行状态点与配置齿轮（`ExternalSessionBadge` + `ExternalConfigModal`）；
   - composer：`conversation.input.left`（`id:'external-agent-mode'`、`order:-1000`）Harness mode chip（`ExternalModeSelect`）；`conversation.input.dock`（`id:'external-agent'`、`order:20`）渲染 promotion/handoff 导航与紧凑错误行（`ExternalRuntimeDock`）；
   - 设置页：`settings.section`（`id:'external-runtimes'`、`order:40`）+ `settings.section.icon`——runtime 注册/编辑/删除/启用/probe/discover 的完整 GUI；
-  - chat 节点：五个 keyed kind（§1.4）。
+  - chat 节点：六个 keyed kind（§1.4）。
 - **已验证（M5b 浏览器实测）**：会话处于 native「blank」态（尚无 `turn/start`、未 running、未 promptAttempted）时，`ConversationHeader` 给 `conversation.session.header` 传 `hideChrome:true`，`header.actions`/`utilities`/`lineage` 全部不挂载——**header 徽标在首个 turn 前不可见是原生行为**（原生会话同样）。因此完整 `ExternalConfigModal` 首轮前不可达；mode 类别已由 composer chip 覆盖，其它类别等首个 turn 后从 header 齿轮进入。
 
 ### 4.4 Composer permission/plan chips 的隐藏（结构相关 CSS）
@@ -271,7 +271,7 @@ Host 侧：`ExternalAgentRuntimeRemoteService extends TypertRemoteService`（`pa
 ### 8.2 已实现架构（现状速览）
 
 1. **Host 侧**：permission 走 `ctx.approval.request`；`externalAgentRuntime` Remote namespace（参数已规范化 `request`/`signal`）；promotion/handoff 由集成服务承接。
-2. **Client 侧**（`packages/plugin/src/client/`）：inject `slots, locale, connection, sessions, uiConversation`（`uiWorkspace` 经 `ctx.get` 软读取）；裸 RPC typed helper；五个 `ConversationNodeDefinition` + `ChatNodeDataMap` merge + keyed 渲染器；header/input/settings 各 slot 表面。
+2. **Client 侧**（`packages/plugin/src/client/`）：inject `slots, locale, connection, sessions, uiConversation`（`uiWorkspace` 经 `ctx.get` 软读取）；裸 RPC typed helper；六个 `ConversationNodeDefinition` + `ChatNodeDataMap` merge + keyed 渲染器；header/input/settings 各 slot 表面。
 3. **E2E**：`pnpm test:e2e`（opt-in）——`bootWebHost` + playwright 驱动真实浏览器走 §7 流程。
 
 ### 8.3 风险与已知限制（诚实清单）

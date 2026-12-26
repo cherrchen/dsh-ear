@@ -34,7 +34,8 @@
 - `resumeSession()` 必须使用 binding 记录的策略（`resume` / `load`），不得替换为另一策略；做不到时抛 `RESUME_UNAVAILABLE`。`load` 期间 Harness 回放的历史以 `replay` 标记送入 sink。
 - `prompt()` 在 Turn 开始后不抛错：协议/传输失败以 `{ kind: 'failed' }` 结局返回。取消通过 `NativeTurn.signal` 传达。
 - `steer?` 与 `updateToolEndpoints?` 只在能力支持时存在。
-- `SessionEventSink.requestPermission()` 由 core 分配请求 id、广播 `permission.requested` 并等待宿主答复；Turn 结束、取消或会话关闭时自动以 `cancelled` 结算。
+- `SessionEventSink.requestPermission()` 由 core 分配请求 id、广播 `permission.requested` 并等待宿主答复；父回合结束仅结算该回合请求。`childSessionId` 标识独立请求，取消相应子会话或连接释放时以 `cancelled` 结算。
+- `AgentSessionPort.cancelChildSession?` 只接受该连接已声明且允许取消的子会话。客户端通过父 `RuntimeSessionHandle` 调用，不为子会话创建可提交输入的 handle。
 
 ## 4. Agent Application Port 要点
 

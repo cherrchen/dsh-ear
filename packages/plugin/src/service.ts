@@ -118,6 +118,12 @@ const agentDefinitionSchema = z
       .optional(),
     /** Whether this runtime is offered in the native model picker (default true). */
     enabled: z.boolean().optional(),
+    /**
+     * Whether new sessions of this runtime start with native-subagent
+     * delegation granted (ADR-0015; default false). Subagents run under the
+     * host's own DSH model and permissions.
+     */
+    nativeSubagents: z.boolean().optional(),
   })
   .strict()
 
@@ -241,6 +247,7 @@ function toConfiguredRuntime(entry: z.infer<typeof agentDefinitionSchema>): Conf
     models: entry.models ?? [],
     ...(entry.reasoning === undefined ? {} : { reasoning: toRuntimeReasoning(entry.reasoning) }),
     enabled: entry.enabled ?? true,
+    ...(entry.nativeSubagents === undefined ? {} : { nativeSubagents: entry.nativeSubagents }),
   }
 }
 

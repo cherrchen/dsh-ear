@@ -21,6 +21,7 @@
 
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { installServiceGuard } from './service-guard.ts'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
@@ -83,8 +84,5 @@ export function installPresetSelectGuard(
     }
     return original.call(this, agent, agentPreset)
   }
-  presets.select = guard
-  return () => {
-    if (presets.select === guard) presets.select = original
-  }
+  return installServiceGuard(presets, 'select', guard)
 }

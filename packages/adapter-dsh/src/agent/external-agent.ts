@@ -77,11 +77,27 @@ export interface ExternalAgentDeps {
    */
   readonly declaredModels?: (providerId: string) => readonly string[] | undefined
   /**
+   * Pull-only subagent inbound (ADR-0015 decision 7): a message whose source
+   * is `agent-message` or `subagent-settled` from a child this session's
+   * delegation ledger registered is accepted here and becomes a ledger
+   * fact ONLY — never an inbox entry, never a harness turn. The hook
+   * returns whether it accepted the message; a refusal falls through to
+   * the existing behaviour.
+   */
+  readonly onSubagentMessage?: (
+    senderChildId: string,
+    kind: 'agent-message' | 'subagent-settled',
+    text: string,
+    stopReason?: string,
+  ) => boolean
+  /**
    * Open a Session for a selection this harness does not serve (a native model
    * or another harness) and resolve to its session id. Absent keeps
    * cross-runtime switching unsupported.
    */
   readonly handoff?: (selection: ModelSelection, cwd: string | undefined) => Promise<string>
+  /** Resolve a harness-owned child session's display title (ADR-0016). */
+  readonly childTitle?: (childSessionId: string) => string | undefined
 }
 
 interface TurnEndWaiter {
@@ -127,6 +143,7 @@ export class ExternalAgent implements Agent {
   private phase: 'idle' | 'running' = 'idle'
   private nextTurnNumber: number
   private driver: Promise<void> | undefined
+  private pendingToolSetup: (() => Promise<void>) | undefined
   private maintenance:
     | { readonly promise: Promise<unknown>; readonly settled: Promise<void>; readonly abort: AbortController }
     | undefined
@@ -242,6 +259,7 @@ export class ExternalAgent implements Agent {
       },
       label: deps.agentDefinitionId,
       warn: (message) => deps.hostCtx.logger.warn(message),
+      ...(deps.childTitle === undefined ? {} : { childTitle: deps.childTitle }),
     })
     this.unsubscribeRuntime = deps.runtime.subscribe((envelope) => this.onRuntimeEvent(envelope))
     this.syncCapabilities()
@@ -255,8 +273,37 @@ export class ExternalAgent implements Agent {
   // Agent contract: input admission
   // ------------------------------------------------------------------
 
+  /**
+   * Pull-only subagent inbound admission. A message a registered child
+   * addressed to this agent settles into the delegation ledger through the
+   * injected hook and stops here: no inbox entry, no driver wake, no paid
+   * harness turn (ADR-0015 decision 7).
+   */
+  private admitSubagentMessage(message: UserMessage): boolean {
+    const source = message.source as
+      | {
+          readonly kind?: unknown
+          readonly senderSessionId?: unknown
+          readonly stopReason?: unknown
+        }
+      | undefined
+    if (source?.kind !== 'agent-message' && source?.kind !== 'subagent-settled') return false
+    if (typeof source.senderSessionId !== 'string' || this.deps.onSubagentMessage === undefined) return false
+    const text = message.content
+      .filter((block) => block.type === 'text')
+      .map((block) => (block as { text: string }).text)
+      .join('\n')
+    return this.deps.onSubagentMessage(
+      source.senderSessionId,
+      source.kind,
+      text,
+      typeof source.stopReason === 'string' ? source.stopReason : undefined,
+    )
+  }
+
   send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
     this.assertAlive()
+    if (this.admitSubagentMessage(message)) return
     if (this.handoffInFlight) {
       throw new RuntimeError(
         'INVALID_STATE',
@@ -273,6 +320,7 @@ export class ExternalAgent implements Agent {
 
   steer(message: UserMessage): void {
     this.assertAlive()
+    if (this.admitSubagentMessage(message)) return
     if (this.handoffInFlight) {
       throw new RuntimeError(
         'INVALID_STATE',
@@ -293,8 +341,11 @@ export class ExternalAgent implements Agent {
     this.wake()
   }
 
-  inject(_message: UserMessage): void {
+  inject(message: UserMessage): void {
     this.assertAlive()
+    // The subagent manager may deliver through `inject` while the tree is
+    // closing; pull-only admission applies to every inbound channel.
+    if (this.admitSubagentMessage(message)) return
     throw unsupported('inject', 'external agent sessions have no model-visible injection channel')
   }
 
@@ -330,6 +381,11 @@ export class ExternalAgent implements Agent {
     })
   }
 
+  /** Replace or cancel the setup reserved for the next actual submission. */
+  deferToolSetup(setup: (() => Promise<void>) | undefined): void {
+    this.pendingToolSetup = setup
+  }
+
   runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
     this.assertAlive()
     if (this.phase !== 'idle' || this.maintenance !== undefined || this.handoffInFlight) {
@@ -346,7 +402,9 @@ export class ExternalAgent implements Agent {
       } finally {
         this.maintenance = undefined
         resolveSettled()
-        this.wake()
+        // A real send already woke the driver, which waits on settled.
+        // Waking here would mark an untouched Hero session as running.
+        this.checkIdle()
       }
     })()
     this.maintenance = { promise, settled, abort }
@@ -690,6 +748,17 @@ export class ExternalAgent implements Agent {
             { surfaceOp: 'append' },
           ])
           this.session.append(inputs)
+        }
+        // Only after the step has claimed real input. A failed setup ends
+        // this turn once, without requeueing or silently omitting tools.
+        const setup = this.pendingToolSetup
+        if (setup !== undefined) {
+          await setup()
+          if (this.pendingToolSetup === setup) this.pendingToolSetup = undefined
+          if (this.pendingCancelCause !== undefined || this.disposing) {
+            await close({ kind: 'aborted', reason: this.takeCancelCause() ?? { kind: 'user' } })
+            return
+          }
         }
         const receipt = await this.deps.runtime.submit(input, { mode: 'queue' })
         receiptTurnId = receipt.turnId

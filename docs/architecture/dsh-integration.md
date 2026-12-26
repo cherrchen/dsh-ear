@@ -20,7 +20,8 @@
 2. `sessionData.create(id, { cwd, agentPreset: EXTERNAL_SESSION_AGENT_PRESET })`（0.3.0 接缝，`@deepseek-ai/dsh-session-data`）——创建 Session 数据并（持久化后端在场时）取得写所有权；`agentPreset` 写入**刻意未注册的哨兵 id**（`dsh-ear`，见 §5）；
 3. `sessions.prepare(data, { mode: 'create' })`；
 4. `initialize`：构造 `ExternalAgent`（订阅 runtime 事件、建 agent 作用域与 inbox）→ `data.flush()`（构造期 seed 必须先落库——enter 之后持久化后端直接收 live 事件，再 flush 会写重）→ `sessions.enter` → `sessions.announce` → `agents.enter` → `agents.announce(agent, 'startup')` → `records.markBound(binding)`；
-5. 任一失败逆序回滚（agent dispose → scope dispose → `data.close()` → agent/session detach），并 `runtime.close()`（binding → `closed`）。
+5. 默认启用原生委派时，集成服务在返回会话前写入首条 `access` 授权记录。写入失败即撤销工具授权，显式调用 `runtime.close()` 关闭绑定，再释放 Agent，避免下次启动重新注册失败的会话。
+6. 其余创建步骤任一失败逆序回滚（agent dispose → scope dispose → `data.close()` → agent/session detach），并 `runtime.close()`（binding → `closed`）。
 
 **resume**（`resumeExternalSession`，冷恢复路径）：
 
@@ -44,7 +45,7 @@
 ## 4. 事件与插件记录
 
 - 原生 Session 事件只写真值：`turn/start`、`step/start`、`user/message`、`step/end`、`turn/end`、`agent/inbox/spliced`。
-- 外部输出经 `SessionRecordWriter`（`persistence/plugin-records.ts`——**唯一**调用 `appendPluginRecord` 的模块，ADR-0007 受限依赖）写为 `plugin:dsh-ear/<kind>` ignorable 记录，共七种：
+- 外部输出经 `SessionRecordWriter`（`persistence/plugin-records.ts`——**唯一**调用 `appendPluginRecord` 的模块，ADR-0007 受限依赖）写为 `plugin:dsh-ear/<kind>` ignorable 记录，基础记录如下，导航与子会话记录见[事件投影](./event-projection.md)：
   - `output`：message/reasoning delta（同 merge key 合并，约 250 ms 或边界冲刷，记录带 `stream` id）、`tool.observed`、`plan.updated`；
   - `turn`：runtime `turn.ended` 的精确 outcome；
   - `permission`：permission.requested/resolved；
@@ -52,13 +53,13 @@
   - `status`：`session.state`（运行状态与 failure）；
   - `capabilities`：attach 协商结果，变化时写入；
   - `binding`：创建/恢复发布完成后写一次的所有权标记——fork 的继承前缀会原样携带它，是 veto 识别原生 fork 的唯一持久证据。
-- `replay: true` 的 runtime 事件不记录（历史已在 DSH 日志中）。记录写入是 best-effort：append 失败被吞掉，不影响驱动；读者必须容忍缺失/未知记录。
+- `replay: true` 的 runtime 事件不记录（历史已在 DSH 日志中）。观察记录写入是 best-effort；委派授权、启动票据及投影所有权标记必须写入成功。普通观察记录追加失败时只记日志，不影响驱动；读者必须容忍缺失/未知记录。
 
 ## 5. 冷恢复与 fail-closed veto
 
 - 插件 `start()` 对所有 `status: 'active' && host.kind === 'dsh'` 的 binding 执行 resume 事务（`Promise.allSettled`，单条失败仅 warn，该会话保持未登记、由 veto 保护）。
 - `attach: 'lazy'` 保证首次提交前不启动 Harness 进程——真实 Host 已验证：重启后 fixture pidfile 不变，首次 prompt 才拉起进程并 `session/resume` 回**同一** `externalSessionId`（fixture 会话存储计数不变，无历史重放）。
-- **veto**（`lifecycle/veto.ts`，serial `agent/created` 监听器）：agent 不是 `ExternalAgent` 且满足任一条件即抛错——(a) sessionId 在 binding store 中有 binding（任意状态）；(b) `header.parentSession` 有 binding；(c) `header.isSeeded` 且继承前缀 `[0, inheritedEventCount)` 内含 `plugin:dsh-ear/` 记录。抛错使 `agents.announce` 失败、创建事务逆序回滚、已持久化日志仍可读（真实 Host 已验证两条路径）。
+- **veto**（`lifecycle/veto.ts`，serial `agent/created` 监听器）：agent 不是 `ExternalAgent` 且满足任一条件即抛错——(a) sessionId 在 binding store 中有 binding（任意状态）；(b) `header.parentSession` 有 binding，且不满足 [ADR-0015](../decisions/ADR-0015-native-subagent-delegation.md) 决策 5 的受信委派条件；(d) 会话自身日志带 `plugin:dsh-ear/child` 标记（[ADR-0016](../decisions/ADR-0016-harness-owned-child-sessions.md)）；(c) `header.isSeeded` 且继承前缀 `[0, inheritedEventCount)` 内含 `plugin:dsh-ear/` 记录。抛错使 `agents.announce` 失败、创建事务逆序回滚、已持久化日志仍可读（真实 Host 已验证两条路径）。
 - **preset 哨兵（第二道 fail-closed 层，插件缺席时生效）**：每个 external session 的创建 header 写入 `agentPreset: 'dsh-ear'`（`EXTERNAL_SESSION_AGENT_PRESET`，adapter-dsh 导出）。原生 `dsh-api-session-controller` 的冷恢复路径 `resumeObserved` 在 `ctx.agents.resume` **之前**先 `composeAgent(presetForObservation(observation))` → `agentPresets.resolve(哨兵)` → `RemoteError('agent-preset/not-found')`——插件缺席（`plugin remove` / 兼容门禁拒绝）时，原生 prompt/follow/selectModel/rename/updateQueue/fork 等所有经 `resolve()` 的触发点都在原生 factory 介入前失败关闭。`dsh-headless` 的 `assertAdoptable` 对任何已记录 preset 一律拒绝收养，同样覆盖。前提：profile 挂载 `agent-preset-registry`（`web` profile 由 `dsh-web-app` 挂载，已核实）；不挂 registry 的 profile（acp/sdk/default）无 `composeAgent`，该层不生效。
 - **preset 重绑封锁（哨兵防覆写）**：`agentPresets.select`/`recompose` 经 `bindScopeParent` 把 agent scope key 挂到 preset generation 下并追加 `agent-preset/selected`——会覆写哨兵。`ExternalAgent` 构造时把自身 scope key 预绑定到私有哨兵父级（`bindScopeParent` 对已绑定 key 抛错），使 select/recompose 在 bind 阶段失败、append 永不发生；`generationFor`/`composedPreset`/`serviceFor` 读到的组合与之前一致（无 preset）。真实 Host 已验证：对 blank external session 调 `agentPresets.select(agent,'minimal')` 被拒，projection 仍为哨兵、日志无 `agent-preset/selected`。
 - **blank-reuse 残余（已知未覆盖）**：external session 与原生会话一样在创建/恢复时即 `attachSession` 进 workspace——这是 hero composer 工作所必需的（blank 会话只有 workspace 成员才能渲染可输入的 composer；延迟 attach 会让 blank external session 永远无法发出第一条 prompt，已实测否决该方案）。因此 blank 期间的 external session 是 `session/create` 的 blank-reuse 候选：workspace 作用域的 `session/create`（UI「新建会话」点击或刻意 API 调用）可经 `claim`/`reuseLive`/`reuseSetup` 用**请求方** preset 直走 `ctx.agents.resume`——该路径不读 header 哨兵、会追加 `agent-preset/selected` 覆写 projection。插件在场时 `agent/created` veto / preset scope 封锁兜底；其中 preset 封锁原先以裸 `dsh-scope` 错误抛到 `session/create`，会让 UI「新建会话」直接失败——现由 `installPresetSelectGuard` 把 external agent 的 `agentPresets.select` 拒绝翻译成会话控制器认识的 `agent-preset/locked`，控制器据此把该 blank 判为「不可复用」并新建原生会话（[troubleshooting](../troubleshooting/new-session-fails-scope-key-already-bound.md)）。插件缺席（或无 preset registry 的 profile）时此路径仍可接管——与 cwd-only 刻意调用同属残余，根治待上游提案 1（持久所有权标记）。
@@ -68,7 +69,7 @@
 
 `externalAgentRuntime` namespace（typert `@Remote`，`adapter-dsh/src/remote.ts`）的方法分两组：
 
-- 会话面：`listAgents`、`probeAgent`、`createExternalSession({ agentId, cwd })`、`getBinding`、`listBindings`、`configOptions`、`setConfigOption`、`respondToPermission`、`closeSession`；
+- 会话面：`listAgents`、`probeAgent`、`createExternalSession({ agentId, cwd })`、`getBinding`、`listBindings`、`configOptions`、`setConfigOption`、`respondToPermission`、`closeSession`、`setNativeSubagents`、`cancelChildSession`；
 - 原生注册表/模型路由面：`listRuntimes`、`detectKnownHarnesses`、`createRuntime`、`updateRuntime`、`deleteRuntime`、`setRuntimeEnabled`、`probeRuntime`、`discoverRuntimeModels`、`discoverDraftModels`、`promoteSession`、`acknowledgePromotion`。
 
 所有方法签名统一为 `(request, signal)`——wire 契约由网关按参数名推导，`request`/`signal` 同时保证 `{request}` 载荷形状与真实取消通道。错误映射：`NOT_FOUND`→`external-agent/not-found`、`UNSUPPORTED`→`external-agent/unsupported`、`INVALID_INPUT`→`gateway/bad-request`、其余→`gateway/internal`。真实 `/api` wire 路径由 `tests/integration/dsh-host-api.spec.ts` 覆盖（HTTP RPC 打到 booted web host）。
@@ -90,14 +91,14 @@
 
 ### 8.2 `externalAgentRuntime` 会话投影
 
-`projection/external-runtime.ts` 注册 `key: 'externalAgentRuntime'` 的 `ProjectionDefinition`（`wire.view`，`stateVersion: 1`），与 inbox 投影一并在 `service.ts` 注册。它是纯 fold：把本插件八种 `plugin:` 记录（含 `promotion` 与 `handoff` 导航标记）+ 原生 `approval/asked|decided` 审计对折叠成客户端可见的 `ExternalAgentRuntimeProjection`（`isExternal`、`agentDefinitionId`、`bindingStatus`、`runtimeState`、`runtimeFailure`、`capabilities`、`configOptions`、`commands`、`pendingPermissions`、`pendingApprovals`、`lastTurnOutcome`、`title`、`usage`、`promotedSessionId`、`handoffSessionId`、`handoffError`）。`output` 记录与无关事件原样返回同一 state 引用——token 流零投影成本。客户端在 `packages/plugin/src/client/projection.ts` 做同 key 的 `SessionProjectionMap` 合并（结构镜像，浏览器包不引用 `@dsh-ear/*`）。字段级映射见 [event-projection.md §4](./event-projection.md)。
+`projection/external-runtime.ts` 注册 `key: 'externalAgentRuntime'` 的 `ProjectionDefinition`（`wire.view`，`stateVersion: 2`），与 inbox 投影一并在 `service.ts` 注册。它是纯 fold：把本插件的 `plugin:` 记录（含 `promotion` 与 `handoff` 导航标记）+ 原生 `approval/asked|decided` 审计对折叠成客户端可见的 `ExternalAgentRuntimeProjection`（`isExternal`、`agentDefinitionId`、`bindingStatus`、`runtimeState`、`runtimeFailure`、`capabilities`、`configOptions`、`commands`、`pendingPermissions`、`pendingApprovals`、`lastTurnOutcome`、`title`、`usage`、`promotedSessionId`、`handoffSessionId`、`handoffError`）。`output` 记录与无关事件原样返回同一 state 引用——token 流零投影成本。客户端在 `packages/plugin/src/client/projection.ts` 做同 key 的 `SessionProjectionMap` 合并（结构镜像，浏览器包不引用 `@dsh-ear/*`）。字段级映射见 [event-projection.md §4](./event-projection.md)。
 
 ### 8.3 浏览器客户端（`packages/plugin/src/client`）
 
 全部走公开接缝，无私有 API、无虚构原生事件：
 
-- **会话节点**：`nodes.ts` 六个 `ConversationNodeDefinition`（message/reasoning/tool/plan/turn-notice/status）经 `ctx.uiConversation.events.register` 注册，`ChatNodeDataMap` 合并声明五个 `external-*` kind，经 `conversation.chat.node` keyed slot 由 `views.tsx` 渲染。折叠逻辑在 `records.ts`（纯函数，无 React/cordis），历史回放与 live 同路径，重连走原生事件窗口。
-- **槽位 UI**：`settings.section`「外部 Harness」设置页（预设注册、获取模型/推理等级、高级环境设置）；`conversation.session.header.actions` 的徽标（Harness 显示名 + 运行状态点 + 配置齿轮）；`conversation.input.left` 的 Harness 模式 chip（mode category config option，首个 left 条目；存在时经结构相关 CSS 隐藏原生 permission/plan chips）；`conversation.input.dock` 仍注册但正常渲染 `null`，只承载 `promotedSessionId` / `handoffSessionId` 导航与 `handoffError` 的一行错误。Phase B 已移除独立的「New external session」入口。
+- **会话节点**：`nodes.ts` 的 `ConversationNodeDefinition`（message/reasoning/tool/plan/turn-notice/status/session-message）经 `ctx.uiConversation.events.register` 注册，`ChatNodeDataMap` 合并声明六个 `external-*` kind，经 `conversation.chat.node` keyed slot 由 `views.tsx` 渲染。折叠逻辑在 `records.ts`（纯函数，无 React/cordis），历史回放与 live 同路径，重连走原生事件窗口。
+- **槽位 UI**：`settings.section`「外部 Harness」设置页（预设注册、获取模型/推理等级、高级环境设置）；`conversation.session.header.actions` 的徽标（Harness 显示名 + 运行状态点 + 配置齿轮）；`conversation.input.left` 的 Harness 模式 chip（mode category config option，首个 left 条目；存在时经结构相关 CSS 隐藏原生 permission/plan chips）；`conversation.input.dock` 仍注册但正常渲染 `null`，只承载 `promotedSessionId` / `handoffSessionId` 导航与 `handoffError` / `promotionError` 的一行错误。Phase B 已移除独立的「New external session」入口。
 - **配置权威**：配置项完全来自投影 `configOptions`（harness 自报的 model/mode/effort 分组）。model/effort 走原生模型 picker；mode 走 composer chip；完整分组弹窗由 header 齿轮打开，枚举值用原生 `Button` + `Menu` 呈现。写入经 Remote `setConfigOption` → runtime → ACP `session/set_config_option`；`config.updated` 记录折叠回投影后界面自动刷新。
 - **blank-header 事实（已实测）**：`conversation.session.header.actions` 位于 `ConversationSessionHeader` 的 `{!hideChrome}` 分支内，`blank` 会话（首个 `turn/start` 前）隐藏全部 header chrome——徽标与齿轮在首轮前不可达。mode chip 已在 composer 可用；完整配置弹窗等首个 turn 后由 header 齿轮打开，E2E 以 `[data-external-mode-select]` 为创建后就绪信号。
 - **模型选择器**：原生 picker 中虚拟模型的模型与推理等级（来自 Harness 发现或 `agents[]` 声明）可选；同 Harness 切换映射到 Harness 的 `model`/`thought_level` config option，跨 Harness 或普通模型的选择由 Host 承接新会话并写入 `plugin:dsh-ear/handoff`（客户端 dock 导航，不归档当前会话），不再返回 `session/model-unavailable`；空白原生会话选择虚拟模型仍走 promotion。外部 Runtime 的配置权威不被覆盖。
@@ -111,6 +112,34 @@
 - 客户端 fold/节点单测：`packages/plugin/test/client-{records,nodes,rpc,surface-utils,views,surfaces}.spec.ts(x)`。
 - Browser E2E：`pnpm test:e2e`（opt-in，`playwright.config.ts`）→ `tests/e2e/external-session.spec.ts` 8 场景全绿：富回合渲染原生样式节点类、composer 模式 chip 与状态点徽标、配置弹窗往返、reload 重放一致节点、原生 ApprovalPanel 应答 allow_once/reject_once、stop 取消慢回合、原生会话共存、host 重启后重开续聊；`tests/e2e/external-harness-settings.spec.ts` 覆盖设置页：只读配置行、注册自定义命令 Harness、高级设置折叠、获取 150 个模型的目录、保存后编辑回读、绑定会话后删除 Harness。截图/trace 在 `artifacts/e2e/<date>/`（gitignored）。
 
+### 8.5 子 Agent 的两个方向
+
+设计与取舍见 [ADR-0015](../decisions/ADR-0015-native-subagent-delegation.md) 与 [ADR-0016](../decisions/ADR-0016-harness-owned-child-sessions.md)。
+
+```text
+委派（DSH 执行）
+Harness ─MCP─▶ tool-bridge ─▶ core 授权 ─▶ NativeSubagentDelegation
+        ─▶ 账本 requested ─▶ ctx.subagents.startActivation ─▶ veto 放行 ─▶ 原生子 Agent
+结果：activation.result ─▶ 账本 settled ─▶ dsh_subagent_status ─▶ Harness
+
+投影（Harness 执行）
+Harness ─ACP 标准公告或已识别的委派工具─▶ adapter-acp ─▶ child-session.* 事件 ─▶ core
+        ─▶ HarnessChildrenProjector ─▶ 只读投影会话 + subagent/catalog ─▶ 原生子 Agent 页面
+取消：停止按钮 ─▶ Remote cancelChildSession ─▶ session/cancel（仅当已通告）
+```
+
+| 代码                            | 职责                                      |
+| ------------------------------- | ----------------------------------------- |
+| `subagents/delegation.ts`       | 三个工具、授权、模型与 preset 解析、取消  |
+| `subagents/ledger.ts`           | 从会话记录重建的委派账本；veto 的放行依据 |
+| `subagents/harness-children.ts` | 投影会话的创建、记录、断连与释放          |
+
+创建时通过 [`prepareEvents`](./session-lifecycle.md#6-事件) 提前订阅。DSH 适配器按到达顺序暂存 `child-session.*` 与 `session.state`，父会话发布完成后同步交给投影器并切换到实时订阅。冷恢复从取得惰性句柄起暂存，等子会话崩溃修复结束再交接。每次发布最多暂存 1,024 条，超限会使本次发布失败并回滚，避免仅导入部分事件。
+
+**首条消息前启用委派**是 [ADR-0015 决策 3](../decisions/ADR-0015-native-subagent-delegation.md) 的补充。旧实现要求先完成一轮，因为部分 Harness 无法加载空会话。现在 `setNativeSubagents` 在 Agent 空闲维护期间检查回合记录。空白会话点击开关只写入委派选择，维护结束不唤醒驱动，避免误报 `running` 使 Hero 退出。首条有效输入进入 `step/start` 后、提交给 Harness 前才挂载并授权工具。此前关闭开关会取消待执行的准备工作。`refreshBlankSession` 用独立连接执行带 MCP 端点的 `session/new`，恢复当前配置，按修订号更新持久绑定，再释放旧连接。DSH 会话 ID 不变。准备失败时保留原连接并撤销授权，本轮报错且不自动重发，下一次提交可重试。已有回合的会话仍须成功完成至少一轮并支持恢复，不能用新会话覆盖历史。
+
+父会话仅断开传输时保留委派账本。最终释放时，先清理原生子任务并停止 Agent，再撤销剩余授权、等待已排队的账本写入并释放内存。迟到的任务结果不能重建已释放的账本。
+
 ## 9. 已知限制
 
 - 插件未加载窗口的残余路径（§5：哨兵已覆盖 `resolve()` 系触发点；`session/create` claim/blank-reuse 与无 registry profile 为已知残余，见 upstream-proposals 提案 1）。
@@ -119,7 +148,7 @@
 - External Session 的 `header.agentPreset` 为**刻意未注册的哨兵**（`EXTERNAL_SESSION_AGENT_PRESET`）：原生 preset 选择器/标签会把它当未知 preset 原样展示（`presetForSession` 只读 projection、不校验注册表），对 blank external session 的 preset 挑选会被 scope 封锁拒绝（错误文案为底层 `dsh-scope` 原文，观感粗糙但语义正确）；哨兵只对哨兵引入之后创建的会话生效，旧会话仍只有 veto 一层。
 - blank external session 在插件缺席窗口内是 workspace blank-reuse 候选（§5）：UI「新建会话」点击或 cwd-only `session/create` 可经 `claim`/`reuseSetup` 原生接管——需要上游持久所有权标记（提案 1）才能根治；blank 期本就短暂（首次 prompt 后即非 blank）。插件在场时，存活的外部 Agent 通过 `agent-preset/locked` 拒绝复用。冷复用会绕过 preset 选择，因此 `installBlankReuseGuard` 在 `sessionController.create` 入口检查可选的 `sessionId`。若它指向已关闭的 DSH 外部绑定，移除该复用提示，保留工作区、目录和 preset，由 DSH 分配新 ID。旧绑定、显式恢复路径和 `agent/created` 所有权检查均保持不变。
 - `model.select` 对 external session 只在**同一 Runtime 且 harness 提供对应 model/thought_level config 选项**时原地写入；跨 Runtime / 原生模型选择不再返回 `UNSUPPORTED`，而是由集成服务承接新会话（普通模型 → 同工作区原生会话；其他 Harness → 该 Harness 外部会话）并记录 handoff（见 [ADR-0011](../decisions/ADR-0011-cross-boundary-model-handoff.md)）。
-- 原生→外部切换只允许 blank 会话提升：非 blank 原生会话上选择虚拟模型会被回退（fail closed），同一原生会话不会原地变成外部会话；blank 会话的提升会创建并导航到新的外部会话，原 blank 壳被归档。外部→普通模型/其他 Harness 的选择则由 handoff 承接新会话，当前外部会话保留在历史。
+- 原生→外部切换只允许 blank 会话提升：非 blank 原生会话上选择虚拟模型会被回退（fail closed），同一原生会话不会原地变成外部会话；blank 会话的提升会创建并导航到新的外部会话，仅在草稿安全承接后归档原 blank 壳。外部→普通模型/其他 Harness 的选择则由 handoff 承接新会话，当前外部会话保留在历史。
 - 虚拟模型提升依赖原生会话仍为 blank 且 Runtime 已通过「获取模型」发现（GUI 注册表）或 `agents[]` 声明 `models`；未发现的 harness 需先在设置页「获取模型」才能出现在 picker。
 - 停用/删除 Runtime 只影响后续路由与（删除时）重启后的恢复：已存在的外部会话在本次 Host 运行期间仍可继续（`model.current()` 保留持久选择），但其虚拟 provider 不再出现在 picker；删除后重启，这些会话因缺少启动定义而无法恢复（历史保留）。图片能力查询等需要 provider 在册的路径会失败直到重新启用或重新注册。
 - 提升标记（`plugin:dsh-ear/promotion`）是浏览器导航信号；写入失败时记录异常、关闭未提交目标并回退选项。DSH 的 `appendPluginRecord` 调用 Session 私有成员，同版本模块的不同实例也不能混用。组合根通过 `pluginPackages.resolution` 的 installation 映射解析 Session Store 公开入口，按 Session 原型选用所属模块的写入函数。无映射时仍用静态 peer。写入失败不重试，避免重复提交。
@@ -144,9 +173,9 @@ Phase B 让用户完全走原生入口创建外部会话：原生「新建聊天
 
 - `ExternalAgentNativeService` 监听 `session/event` 的 `model/selection`：provider 属于当前虚拟路由 + 目标会话是 **blank 原生会话**时，在相同 cwd 创建 ExternalAgent 会话（复用 §2 事务），并在新会话写同一条 `model/selection`（原生 picker 显示所选模型）。
 - 原生会话写一条 `plugin:dsh-ear/promotion` 记录；投影 `externalAgentRuntime.promotedSessionId` 驱动浏览器 dock 打开目标绑定、承接草稿并调用 `uiWorkspace.openSession`。只在原草稿为空或已安全转移时归档原生壳。
-- DSH 0.3 的 `followup` 和 `steer` 都经过 Agent 实例的 `send`。EAR 在创建目标之前临时包装该原生实例的公开方法，拒绝会唤醒原生回合的请求，保留非唤醒注入。此时尚未写入 inbox，若等到 `agent/pre-step` 则首轮已开始。客户端导航后以源和目标 ID 调用 `acknowledgePromotion`，宿主匹配后恢复原方法。提交时内部回退模型不会提前解锁。失败回滚、改选普通模型、会话销毁和服务卸载也会解除保护。该行为依赖宿主的调用路径，由真实宿主回归覆盖。
-- 默认模型保护：控制器会把选择后台保存为部署默认模型；监听器在事件内同步捕获上一个真实默认模型，并在保存落定后多次延迟恢复。blank 原生会话的选择也回退到真实模型。
-- 非 blank 原生会话（原生→外部切换）一律 fail closed：不提升、回退选择、恢复默认、记 warn。外部→普通模型/其他 Harness 的选择不再是 fail closed：集成服务承接新会话（handoff 记录 + 客户端导航），虚拟目标仍恢复部署默认。B0 P2 证实 live external session 不能被原生 `session.create` 接管；B0 P5 证实默认模型恢复可持久。
+- DSH 0.3 的 `followup` 和 `steer` 都经过 Agent 实例的 `send`。EAR 在创建目标之前临时包装该原生实例的公开方法，拒绝会唤醒原生回合的请求，保留非唤醒注入。此时尚未写入 inbox，若等到 `agent/pre-step` 则首轮已开始。客户端导航后以源和目标 ID 调用 `acknowledgePromotion`，宿主匹配后恢复原方法。提交标记本身不回退模型，也不解锁。是否已结算以最近的成功标记及其后的真实模型选择为准。再次提升期间改回真实模型会立即解除本次发送保护，上一轮的确认无法解锁新一轮。失败回滚、改选普通模型、会话销毁和服务卸载也会解除保护。该行为依赖宿主的调用路径，由真实宿主回归覆盖。
+- 默认模型保护：控制器尝试后台保存选择；`agentDefaultModel.saveSelection` 的守卫跳过虚拟路由，真实选择原样委托。blank 源会话在视图离开并确认目标后才结算，详见 [ADR-0014](../decisions/ADR-0014-model-selection-settlement.md)。
+- 非 blank 原生会话（原生→外部切换）一律 fail closed：不提升、回退选择、显示原因、记 warn。外部→普通模型/其他 Harness 的选择不再是 fail closed：集成服务承接新会话（handoff 记录 + 客户端导航），虚拟目标不写部署默认。B0 P2 证实 live external session 不能被原生 `session.create` 接管；B0 P5 证实默认模型恢复可持久。
 
 ### 10.3 ExternalAgent 模型面（修订 ADR-0004 决策 5）
 
@@ -165,4 +194,4 @@ Phase B 让用户完全走原生入口创建外部会话：原生「新建聊天
 
 - 移除「New external session」GUI 入口（hero/sidebar）；`createExternalSession` Remote 保留兼容/自动化。
 - 既有 EAR 会话（无 `model/selection`）保持兼容：`model.current()` 为 `undefined`，历史、绑定、续聊无需迁移；跨边界选择同样按 ADR-0011 走 handoff。
-- 验收：`tests/integration/dsh-host-native-model.spec.ts`（真实 Host）覆盖 catalog、提升、默认恢复、原生 prompt/stop、同 Runtime 换模型、跨边界承接、重启续聊、旧 Remote 路径；`tests/integration/dsh-host-native-seams.probe.spec.ts` 保存 B0 探针证据。
+- 验收：`tests/integration/dsh-host-native-model.spec.ts`（真实 Host）覆盖 catalog、提升、默认保护、原生 prompt/stop、同 Runtime 换模型、跨边界承接、重启续聊、旧 Remote 路径；`tests/integration/dsh-host-native-seams.probe.spec.ts` 保存 B0 探针证据。

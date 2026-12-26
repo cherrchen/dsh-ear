@@ -23,7 +23,7 @@
  * - **Locale** — one `external-agent` namespace (zh canonical, en mirror)
  *   registered for the lifetime of the plugin fiber.
  *
- * The native model picker is deliberately untouched: virtual
+ * The model menu adds a DSH subagent switch via its options slot: virtual
  * `<runtime>/<model>` routes and reasoning effort already ride its native
  * seat. Harness-owned modes have no native equivalent, so they occupy
  * `conversation.input.left`; while that chip exists the permission/plan
@@ -58,13 +58,20 @@ import { en, zh } from './locales.ts'
 import { createExternalAgentClient } from './rpc.ts'
 import type { ExternalAgentInjected } from './surfaces.tsx'
 import {
+  ExternalSessionMessageView,
   ExternalMessageView,
   ExternalNoticeView,
   ExternalPlanView,
   ExternalReasoningView,
   ExternalToolView,
 } from './views.tsx'
-import { ExternalModeSelect, ExternalRuntimeDock, ExternalSessionBadge } from './surfaces.tsx'
+import {
+  NativeSubagentsOption,
+  ExternalModeSelect,
+  ExternalRuntimeDock,
+  ExternalSessionBadge,
+  HarnessChildBadge,
+} from './surfaces.tsx'
 import { RuntimeSectionIcon, RuntimeSettingsSection } from './runtime-settings.tsx'
 
 export { CHANNEL } from '../contract.ts'
@@ -112,6 +119,12 @@ export function apply(ctx: ClientContext): void {
    * contribution appears exactly when the chat surface exists. */
   ctx.slots.inject('conversation.chat.node', () =>
     ctx.slots.register(
+      { name: 'conversation.chat.node', key: 'external-session-message', locale: NS },
+      ExternalSessionMessageView,
+    ),
+  )
+  ctx.slots.inject('conversation.chat.node', () =>
+    ctx.slots.register(
       { name: 'conversation.chat.node', key: 'external-message', locale: NS },
       ExternalMessageView,
     ),
@@ -152,6 +165,31 @@ export function apply(ctx: ClientContext): void {
         inject: () => face,
       },
       ExternalSessionBadge,
+    ),
+  )
+  ctx.slots.inject('conversation.session.header.actions', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.session.header.actions',
+        id: 'external-agent-child',
+        order: 31,
+        locale: NS,
+        inject: () => face,
+      },
+      HarnessChildBadge,
+    ),
+  )
+
+  ctx.slots.inject('conversation.input.model.options', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.input.model.options',
+        id: 'external-native-subagents',
+        order: -10, // Before agent-team (default order 0).
+        locale: NS,
+        inject: () => face,
+      },
+      NativeSubagentsOption,
     ),
   )
 

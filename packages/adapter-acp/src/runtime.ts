@@ -108,6 +108,9 @@ function tapStream(stream: Stream, transcript: AcpRuntimeOptions['transcript']):
 function buildClientCapabilities(definition: AgentDefinition, host: HostServices): Record<string, unknown> {
   const optIn = definition.hostCapabilities ?? {}
   return {
+    // Display capability only (ADR-0016): the agent may then expose child
+    // sessions it owns. Always advertised — never gated on host opt-ins.
+    subagents: {},
     ...(optIn.fileSystem === true && host.fileSystem !== undefined
       ? { fs: { readTextFile: true, writeTextFile: true } }
       : {}),
@@ -273,6 +276,7 @@ export function createAcpRuntime(options: AcpRuntimeOptions = {}): AgentRuntimeP
     }))
 
     const connection = new AcpConnection({
+      agentName: response.agentInfo?.name,
       conn,
       proc,
       host,

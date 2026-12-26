@@ -45,6 +45,7 @@ active：无。
 
 completed：
 
+- [2026-12-26-model-transition-and-subagents.md](./completed/2026-12-26-model-transition-and-subagents.md) — 模型切换回跳修复与两类子 Agent 集成
 - [2026-12-24-runtime-bridge.md](./completed/2026-12-24-runtime-bridge.md) — Runtime Bridge、原生会话切换与 DSH rc.5 适配
 
 - [2026-12-20-dsh-0-3-0-adaptation.md](./completed/2026-12-20-dsh-0-3-0-adaptation.md) — DSH 基线迁移 `0.2.2-rc.5` → `0.3.0` rc.1–rc.4：Session Data/Store 生命周期事务重写、inbox claim 结算、cordis `~4.2`（ADR-0013）

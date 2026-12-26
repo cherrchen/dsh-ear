@@ -58,6 +58,10 @@ dispose        detach               revoke / expire / exhaust
 - **调用路径**：每个 `tools/call` 必经 `gateway.invoke`（绝不直接执行 handler）；客户端断开/abort 传播为 handler 的 `AbortSignal`；schema 校验用插件侧 ajv validator（draft-07 与 2020-12）。
 - **注入时机（ACP 实测）**：ACP v1 只在 `session/new` / `session/resume` / `session/load` 接受 `mcpServers`，无运行中更新——adapter 通告 `injection: 'session-start'`。会话运行中 attach 的工具要到下一次会话调用才可见（`pending`）；零 attach 时 `mcpServers: []` 或不传（零注入）。
 
+### 4.2 内置贡献者：DSH 原生子 Agent 委派
+
+插件自己是一个贡献者（`dsh-ear.native-subagents`），走同一套注册、注入、授权与调用检查，没有旁路。默认不注入；启用条件见 [ADR-0015](../decisions/ADR-0015-native-subagent-delegation.md)。
+
 ## 5. 安全边界
 
 Session 作用域工具授权只约束贡献工具。它**不**约束外部 Harness 自身的文件、终端、网络权限，**不**替代 OS Sandbox，也不能阻止 Harness 调用其自身配置的 MCP Server。

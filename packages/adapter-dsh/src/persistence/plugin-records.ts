@@ -77,8 +77,44 @@ declare module '@deepseek-ai/dsh-session' {
      * external session itself stays in history.
      */
     'plugin:dsh-ear/handoff': ExternalHandoffRecord
+    /**
+     * Delegation ledger fact (ADR-0015): one external session's native-
+     * subagent access grants, start tickets, lifecycle outcomes, and child
+     * messages. Written to the EXTERNAL parent session log; the ledger fold
+     * rebuilds the delegation state from it after a host restart.
+     */
+    'plugin:dsh-ear/delegation': ExternalDelegationRecord
+    /**
+     * Harness-owned child session facts (ADR-0016): the `marker` kind is the
+     * ownership record the creation veto rule (d) reads — a session whose own
+     * log carries it must never publish a native Agent. `snapshot` kinds carry
+     * each harness-reported activity change verbatim; `disconnected` is the
+     * only projector-local display state, never harness-reported.
+     */
+    'plugin:dsh-ear/child': ExternalChildRecord
   }
 }
+
+/** Harness-owned child session record (ADR-0016), discriminated by `kind`. */
+export type ExternalChildRecord =
+  | {
+      readonly kind: 'marker'
+      readonly source: 'harness'
+      /** Runtime session id of the external root session. */
+      readonly rootSessionId: string
+      /** The harness's own session id for this child. */
+      readonly externalSessionId: string
+      readonly agentDefinitionId: string
+    }
+  | {
+      readonly kind: 'snapshot'
+      readonly activity: 'running' | 'requires-action' | 'idle' | 'unknown' | 'unconfirmed' | 'disconnected'
+      readonly stopReason?: string
+      readonly error?: { readonly message: string; readonly code?: string }
+      readonly cancellable: boolean
+      readonly title?: string
+      readonly description?: string
+    }
 
 /**
  * One recorded runtime event. `event` is the contracts {@link RuntimeEvent}
@@ -98,8 +134,10 @@ export interface ExternalAgentRecord {
 
 /** The promotion marker carried by the promotion record. */
 export interface ExternalPromotionRecord {
-  /** External session created for the promoted native Session. */
-  readonly sessionId: string
+  /** External session created for the promoted native Session; absent on failure. */
+  readonly sessionId?: string
+  /** Failure text when the promotion (or the switch) was refused. */
+  readonly error?: string
   /** Runtime/definition that was selected. */
   readonly agentDefinitionId: string
   /** Virtual model id that triggered the promotion. */
@@ -122,6 +160,45 @@ export interface ExternalHandoffRecord {
 export interface ExternalCapabilitiesRecord {
   readonly capabilities: AgentCapabilities
 }
+
+/**
+ * One delegation ledger fact (ADR-0015). A single record type with a
+ * discriminated `kind` keeps one durable namespace for the whole lifecycle:
+ *
+ * - `access`: the session's tool access was enabled or revoked;
+ * - `requested`: a start ticket, appended BEFORE the upstream call — the
+ *   append is a gate, so a failed write fails the start;
+ * - `started`: the upstream activation published the child;
+ * - `settled`: the child reached a terminal state with its result;
+ * - `failed`: the start itself failed (never written for a settled child);
+ * - `message`: the child addressed the parent through `send_message`.
+ */
+export type ExternalDelegationRecord =
+  | { readonly kind: 'access'; readonly enabled: boolean }
+  | {
+      readonly kind: 'requested'
+      readonly childId: string
+      readonly requestId?: string
+      readonly label: string
+      readonly name?: string
+      readonly promptHash: string
+    }
+  | { readonly kind: 'started'; readonly childId: string; readonly name: string }
+  | {
+      readonly kind: 'settled'
+      readonly childId: string
+      readonly stopReason: string
+      readonly output: string
+      readonly truncated?: boolean
+      readonly diagnostic?: string
+    }
+  | { readonly kind: 'failed'; readonly childId: string; readonly error: string; readonly code?: string }
+  | {
+      readonly kind: 'message'
+      readonly childId: string
+      readonly text: string
+      readonly truncated?: boolean
+    }
 
 /**
  * The binding snapshot carried by the ownership marker. Ids are plain
@@ -151,6 +228,8 @@ const RECORD_TYPE = {
   binding: 'plugin:dsh-ear/binding',
   promotion: 'plugin:dsh-ear/promotion',
   handoff: 'plugin:dsh-ear/handoff',
+  delegation: 'plugin:dsh-ear/delegation',
+  child: 'plugin:dsh-ear/child',
 } as const
 
 type RecordType = (typeof RECORD_TYPE)[keyof typeof RECORD_TYPE]
@@ -174,6 +253,52 @@ export function markPromotedSession(
 ): boolean {
   try {
     writerFor(session)(session, RECORD_TYPE.promotion, record)
+    return true
+  } catch (error) {
+    onError?.(error)
+    return false
+  }
+}
+
+/**
+ * Write one delegation ledger fact onto the EXTERNAL parent session.
+ * Unlike every other record this one can be a GATE: a `requested` ticket
+ * must be durable before the upstream start runs, so the caller decides
+ * whether a failure is contained (`best-effort`) or propagated.
+ * @param session - the external parent session.
+ * @param record - the ledger fact.
+ * @param mode - `gate` rethrows the append failure; `best-effort` reports it.
+ * @returns whether the record was written.
+ */
+export function writeDelegationRecord(
+  session: Session,
+  record: ExternalDelegationRecord,
+  mode: 'gate' | 'best-effort',
+  onError?: (error: unknown) => void,
+): boolean {
+  try {
+    writerFor(session)(session, RECORD_TYPE.delegation, record)
+    return true
+  } catch (error) {
+    if (mode === 'gate') throw error
+    onError?.(error)
+    return false
+  }
+}
+
+/**
+ * Write one harness-child record onto the CHILD projection session
+ * (ADR-0016). Always best-effort: the harness remains the authority and a
+ * rejected append must never break the parent session.
+ * @returns whether the record was written.
+ */
+export function writeChildRecord(
+  session: Session,
+  record: ExternalChildRecord,
+  onError?: (error: unknown) => void,
+): boolean {
+  try {
+    writerFor(session)(session, RECORD_TYPE.child, record)
     return true
   } catch (error) {
     onError?.(error)
@@ -220,6 +345,7 @@ function recordTypeFor(event: RuntimeEvent): RecordType | undefined {
     case 'reasoning.delta':
     case 'tool.observed':
     case 'plan.updated':
+    case 'session.message':
       return RECORD_TYPE.output
     case 'turn.ended':
       return RECORD_TYPE.turn

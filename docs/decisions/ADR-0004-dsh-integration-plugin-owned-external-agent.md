@@ -4,6 +4,8 @@
 
 Accepted（M3 已在真实 DSH `0.2.2-rc.5` web profile 中验证：`pnpm test:host` → `tests/integration/dsh-host.spec.ts` 11/11；证据与限制见 [DSH Integration](../architecture/dsh-integration.md) §7–§8）
 
+> 决策 4 的 veto 由 [ADR-0015](./ADR-0015-native-subagent-delegation.md) 增加受信委派路径，由 [ADR-0016](./ADR-0016-harness-owned-child-sessions.md) 增加子会话拒绝规则。
+
 ## Date
 
 2026-12-11

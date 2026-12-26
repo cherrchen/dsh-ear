@@ -306,6 +306,7 @@ class RuntimeServiceImpl implements RuntimeService {
     // prepareTools) but hidden from resumeSession/getSession until committed.
     this.sessions.set(sessionId, session)
     try {
+      request.prepareEvents?.((listener) => session.subscribe(listener))
       await request.prepareTools?.(sessionId)
       // Disposal may already have detached this provisional session. No await
       // may separate this check from queueing createAndAttach below.

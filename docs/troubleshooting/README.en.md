@@ -28,6 +28,7 @@ Only issues that are expected to recur and are costly to diagnose are worth reco
 - [Host-lane restart flake: process-global fail-loud handlers surviving across boots](./host-restart-flake-fail-loud-handlers.md) — the full causal chain behind the intermittent Linux CI restart failure and the test-support fix. (Chinese only)
 - [Desktop plugin enable fails: ENOENT lstat `profiles/*/node_modules/.pnpm/...`](./desktop-plugin-enable-enoent-pnpm-path.md) — a `link:` install leaks the workspace pnpm virtual-store path into the desktop profile; install the packed tarball instead. (Chinese only)
 - [New Session fails: `dsh-scope: scope key is already bound to a parent`](./new-session-fails-scope-key-already-bound.md) — a blank external session is probed as a reusable blank; the preset-free refusal escapes as a raw scope error and is now translated to `agent-preset/locked`. (Chinese only)
+- [New Session reports `domain 'dsh_ear' is closed` after a plugin reload](./new-session-closed-domain.md) — a stale blank-session reuse guard reads a closed binding store. (Chinese only)
 
 ## Naming Convention
 

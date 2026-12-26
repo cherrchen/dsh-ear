@@ -4,6 +4,8 @@
 
 Accepted（2026-12-13 与维护者对 Align：Q1=A、Q2=推理等级、Q3=预设默认值暂定、Q4=发现不落库）
 
+> 默认模型恢复与源会话回退的时机由 [ADR-0014](./ADR-0014-model-selection-settlement.md) 修订。
+
 ## Date
 
 2026-12-13

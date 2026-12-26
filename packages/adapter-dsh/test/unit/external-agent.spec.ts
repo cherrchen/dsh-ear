@@ -575,9 +575,15 @@ describe('ExternalAgent model, options and maintenance', () => {
   })
 
   it('runMaintenance executes while idle and rejects during a turn', async () => {
-    const { agent, runtime } = harness()
+    const { host, agent, runtime } = harness()
+    const statuses: string[] = []
+    host.ctx.on('agent/status', (payload: { status: string }) => {
+      statuses.push(payload.status)
+    })
     await expect(agent.runMaintenance(async () => 'done')).resolves.toBe('done')
+    expect(statuses).toEqual([])
     agent.followup(textMessage('busy'))
+    expect(statuses).toEqual(['running'])
     await flush()
     expect(() => agent.runMaintenance(async () => 'nope')).toThrowError(/cannot run maintenance/)
     turnEndedEnvelope(runtime, 'rt-turn-1')
@@ -1191,5 +1197,121 @@ describe('ExternalAgent teardown during a turn', () => {
       'the driver failure is logged',
     ).toBe(true)
     await agent.dispose()
+  })
+})
+
+describe('pull-only subagent inbound (ADR-0015 decision 7)', () => {
+  function subagentHarness(
+    hook: (childId: string, kind: string, text: string, stopReason?: string) => boolean,
+  ) {
+    const host = createFakeCordisContext()
+    const { session, inboxState, appended } = createFakeSession('agent-test')
+    const runtime = createFakeRuntimeHandle()
+    const agent = new ExternalAgent({
+      hostCtx: host.ctx,
+      session,
+      runtime,
+      agentDefinitionId: 'def-1',
+      lastTurn: 0,
+      readInbox: () => inboxState,
+      records: new SessionRecordWriter(session),
+      onSubagentMessage: hook,
+    })
+    return { host, session, inboxState, appended, runtime, agent }
+  }
+
+  function childMessage(
+    kind: 'agent-message' | 'subagent-settled',
+    senderSessionId: string,
+    text: string,
+    stopReason?: string,
+  ) {
+    return {
+      id: `child-msg-${senderSessionId}`,
+      role: 'user',
+      source: { kind, senderSessionId, ...(stopReason === undefined ? {} : { stopReason }) },
+      content: [{ type: 'text', text }],
+    } as never
+  }
+
+  it('an accepted agent-message never enters the inbox and starts no turn', async () => {
+    const calls: { childId: string; kind: string; text: string }[] = []
+    const { agent, inboxState, runtime } = subagentHarness((childId, kind, text) => {
+      calls.push({ childId, kind, text })
+      return true
+    })
+    agent.followup(childMessage('agent-message', 'child-1', 'note for you'))
+    await flush()
+    expect(calls).toEqual([{ childId: 'child-1', kind: 'agent-message', text: 'note for you' }])
+    expect(inboxState.queues['next-turn']).toHaveLength(0)
+    expect(inboxState.queues['next-step']).toHaveLength(0)
+    expect(runtime.submits).toHaveLength(0)
+    expect(agent.status).toBe('idle')
+  })
+
+  it('an accepted steer message is absorbed the same way', async () => {
+    const { agent, inboxState } = subagentHarness(() => true)
+    agent.steer(childMessage('agent-message', 'child-1', 'steering note'))
+    await flush()
+    expect(inboxState.queues['next-step']).toHaveLength(0)
+    expect(inboxState.queues['next-turn']).toHaveLength(0)
+  })
+
+  it('a subagent-settled notice forwards its stop reason', async () => {
+    const calls: { stopReason?: string }[] = []
+    const { agent } = subagentHarness((_childId, _kind, _text, stopReason) => {
+      calls.push({ stopReason })
+      return true
+    })
+    agent.followup(childMessage('subagent-settled', 'child-1', 'final output', 'completed'))
+    expect(calls).toEqual([{ stopReason: 'completed' }])
+  })
+
+  it('a refused agent-message falls through to the existing behaviour', async () => {
+    const { agent, inboxState, runtime } = subagentHarness(() => false)
+    agent.followup(childMessage('agent-message', 'stranger', 'unregistered'))
+    await flush()
+    expect(inboxState.queues['next-turn']).toHaveLength(0) // consumed into a turn
+    expect(runtime.submits.length).toBeGreaterThan(0)
+  })
+
+  it('without a hook, agent-message input behaves exactly as before', async () => {
+    const { agent, runtime } = harness()
+    agent.followup(childMessage('agent-message', 'child-1', 'no hook'))
+    await flush()
+    expect(runtime.submits.length).toBeGreaterThan(0)
+  })
+
+  it('a user-source message never reaches the hook', async () => {
+    let called = false
+    const { agent, runtime } = subagentHarness(() => {
+      called = true
+      return true
+    })
+    agent.followup(textMessage('ordinary input'))
+    await flush()
+    expect(called).toBe(false)
+    expect(runtime.submits.length).toBeGreaterThan(0)
+  })
+
+  it('an accepted inject message is absorbed instead of throwing', () => {
+    const calls: { childId: string; text: string }[] = []
+    const { agent } = subagentHarness((childId, _kind, text) => {
+      calls.push({ childId, text })
+      return true
+    })
+    // The manager delivers through `inject` while the tree is closing.
+    agent.inject(childMessage('agent-message', 'child-1', 'closing note'))
+    expect(calls).toEqual([{ childId: 'child-1', text: 'closing note' }])
+  })
+
+  it('a refused inject message still throws UNSUPPORTED', () => {
+    const { agent } = subagentHarness(() => false)
+    try {
+      agent.inject(childMessage('agent-message', 'stranger', 'not ours'))
+      expect.unreachable('inject must throw')
+    } catch (error) {
+      expect(isRuntimeError(error, 'UNSUPPORTED')).toBe(true)
+    }
   })
 })

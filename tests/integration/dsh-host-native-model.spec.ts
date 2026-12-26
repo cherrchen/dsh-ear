@@ -34,6 +34,7 @@ import {
   type BootedHost,
   type DshRuntimeLib,
 } from './support/host.ts'
+import { installScriptedLlm } from './support/scripted-llm.ts'
 import { ofType, readAllEvents } from './support/events.ts'
 
 const FIXTURE_REL = join('..', 'adapter-acp', 'test', 'fixtures', 'fixture-agent.mjs')
@@ -505,6 +506,33 @@ describe('native model routing on a real DSH host', () => {
     // A restart must resume the existing harness session, not mint another.
     expect(Object.keys(store.sessions)).toHaveLength(1)
   }, 420_000)
+
+  it('accepts native input when a second promotion loses to a real pick', async () => {
+    const ctx = hosts[0]!.ctx
+    installScriptedLlm(ctx, async () => ({ text: 'local native response' }))
+    const sc = sessionController(ctx)
+    const remote = externalRemote(ctx)
+    const { sessionId } = (await sc.create({ workspaceId: state.workspaceId })) as { sessionId: string }
+    await sc.selectModel({ sessionId, provider: RUNTIME_ID, model: 'fast' })
+    let target: string | undefined
+    await waitFor('first promotion', async () => {
+      const values = await projections(ctx, sessionId)
+      target = (values.externalAgentRuntime as { promotedSessionId?: string })?.promotedSessionId
+      return target !== undefined
+    })
+    await remote.acknowledgePromotion({ sessionId, target }, sig())
+    const bindings = async () =>
+      (await remote.listBindings({}, sig())) as { sessionId: string; status: string }[]
+    const previous = new Set((await bindings()).map((b) => b.sessionId))
+    await sc.selectModel({ sessionId, provider: RUNTIME2_ID, model: 'fast' })
+    await sc.selectModel({ sessionId, provider: 'scripted', model: 'plain' })
+    await waitFor('superseded target closed', async () =>
+      (await bindings()).some((b) => !previous.has(b.sessionId) && b.status === 'closed'),
+    )
+    const result = await promptAndWait(ctx, sessionId, 'native after rollback', 'req-native-rollback')
+    expect(result.reason).toBe('idle')
+    expect(JSON.stringify(result.events)).toContain('local native response')
+  })
 
   it('keeps the legacy Remote creation path working', async () => {
     const ctx = hosts.at(-1)!.ctx

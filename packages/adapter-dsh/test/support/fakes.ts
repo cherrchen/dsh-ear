@@ -79,6 +79,8 @@ export interface FakeCordisContext {
   readonly services: Map<string, unknown>
   /** Disposers collected from `ctx.effect` bodies. */
   readonly effects: (() => unknown)[]
+  /** Every root-level `ctx.emit(name, ...args)` broadcast. */
+  readonly emitted: { event: string; args: unknown[] }[]
 }
 
 /**
@@ -94,6 +96,7 @@ export function createFakeCordisContext(): FakeCordisContext {
   const plugins: { plugin: unknown; config: unknown }[] = []
   const services = new Map<string, unknown>()
   const effects: (() => unknown)[] = []
+  const emitted: { event: string; args: unknown[] }[] = []
   const calls: { scope: string; level: string; message: string }[] = []
 
   const makeLogger = (scope: string): FakeLogger => ({
@@ -187,6 +190,9 @@ export function createFakeCordisContext(): FakeCordisContext {
       void track()
       return { dispose: track }
     },
+    emit(name: string, ...args: unknown[]) {
+      emitted.push({ event: String(name), args })
+    },
     extend() {
       return ctx
     },
@@ -200,6 +206,7 @@ export function createFakeCordisContext(): FakeCordisContext {
     plugins,
     services,
     effects,
+    emitted,
   }
 }
 
@@ -371,6 +378,7 @@ export function createFakeRuntimeHandle(sessionId: string = 'rt-session-1'): Fak
       return () => listeners.delete(listener)
     },
     async whenIdle() {},
+    async refreshBlankSession() {},
     async detach() {
       handle.detached += 1
       handle.state = 'detached'
@@ -827,6 +835,8 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
       cwd: string
       sessionId?: RuntimeSessionId
       host?: { kind: string; ref: string }
+      prepareTools?: (sessionId: RuntimeSessionId) => Promise<void>
+      prepareEvents?: (subscribe: RuntimeSessionHandle['subscribe']) => void
     }) => {
       runtimeCalls.created.push(request)
       // The real runtime persists the binding inside createSession before the
@@ -846,6 +856,11 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
         updatedAt: now,
         revision: 0,
       } as RuntimeBinding)
+      // Mirror the real transaction: tool preparation runs after the
+      // provisional session exists but before the native session RPC —
+      // here, before the handle resolves.
+      request.prepareEvents?.((listener) => runtimeHandle.subscribe(listener))
+      await request.prepareTools?.(sessionId)
       // The shared create handle stands in for every created session; close
       // persists the most recently created binding, matching core semantics
       // for the single-create tests that use it.
@@ -875,7 +890,57 @@ export function createFakeLifecycleEnv(): FakeLifecycleEnv {
     getSession: () => undefined,
     getBinding: async () => undefined,
     listBindings: async () => [],
-    tools: {},
+    // The real Tool Contribution API: registrations, attach/detach and the
+    // grant ledger are recorded so tests can inspect what a contributor did.
+    tools: (() => {
+      const state = {
+        registrations: [] as { toolId: string; name: string; disposed: boolean }[],
+        attaches: [] as { sessionId: string; toolId: string }[],
+        detaches: [] as { sessionId: string; toolId: string }[],
+        grants: [] as { grantId: string; sessionId: string; toolId: string }[],
+        revoked: [] as string[],
+      }
+      let counter = 0
+      return {
+        state,
+        contributor(id: unknown) {
+          return {
+            id,
+            register(definition: { name: string }, _handler: unknown) {
+              counter += 1
+              const toolId = `tool-${counter}`
+              const registration = { toolId, name: definition.name, disposed: false }
+              state.registrations.push(registration)
+              return {
+                toolId,
+                dispose: async () => {
+                  registration.disposed = true
+                },
+              }
+            },
+            attach: async (sessionId: unknown, toolId: unknown) => {
+              state.attaches.push({ sessionId: String(sessionId), toolId: String(toolId) })
+              return { state: 'pending' as const }
+            },
+            detach: async (sessionId: unknown, toolId: unknown) => {
+              state.detaches.push({ sessionId: String(sessionId), toolId: String(toolId) })
+            },
+            grant: (sessionId: unknown, toolId: unknown) => {
+              counter += 1
+              const grantId = `grant-${counter}`
+              const grant = { grantId, sessionId: String(sessionId), toolId: String(toolId) }
+              state.grants.push(grant)
+              return { grantId, sessionId, toolId, issuedAt: Date.now() }
+            },
+            revoke: (grantId: unknown) => {
+              state.revoked.push(String(grantId))
+            },
+            list: () => [],
+            dispose: async () => {},
+          }
+        },
+      }
+    })(),
   }
   return {
     host,

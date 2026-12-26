@@ -34,7 +34,7 @@ import type { ExternalAgentRuntimeApi, SessionInstructions } from 'dsh-ear/contr
 | ------------------------------ | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `listAgents()`                 | `() => readonly AgentDefinition[]`                                                                        | `agents[]` 配置的全部定义；未配置时为空数组                                                                                                                                                                                                                                                                                                 |
 | `probeAgent(agentId, signal?)` | `(id, signal?) => Promise<AgentProbe>`                                                                    | 不建会话地探测：`reachable`/`auth`/`agentInfo`/`protocolVersion`/`problems`                                                                                                                                                                                                                                                                 |
-| `createSession(req)`           | `(CreateSessionRequest) => Promise<RuntimeSessionHandle>`                                                 | 建 native 会话；`req = {agentId, cwd, sessionId?, host?, instructions?, prepareTools?, signal?}`；`instructions` 在 harness 未协商 `session.systemPromptAppend` 时抛 `UNSUPPORTED`；`prepareTools(sessionId)` 在 provisional 会话注册后、native 会话 RPC 前运行（挂贡献工具的窗口），其失败丢弃会话并撤权                                   |
+| `createSession(req)`           | `(CreateSessionRequest) => Promise<RuntimeSessionHandle>`                                                 | `req = {agentId, cwd, sessionId?, host?, instructions?, prepareEvents?, prepareTools?, signal?}`；未协商 `session.systemPromptAppend` 时传入 `instructions` 抛 `UNSUPPORTED`。首次附着前依次调用 [`prepareEvents`](../architecture/session-lifecycle.md#6-事件) 和 [`prepareTools`](../guide/tool-contribution.md)                          |
 | `resumeSession(id, opts?)`     | `(RuntimeSessionId, {signal?, attach?: 'eager'\|'lazy', instructions?}) => Promise<RuntimeSessionHandle>` | 重挂持久化 binding；`lazy` 校验 binding 后返回 detached 句柄，首次输入才真正 attach；`closed`/`unrecoverable` binding 抛 `INVALID_STATE`/`RESUME_UNAVAILABLE`，无 binding 抛 `NOT_FOUND`；binding 带 `instructionsVersion` 时必须给出同版本 `instructions`（冷挂缺/错版本或多余 instructions 抛 `CONFLICT`；live 会话以保留副本逐字段比对） |
 | `getSession(id)`               | `(RuntimeSessionId) => RuntimeSessionHandle \| undefined`                                                 | 仅内存中持有的 live 句柄；冷会话与尚未提交的 provisional create 返回 `undefined`                                                                                                                                                                                                                                                            |
 | `manageCache(req)`             | `({action:'keep-alive'}) => Promise<void>`                                                                | 预留的 harness 缓存管理缝；未观察到 `cacheManagement` 能力前一律抛 `UNSUPPORTED`                                                                                                                                                                                                                                                            |
@@ -62,6 +62,8 @@ import type { ExternalAgentRuntimeApi, SessionInstructions } from 'dsh-ear/contr
 | `detach()`                         | `=> Promise<void>`（释放连接，binding 保持 `active`，native 会话不动）                                                                                                                                                                                                                                             |
 | `close()`                          | `=> Promise<void>`（关 native 会话 + binding → `closed`，终态）                                                                                                                                                                                                                                                    |
 
+`handle.cancelChildSession(childId: ExternalSessionId): Promise<void>` 使用 Harness 子会话 ID。未知 ID 返回 `NOT_FOUND`，未通告取消返回 `UNSUPPORTED`。`child-session.updated` 提供 `ChildSessionSnapshot`，省略 `parentId` 表示直属根会话。`child-session.event` 按 `childId` 包装独立事件；`PermissionRequest.childSessionId` 标识审批来源。`session.message` 和工具内容 `type: 'session'` 不证明所有权。
+
 ### 2.2 `ctx.externalAgentDsh` — DshIntegrationService（stable）
 
 DSH 宿主侧门面（`packages/adapter-dsh/src/service.ts`），在 `externalAgentRuntime` 之上多一层宿主生命周期。服务未启动（`ctx.effect` 的 `start()` 完成前）调用会抛错。
@@ -76,6 +78,14 @@ DSH 宿主侧门面（`packages/adapter-dsh/src/service.ts`），在 `externalAg
 | `closeSession(sessionId)`                   | 显式关闭：live agent 直接关；冷 binding 走 lazy resume→close（**不 spawn Harness**）；无 binding 抛 `NOT_FOUND`；binding 无法恢复时直接落 `closed` |
 
 `LiveExternalAgent = { agent: ExternalAgent, session: Session, runtime: RuntimeSessionHandle, binding: RuntimeBinding, dispose(): Promise<void> }`（dispose 顺序：agent → registries → persistence → scope）。
+
+`setNativeSubagents(sessionId, enabled)` 与 `cancelChildSession(sessionId)` 使用 DSH ID，分别指外部父会话与 Harness 子会话投影。`agents[].nativeSubagents` 和注册表同名布尔值只决定新会话的初始授权，缺省为 `false`。开关与运行条件见[使用指南](../guide/using-external-agents.md#7-子智能体)。
+
+内置贡献者 `dsh-ear.native-subagents` 的工具（MCP 实际名称以 `tools/list` 为准）：
+
+- `dsh_subagent_start({description, prompt, name?, request_id?})` 返回 `id`、`name`、`state`。同一会话重复键复用任务，参数不同返回 `CONFLICT`。
+- `dsh_subagent_status({id?, wait_seconds?})` 查询单项或全部，最多等待 45 秒，返回状态、可用结果和未读消息；文本结果最多 32,000 字符。消息已读标记不跨重启。
+- `dsh_subagent_cancel({id})` 仅处理该会话的委派，已结束任务保持原结果。其他会话的任务返回 `NOT_FOUND`。
 
 ### 2.3 `runtime.tools` — ToolContributionApi（stable）
 
@@ -102,8 +112,8 @@ DSH 宿主侧门面（`packages/adapter-dsh/src/service.ts`），在 `externalAg
 - **`ExecutionBoundary`**：`'idle'|'running'|'cancel-requested'|'confirmed'|'unknown'`——snapshot `execution` 与 `turn.ended.execution` 共用；`confirmed` 仅当 native prompt 真实完成/确认（含 harness 自认的 `cancelled` stop reason），强制关闭/detach/传输丢失/失败 prompt 一律 `unknown`。
 - **`SessionState`**：`'starting'|'idle'|'running'|'detached'|'closing'|'closed'|'failed'`。
 - **`TurnOutcome`**：`completed`/`cancelled`/`refused{reason?}`/`max-tokens`/`max-turn-requests`/`failed{failure}`。
-- **`AgentCapabilities`**：`{session:{resume,load,fork,list,close,steering,cancel,systemPromptAppend?}, input:{text:true,image,audio,embeddedResource,resourceLink}, tools:{injection:'none'|'session-start'|…, transports:['stdio'|'http'|'sse']}, permissionRequests, plans, configuration, usageReporting?, cacheManagement?}`——每项是 `Capability = {supported:true} | {supported:false, reason}`；`noCapabilities()` 全不支持。
-- **`RuntimeEvent`**（subscribe 收到的 `event` 字段，`RuntimeEventEnvelope{sessionId, seq, at, replay?, event}`）：`session.state`/`turn.started`/`turn.ended`/`message.delta`/`reasoning.delta`/`tool.observed`/`plan.updated`/`permission.requested`/`permission.resolved`/`config.updated`/`commands.updated`/`session.info`/`usage.reported`/`extension{namespace,name,payload}`；`turn.ended` 另带 `execution?: ExecutionBoundary`（旧回放 envelope 可能缺省）。
+- **`AgentCapabilities`**：`{session:{resume,load,fork,list,close,steering,cancel,systemPromptAppend?,childSessions?}, input:{text:true,image,audio,embeddedResource,resourceLink}, tools:{injection:'none'|'session-start'|…, transports:['stdio'|'http'|'sse']}, permissionRequests, plans, configuration, usageReporting?, cacheManagement?}`——每项是 `Capability = {supported:true} | {supported:false, reason}`；`noCapabilities()` 全不支持。
+- **`RuntimeEvent`**（subscribe 收到的 `event` 字段，`RuntimeEventEnvelope{sessionId, seq, at, replay?, event}`）：`session.state`/`turn.started`/`turn.ended`/`message.delta`/`reasoning.delta`/`tool.observed`/`plan.updated`/`permission.requested`/`permission.resolved`/`config.updated`/`commands.updated`/`session.info`/`usage.reported`/`child-session.updated`/`child-session.event`/`session.message`/`extension{namespace,name,payload}`；`turn.ended` 另带 `execution?: ExecutionBoundary`（旧回放 envelope 可能缺省）。
   - **事件去重约定**：去重键是 `(sessionId, seq)` 且只在**同一个 live handle** 内单调；服务重建（宿主重启/插件重载）后 `seq` 重新从 0 计数，跨生命周期的 envelope 不得按 seq 去重。冷恢复/重挂后的历史回放 envelope 带 `replay?: true` 标记——需要区分实时与重放的消费方以该字段为准，不要靠 `at` 时间戳猜。
   - **Compaction / 折叠**：harness 何时折叠或压缩事件流（compaction）完全由厂商实现决定，runtime 不做任何时机承诺；消费方不得假设 `message.delta`/`reasoning.delta` 序列连续或按固定粒度到达，也不要把"某个 delta 之后应出现某事件"写进断言。
 - **`ConfigOption`**：`{id, label?, category?: 'model'|'mode'|'effort'|…, value, options?: [{value,label?}], …}`（字段以 `events.ts` 为准）；`PermissionOutcome` 为 harness 提供选项 optionId 的选中结果。
@@ -133,7 +143,9 @@ wire 通道 `/api` → namespace `externalAgentRuntime`（`packages/adapter-dsh/
 | `discoverRuntimeModels` | `{id}`                                                  | `ModelDiscoveryResult` | 经短期 ACP 探针读取 `model`/`thought_level`；只返回结果，不落库                                          |
 | `discoverDraftModels`   | `{command, args?, env?, envPolicy?, passEnv?, flavor?}` | `ModelDiscoveryResult` | 对未保存草稿做同上发现                                                                                   |
 | `promoteSession`        | `{sessionId}`                                           | `{sessionId}`          | 显式提升 blank 原生会话；正常 GUI 路径由原生模型选择自动触发                                             |
-| `acknowledgePromotion`  | `{sessionId, target}`                                   | void                   | 在打开已提升的目标后确认导航，解除原生会话发送保护。未提交、目标不匹配或重复确认均无效                   |
+| `acknowledgePromotion`  | `{sessionId, target}`                                   | void                   | 浏览器离开已提升的源会话后确认；`target` 必须等于持久化标记，随后写回真实模型并解除发送保护。幂等        |
+| `setNativeSubagents`    | `{sessionId, enabled}`                                  | `{enabled, exposure}`  | 启用或撤销单个会话的 DSH 原生子 Agent 委派（ADR-0015）                                                   |
+| `cancelChildSession`    | `{sessionId}`                                           | void                   | 停止一个 Harness 子会话；`sessionId` 是 DSH 投影会话 id，未通告取消时拒绝（ADR-0016）                    |
 
 **错误映射**（`toRemoteError`）：runtime `NOT_FOUND`/`UNSUPPORTED`/`INVALID_INPUT` → `external-agent/not-found` / `external-agent/unsupported` / `gateway/bad-request`；其余一切（含 `UNAUTHORIZED`、`RUNTIME_*`、非 RuntimeError）→ `gateway/internal`。`getBinding`/`runtimeHandle` 的冷会话查找直接抛 `external-agent/not-found`（details `{sessionId, kind}`）。
 

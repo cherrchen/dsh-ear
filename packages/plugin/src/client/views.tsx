@@ -52,6 +52,7 @@ import type {
   ExternalNoticeChatData,
   ExternalPlanChatData,
   ExternalReasoningChatData,
+  ExternalSessionMessageChatData,
   ExternalToolChatData,
 } from './nodes.ts'
 import type { ExternalAgentKey } from './locales.ts'
@@ -73,7 +74,12 @@ type T = TranslateNS<'external-agent'>
 /** Full props of one external chat renderer. */
 type NodeProps<
   Kind extends
-    'external-message' | 'external-reasoning' | 'external-tool' | 'external-plan' | 'external-notice',
+    | 'external-message'
+    | 'external-reasoning'
+    | 'external-tool'
+    | 'external-plan'
+    | 'external-notice'
+    | 'external-session-message',
 > = PropsRuntime<'conversation.chat.node', Kind> & PropsLocale<'external-agent'> & PropsRenderFactories
 
 /* ------------------------------------------------------------------------ */
@@ -356,6 +362,15 @@ function ToolContentView({
           <span>{t('node.tool.terminal', { id: item.terminalId })}</span>
         </div>
       )
+    case 'session':
+      // Display-only reference (ADR-0016): rendered as a plain labelled text,
+      // never a navigation affordance — ownership stays with the tree panel.
+      return (
+        <div className={css.terminalNote} data-session-ref={item.sessionId}>
+          <IconBranchOutlineRegular size={14} />
+          <span>{t('node.tool.sessionRef', { id: item.sessionId })}</span>
+        </div>
+      )
   }
 }
 
@@ -578,6 +593,41 @@ export const ExternalNoticeView = memo(function ExternalNoticeView({ node, t }: 
         )}
         <span className={css.noticeText}>{text}</span>
         {failure !== undefined && <code className={css.noticeCode}>{failure.code}</code>}
+      </div>
+    </NodeFrame>
+  )
+})
+
+/* ------------------------------------------------------------------------ */
+/* external-session-message                                                  */
+/* ------------------------------------------------------------------------ */
+
+export type ExternalSessionMessageViewProps = NodeProps<'external-session-message'>
+
+/**
+ * One inter-session message (ADR-0016): compact, attributed, never user
+ * text. The attribution names the sender/recipient session ids verbatim —
+ * the log carries no display names for them.
+ */
+export const ExternalSessionMessageView = memo(function ExternalSessionMessageView({
+  node,
+  t,
+}: ExternalSessionMessageViewProps) {
+  const data: ExternalSessionMessageChatData = node.data
+  const labels = useMarkdownLabels(t)
+  const attribution =
+    data.senderId !== undefined || data.recipientId !== undefined
+      ? `${data.senderId ?? t('node.sessionMessage.unknownParty')} → ${data.recipientId ?? t('node.sessionMessage.unknownParty')}`
+      : undefined
+  if (data.text.trim() === '') return null
+  return (
+    <NodeFrame>
+      <div className={css.notice} data-notice-kind="session-message">
+        <IconBranchOutlineRegular size={14} className={css.noticeWarn} />
+        <span className={css.noticeText}>
+          {attribution !== undefined && <span className={css.hint}>{attribution} </span>}
+          <MarkdownText text={data.text} labels={labels} variant="compact" />
+        </span>
       </div>
     </NodeFrame>
   )

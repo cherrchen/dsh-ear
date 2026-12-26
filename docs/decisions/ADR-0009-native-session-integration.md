@@ -4,6 +4,8 @@
 
 Accepted（2026-12-13；依据 B0 真实 Host 探针证据与 Phase B 实施结果。修订 [ADR-0004](./ADR-0004-dsh-integration-plugin-owned-external-agent.md) 决策 3 与决策 5，详见「对既有决策的修订」）
 
+> 默认模型恢复与源会话回退的时机由 [ADR-0014](./ADR-0014-model-selection-settlement.md) 修订。
+
 ## Date
 
 2026-12-13
