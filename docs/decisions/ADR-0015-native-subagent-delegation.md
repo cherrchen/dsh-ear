@@ -32,6 +32,8 @@ Proposed（2026-12-26，随 `feat/model-transition-and-subagent-integration` 的
 
    ACP 只在会话创建或恢复时接收 MCP Server，因此运行中启用需要重新 attach；会话须已成功完成至少一轮，Harness 不支持恢复时明确拒绝。启用状态写入会话记录，恢复时据此重新授权。撤销立即生效。
 
+   后续补充：首条消息前的新会话可通过替换空白连接直接启用，见 [DSH 集成](../architecture/dsh-integration.md)。
+
 4. **模型、preset 与权限遵循 DSH 设置**：
    - 模型取 DSH 子 Agent 默认路由，否则取真实的部署默认模型，绝不使用虚拟标签；
    - preset 取注册表当前默认值；

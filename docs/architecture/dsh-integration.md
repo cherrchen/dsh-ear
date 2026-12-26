@@ -136,6 +136,8 @@ Harness ─ACP subagent_update─▶ adapter-acp 注册表 ─▶ child-session.
 
 创建时通过 [`prepareEvents`](./session-lifecycle.md#6-事件) 提前订阅。DSH 适配器按到达顺序暂存 `child-session.*` 与 `session.state`，父会话发布完成后同步交给投影器并切换到实时订阅。冷恢复从取得惰性句柄起暂存，等子会话崩溃修复结束再交接。每次发布最多暂存 1,024 条，超限会使本次发布失败并回滚，避免仅导入部分事件。
 
+**首条消息前启用委派**是 [ADR-0015 决策 3](../decisions/ADR-0015-native-subagent-delegation.md) 的补充。旧实现要求先完成一轮，因为部分 Harness 无法加载空会话。现在 `setNativeSubagents` 在 Agent 空闲维护期间检查回合记录。对于从未提交输入的新会话，`refreshBlankSession` 用独立连接执行带 MCP 端点的 `session/new`，恢复当前配置，按修订号更新持久绑定，再释放旧连接。DSH 会话 ID 不变。准备失败时保留原连接并撤销授权。已有回合的会话仍须成功完成至少一轮并支持恢复，不能用新会话覆盖历史。
+
 父会话仅断开传输时保留委派账本。最终释放时，先清理原生子任务并停止 Agent，再撤销剩余授权、等待已排队的账本写入并释放内存。迟到的任务结果不能重建已释放的账本。
 
 ## 9. 已知限制

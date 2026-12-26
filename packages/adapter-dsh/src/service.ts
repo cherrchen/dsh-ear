@@ -451,14 +451,8 @@ export class DshIntegrationService extends Service {
    * Enable or revoke native-subagent delegation for one live external
    * session (ADR-0015 decision 3).
    *
-   * Enable is a re-attach transaction: the harness only learns MCP servers
-   * at session creation/load, so the live connection detaches after the
-   * grant lands and the next prompt re-attaches with the endpoint. It is
-   * therefore refused while the session is busy, while the harness cannot
-   * resume at all (`resumeStrategy: 'none'`), or while the session has no
-   * completed turn — a zero-turn session answers session/load with
-   * session_not_found on real harnesses, so detaching it would destroy a
-   * usable blank session.
+   * Before the first prompt, replace only the empty native session.
+   * Once history exists, only a successful turn permits lazy re-attach.
    *
    * Disable takes effect immediately: grants are revoked and the tools
    * detach; running children keep running.
@@ -482,7 +476,8 @@ export class DshIntegrationService extends Service {
       await delegation.writeAccessRecord(live.session, false)
       return { enabled: false, exposure: 'detached' }
     }
-    if (live.binding.resumeStrategy === 'none') {
+    const history = this.turnHistory(live.session)
+    if (history !== 'blank' && live.binding.resumeStrategy === 'none') {
       throw new RuntimeError(
         'UNSUPPORTED',
         `the harness of external session "${sessionId}" cannot resume sessions; ` +
@@ -490,13 +485,10 @@ export class DshIntegrationService extends Service {
         { details: { sessionId } },
       )
     }
-    if (!this.hasCompletedTurn(live.session)) {
-      throw new RuntimeError(
-        'INVALID_STATE',
-        `external session "${sessionId}" has no completed turn yet; send a first message, ` +
-          `or enable native subagents on the harness so new sessions start with them`,
-        { details: { sessionId } },
-      )
+    if (history === 'incomplete') {
+      throw new RuntimeError('INVALID_STATE', 'Finish a turn successfully before enabling DSH subagents.', {
+        details: { sessionId },
+      })
     }
     // The re-attach transaction runs as maintenance: the agent refuses when
     // busy and holds the driver meanwhile, so no prompt can slip between the
@@ -507,8 +499,9 @@ export class DshIntegrationService extends Service {
       transaction = live.agent.runMaintenance(async () => {
         await delegation.attachAndGrant(runtimeSessionId)
         try {
+          if (history === 'blank') await live.runtime.refreshBlankSession()
           await delegation.writeAccessRecord(live.session, true)
-          await live.runtime.detach()
+          if (history === 'completed') await live.runtime.detach()
         } catch (error: unknown) {
           // Half-enabled is never a valid end state: the grant dies with the
           // transaction so ledger, grants and attachment never disagree.
@@ -524,21 +517,22 @@ export class DshIntegrationService extends Service {
       )
     }
     await transaction
-    return { enabled: true, exposure: 'pending' }
+    return { enabled: true, exposure: history === 'blank' ? 'attached' : 'pending' }
   }
 
-  /** Whether the session log records at least one turn that ended completed. */
-  private hasCompletedTurn(session: Session): boolean {
+  private turnHistory(session: Session): 'blank' | 'completed' | 'incomplete' {
+    let started = false
     try {
       for (const event of session.ownEvents()) {
+        if (event.type === 'turn/start') started = true
         if (event.type !== 'turn/end') continue
-        const reason = (event.data as { reason?: { kind?: unknown } } | undefined)?.reason
-        if (reason?.kind === 'completed') return true
+        started = true
+        if (event.data.reason.kind === 'completed') return 'completed'
       }
     } catch {
-      // An unreadable log answers conservatively: no completed turn.
+      return 'incomplete'
     }
-    return false
+    return started ? 'incomplete' : 'blank'
   }
 
   /** Resume (or lazily re-attach) one persisted external session. */

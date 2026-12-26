@@ -653,6 +653,19 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     expect(denied?.text ?? '').toMatch(/grant-revoked|not-attached|denied/)
   }, 240_000)
 
+  it('enables delegation before the first message on a default-off session', async () => {
+    const ctx = hosts[0]!.ctx
+    const remote = externalRemote(ctx)
+    const { sessionId } = await remote.createExternalSession({ agentId: AGENT_OFF, cwd: workdir }, sig())
+    await expect(remote.setNativeSubagents({ sessionId, enabled: true }, sig())).resolves.toMatchObject({
+      enabled: true,
+      exposure: 'attached',
+    })
+    const events = await promptAndWait(ctx, sessionId, 'req-blank-toggle', 'status please')
+    expect(lastTurnEndKind(events)).toBe('completed')
+    expect(outputText(events)).toContain('dsh_subagent_start')
+  }, 180_000)
+
   it('host restart keeps results readable and admits a native-UI follow-up', async () => {
     const oldHost = hosts.shift()!
     await oldHost.shutdown.shutdown(0).catch(() => {})

@@ -231,10 +231,8 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
   }
 
   /**
-   * Enable or revoke native-subagent delegation for one live external
-   * session (ADR-0015 decision 3). Enable detaches the live connection so
-   * the next prompt re-attaches with the tools; it is refused while the
-   * session is busy, cannot resume, or has no completed turn yet.
+   * Enable on a blank session by replacing its empty harness session.
+   * Completed sessions reattach on demand. Revocation is immediate.
    */
   @Remote('setNativeSubagents')
   async setNativeSubagents(

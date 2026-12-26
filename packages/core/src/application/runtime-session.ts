@@ -149,6 +149,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   private attachPromise: Promise<void> | undefined
   private execution: ExecutionBoundary = 'idle'
   private readonly instructions: SessionInstructions | undefined
+  private pristine: boolean
+  private refreshing = false
   private draining = false
   private detaching = false
   /**
@@ -170,6 +172,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     this.deps = init.deps
     this.definition = init.definition
     this.runtime = init.runtime
+    this.pristine = init.mode === 'create'
     this.binding = init.binding
     this.instructions = init.instructions
     this.bindingPersisted = init.mode === 'resume'
@@ -259,6 +262,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     }
 
     const item = { id: inputId, content: [...content] }
+    if (this.refreshing) throw this.invalidState('blank session is being refreshed')
+    this.pristine = false
     this.queue.push(item)
     this.kick()
     // Let an in-flight drain finalize (its `finally` may restart for this
@@ -336,6 +341,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     if (native === undefined || !isAttachedState(this.sessionState)) {
       throw this.invalidState(`session ${this.id} has no attached native session`)
     }
+    if (this.refreshing) throw this.invalidState('blank session is being refreshed')
     const capability = native.capabilities.configuration
     if (capability.supported === false) {
       throw unsupported('session.setConfigOption', capability.reason)
@@ -368,6 +374,74 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   async attach(): Promise<void> {
     this.assertServiceAlive()
     await this.ensureAttached()
+  }
+
+  // A zero-turn ACP session may not exist in the harness's load store.
+  // Stage session/new on a separate connection so a failed launch, option
+  // replay or binding CAS leaves the original blank session usable.
+  async refreshBlankSession(): Promise<void> {
+    await this.serialized(async () => {
+      this.assertAcceptingWork()
+      if (!this.pristine || this.sessionState !== 'idle' || this.children.size > 0) {
+        throw this.invalidState('only a new, idle session can be replaced')
+      }
+      this.refreshing = true
+      try {
+        await this.replaceBlankNative()
+      } finally {
+        this.refreshing = false
+      }
+    })
+  }
+
+  private async replaceBlankNative(): Promise<void> {
+    const options = this.advertisedConfigOptions
+    const connection = await this.runtime.connect(this.definition, this.deps.host)
+    let lost = false
+    const unsubscribe = connection.onClosed((failure) => {
+      lost = true
+      if (this.connection === connection) this.handleConnectionClosed(failure)
+    })
+    let publish: EndpointPublish | undefined
+    let native: AgentSessionPort | undefined
+    try {
+      this.assertInstructionsNegotiated(connection.capabilities)
+      publish = await this.prepareEndpointForAttach(connection.capabilities)
+      if (publish.handle === undefined) throw unsupported('tools.exposure', 'no compatible tool endpoint')
+      native = await connection.createSession({
+        cwd: this.binding.cwd,
+        toolEndpoints: publish.endpoints,
+        ...(this.instructions !== undefined ? { instructions: this.instructions } : {}),
+        sink: this.connectionSink(connection),
+      })
+      let current = native.configOptions
+      for (const option of options) {
+        if (current.find((item) => item.id === option.id)?.currentValue !== option.currentValue) {
+          current = await native.setConfigOption(option.id, option.currentValue)
+        }
+      }
+      if (lost) throw this.lostAttachError()
+      this.assertAcceptingWork()
+      await this.persistBinding({
+        externalSessionId: native.externalSessionId,
+        resumeStrategy: connection.resumeStrategy,
+      })
+    } catch (error) {
+      unsubscribe()
+      await native?.close().catch(() => {})
+      await connection.close().catch(() => {})
+      await this.closeLeakedEndpoint(publish?.handle)
+      throw error
+    }
+    await this.teardownConnection({ closeNative: true })
+    this.connection = connection
+    this.unsubscribeClosed = unsubscribe
+    this.adoptSession(native, publish)
+    if (lost) {
+      this.handleConnectionClosed(undefined)
+      throw this.lostAttachError()
+    }
+    this.setState('idle')
   }
 
   async detach(): Promise<void> {

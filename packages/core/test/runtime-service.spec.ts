@@ -923,6 +923,19 @@ describe('session instructions', () => {
 })
 
 describe('prepareTools composition', () => {
+  it('keeps the original connection usable if blank replacement cannot expose tools', async () => {
+    const { service, runtime } = makeService()
+    const session = await service.createSession(createRequest())
+    const original = session.snapshot().binding
+    await expect(session.refreshBlankSession()).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+    expect(session.snapshot().binding).toEqual(original)
+    expect(runtime.liveConnections).toBe(1)
+    await session.submit([{ type: 'text', text: 'first' }])
+    await session.whenIdle()
+    expect(runtime.prompts).toHaveLength(1)
+    await service.dispose()
+  })
+
   it('exposes attached tools to the provisional session and cleans up on failure', async () => {
     const { service, runtime } = makeService()
     const sessionId = brandId<RuntimeSessionId>('s-prep')

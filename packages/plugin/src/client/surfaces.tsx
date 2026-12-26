@@ -34,6 +34,7 @@ import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-c
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 // Type-only: the SlotMap merges for the slot keys this file registers against.
+import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { IConversation } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -220,7 +221,7 @@ function ExternalConfigModal({
 
   // The switch's checked state is the projection's: the access record the
   // host writes on success re-renders this modal. A refusal (busy session,
-  // zero turns, no resume) never flips it and surfaces as the error text.
+  // incomplete history, no resume) never flips it and surfaces as the error text.
   const toggleSubagents = async (): Promise<void> => {
     if (subagentsBusy) return
     setSubagentsBusy(true)
@@ -276,8 +277,47 @@ function ExternalConfigModal({
 }
 
 /* ------------------------------------------------------------------------ */
-/* ExternalSessionBadge — header actions entry.                               */
+/* Per-session delegation in the model menu and session header.              */
 /* ------------------------------------------------------------------------ */
+
+export type NativeSubagentsOptionProps = PropsRuntime<'conversation.input.model.options'> &
+  InjectFace<ExternalAgentInjected> &
+  PropsLocale<'external-agent'>
+
+export function NativeSubagentsOption({
+  sessionId,
+  useProjection,
+  client,
+  t,
+  locked,
+  reportFailure,
+}: NativeSubagentsOptionProps) {
+  const external = externalProjectionOf(useProjection('externalAgentRuntime'))
+  const [busy, setBusy] = useState(false)
+  if (!external) return null
+  const enabled = external.nativeSubagents?.enabled === true
+  const toggle = async () => {
+    setBusy(true)
+    try {
+      await client.setNativeSubagents(sessionId, !enabled)
+    } catch (cause) {
+      reportFailure(t('config.applyError', { message: describeError(cause) }))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <label className={css.subagentOption}>
+      {t('config.nativeSubagents')}
+      <Switch
+        checked={enabled}
+        disabled={locked || busy}
+        label={t('config.nativeSubagents')}
+        onChange={() => void toggle()}
+      />
+    </label>
+  )
+}
 
 export type ExternalSessionBadgeProps = PropsRuntime<'conversation.session.header.actions'> &
   InjectFace<ExternalAgentInjected> &

@@ -108,14 +108,12 @@ export interface ExternalAgentRuntimeClient {
   acknowledgePromotion(sessionId: string, target: string): Promise<void>
   /** Explicitly promote a native session that recorded a virtual model selection. */
   promoteSession(sessionId: string, signal?: AbortSignal): Promise<string>
-  /**
-   * Enable or revoke native-subagent delegation for one live external
-   * session. Enabling detaches the live connection so the harness picks the
-   * tools up at the next prompt; it is refused while the session is busy,
-   * cannot resume, or has no completed turn yet.
-   */
   /** Cancel one harness-owned child session's foreground work (ADR-0016). */
   cancelChildSession(sessionId: string, signal?: AbortSignal): Promise<void>
+  /**
+   * Enable on a blank session by replacing its empty harness session.
+   * Completed sessions reattach on demand. Revocation is immediate.
+   */
   setNativeSubagents(
     sessionId: string,
     enabled: boolean,

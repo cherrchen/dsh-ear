@@ -958,18 +958,21 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
     expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
   })
 
-  it('enable on a zero-turn session is refused INVALID_STATE and detaches nothing', async () => {
+  it('enables before the first turn without loading the blank session', async () => {
     const { env, service } = harness()
     await flush(8)
     const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
-    await expect(service.setNativeSubagents(live.session.id, true)).rejects.toMatchObject({
-      code: 'INVALID_STATE',
+    let refreshed = false
+    env.runtimeHandle.refreshBlankSession = async () => {
+      expect(env.runtime.api.tools.state.grants).toHaveLength(3)
+      refreshed = true
+    }
+    expect(await service.setNativeSubagents(live.session.id, true)).toEqual({
+      enabled: true,
+      exposure: 'attached',
     })
-    await expect(service.setNativeSubagents(live.session.id, true).catch((error: Error) => error.message))
-      .resolves.toBeDefined
+    expect(refreshed).toBe(true)
     expect(env.runtimeHandle.detached).toBe(0)
-    const tools = (env.runtime.api as { tools: { state: { attaches: unknown[] } } }).tools.state
-    expect(tools.attaches).toHaveLength(0)
   })
 
   it('a turn that ended aborted does not count as completed', async () => {
@@ -983,13 +986,16 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
     expect(env.runtimeHandle.detached).toBe(0)
   })
 
-  it('the zero-turn refusal tells the user to send a first message or enable it on the harness', async () => {
-    const { service } = harness()
+  it('revokes grants when preparing the blank session fails', async () => {
+    const { env, service } = harness()
     await flush(8)
     const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
-    const failure = await service.setNativeSubagents(live.session.id, true).catch((error: unknown) => error)
-    expect((failure as Error).message).toMatch(/send a first message/)
-    expect((failure as Error).message).toMatch(/harness/)
+    env.runtimeHandle.refreshBlankSession = async () => {
+      throw new Error('launch failed')
+    }
+    await expect(service.setNativeSubagents(live.session.id, true)).rejects.toThrow('launch failed')
+    expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
+    expect(env.runtimeHandle.detached).toBe(0)
   })
 
   it('enable while the session is busy is refused INVALID_STATE', async () => {

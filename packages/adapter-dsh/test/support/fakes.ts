@@ -378,6 +378,7 @@ export function createFakeRuntimeHandle(sessionId: string = 'rt-session-1'): Fak
       return () => listeners.delete(listener)
     },
     async whenIdle() {},
+    async refreshBlankSession() {},
     async detach() {
       handle.detached += 1
       handle.state = 'detached'

@@ -13,12 +13,14 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import {
+  NativeSubagentsOption,
   ExternalModeSelect,
   ExternalRuntimeDock,
   ExternalSessionBadge,
   HarnessChildBadge,
 } from '../src/client/surfaces.tsx'
 import type {
+  NativeSubagentsOptionProps,
   ExternalModeSelectProps,
   ExternalRuntimeDockProps,
   ExternalSessionBadgeProps,
@@ -291,6 +293,27 @@ describe('ExternalSessionBadge config modal', () => {
     expect(screen.getByRole('alert').textContent).toContain('session is busy')
     expect(toggle.getAttribute('aria-checked')).toBe('false')
   })
+})
+
+it('shows the model menu switch only on external sessions and follows persisted access', async () => {
+  const mock = clientMock()
+  const props = {
+    sessionId: sid('s-1'),
+    client: mock.client,
+    t,
+    locked: false,
+    useProjection: projectionProp({ isExternal: false }),
+    reportFailure: vi.fn(),
+  } as unknown as NativeSubagentsOptionProps
+  const { rerender } = render(<NativeSubagentsOption {...props} />)
+  expect(screen.queryByRole('switch')).toBeNull()
+  const external = (enabled: boolean) => projectionProp(externalProjection({ nativeSubagents: { enabled } }))
+  rerender(<NativeSubagentsOption {...props} useProjection={external(false)} />)
+  fireEvent.click(screen.getByRole('switch', { name: zh['config.nativeSubagents'] }))
+  await waitFor(() => expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: true }]))
+  rerender(<NativeSubagentsOption {...props} useProjection={external(true)} locked />)
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true)
 })
 
 describe('ExternalModeSelect interactions', () => {
