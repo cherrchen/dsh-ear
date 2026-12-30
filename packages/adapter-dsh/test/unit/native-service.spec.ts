@@ -17,8 +17,10 @@ import {
   createFakeCordisContext,
   createFakeRuntimeHandle,
   createFakeSession,
+  turnEndedEnvelope,
   flush,
 } from '../support/fakes.ts'
+import type { VirtualModelAdapter } from '../../src/native/virtual-models.ts'
 import { ExternalAgent } from '../../src/agent/external-agent.ts'
 import { SessionRecordWriter } from '../../src/persistence/plugin-records.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -1156,4 +1158,40 @@ describe('nativeSubagentsEnabled (ADR-0015)', () => {
     expect(await h.native.nativeSubagentsEnabled('flip')).toBe(true)
     await h.dispose()
   })
+})
+
+it('routes only a live, unseeded DSH child with a descriptor and releases its runtime on disposal', async () => {
+  const h = await harness()
+  const adapter = h.llm.providers.get('devin') as VirtualModelAdapter
+  const handle = createFakeRuntimeHandle()
+  const createSession = vi.fn(async () => handle)
+  Object.assign(h.external.runtime, { createSession })
+  const { session } = fakeSession('child', { cwd: '/work' })
+  const request = () =>
+    Array.fromAsync(
+      adapter.stream({
+        sessionId: session.id,
+        provider: 'devin',
+        model: 'swe-2',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'task' }] }],
+      }),
+    )
+  h.sessions.set(session.id, session)
+  h.agents.set(session.id, { session })
+  await expect(request()).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+  Object.assign(session.header, { origin: 'subagent', parentSession: SessionId('parent') })
+  await expect(request()).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+  session.inject('subagent/descriptor', {})
+  Object.assign(session.header, { isSeeded: true })
+  await expect(request()).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+  expect(createSession).not.toHaveBeenCalled()
+  Object.assign(session.header, { isSeeded: false })
+  const result = request()
+  await flush()
+  turnEndedEnvelope(handle, 'rt-turn-1')
+  expect((await result).at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+  for (const listener of h.host.listeners.get('session/disposed') ?? []) listener(session)
+  await flush()
+  expect(handle.closed).toBe(1)
+  await h.dispose()
 })

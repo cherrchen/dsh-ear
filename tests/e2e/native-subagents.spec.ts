@@ -24,6 +24,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import {
+  artifactDir,
   bootWebHost,
   buildOverlay,
   createWorkspace,
@@ -158,6 +159,11 @@ test('delegate to a native subagent and open it from the parent UI', async () =>
   await page.getByText('dsh-ear', { exact: true }).first().waitFor({ state: 'visible', timeout: 30_000 })
   await page.waitForTimeout(1_000)
 
+  await trigger.click()
+  await expect(page.getByText('Native Subagent', { exact: true })).toBeVisible({ timeout: 5000 })
+  await page.screenshot({ path: join(artifactDir(), 'mode-picker.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+
   // --- delegate: the fixture is a real MCP client of the endpoint -----
   const exposedStart = (): string | null =>
     (
@@ -208,7 +214,10 @@ test('delegate to a native subagent and open it from the parent UI', async () =>
 
   // --- completion: the scripted result text renders in the transcript -
   await expect(page.getByText(CHILD_RESULT).first()).toBeVisible({ timeout: 60_000 })
-  await shot(page, 'native-subagents-child-completed')
+  await page.screenshot({
+    path: join(artifactDir(), 'native-subagents-child-completed.png'),
+    animations: 'disabled',
+  })
 
   // The parent page keeps the catalog entry: returning to the parent
   // through the lineage breadcrumb, the child row is still the way in.
@@ -219,4 +228,16 @@ test('delegate to a native subagent and open it from the parent UI', async () =>
   await page.waitForTimeout(1_000)
   await expect(page.getByRole('button', { name: /e2e child/i }).first()).toBeVisible({ timeout: 15_000 })
   await shot(page, 'native-subagents-parent-after')
+
+  await page.getByRole('button', { name: 'Open external harness settings' }).first().click()
+  const rowSettings = page.locator('[data-native-subagents-row]')
+  await expect(rowSettings).toContainText('DSH Subagent')
+  await expect(rowSettings).toContainText('Native Subagent')
+  const mode = rowSettings.getByRole('switch')
+  await expect(mode).toHaveAttribute('aria-checked', 'false')
+  await page.screenshot({ path: join(artifactDir(), 'mode-dsh.png'), animations: 'disabled' })
+  await mode.click()
+  await expect(mode).toHaveAttribute('aria-checked', 'true')
+  await expect(mode).toBeEnabled()
+  await page.screenshot({ path: join(artifactDir(), 'mode-native.png'), animations: 'disabled' })
 })

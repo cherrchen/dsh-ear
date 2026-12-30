@@ -989,6 +989,21 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
     turnEndedEnvelope(env.runtimeHandle, 'rt-turn-2')
   })
 
+  it('refreshes an opted-in blank session once after repeated disable', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', { nativeSubagentsEnabled: async () => true })
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const refresh = vi.spyOn(env.runtimeHandle, 'refreshBlankSession')
+    await service.setNativeSubagents(live.session.id, false)
+    await service.setNativeSubagents(live.session.id, false)
+    expect(refresh).not.toHaveBeenCalled()
+    live.agent.followup(textMessage('first'))
+    await flush()
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ allowEmpty: true })
+    turnEndedEnvelope(env.runtimeHandle, 'rt-turn-1')
+  })
+
   it('cancels pending setup when disabled before the first prompt', async () => {
     const { env, service } = harness()
     await flush(8)
