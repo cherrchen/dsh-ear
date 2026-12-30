@@ -25,7 +25,7 @@
  * Lane: `pnpm test:host`. Requires `pnpm build` first.
  */
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -127,7 +127,7 @@ async function scriptedRouter(
   return { text: 'scripted-final' }
 }
 
-function agentYaml(id: string, tag: string, nativeSubagents: boolean): string {
+function agentYaml(id: string, tag: string, nativeSubagents: boolean, strategy = 'resume'): string {
   return [
     `      - id: ${JSON.stringify(id)}`,
     `        displayName: ${JSON.stringify(`Fixture ${id}`)}`,
@@ -136,7 +136,7 @@ function agentYaml(id: string, tag: string, nativeSubagents: boolean): string {
     '        args:',
     `          - ${JSON.stringify(fixtureAgent)}`,
     '        env:',
-    '          FIXTURE_SCENARIO: "mcp,resume,log-prompt"',
+    `          FIXTURE_SCENARIO: "mcp,${strategy},log-prompt,remember-instructions"`,
     `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, `${tag}.sessions.json`))}`,
     `          FIXTURE_PIDFILE: ${JSON.stringify(join(home, `${tag}.pid`))}`,
     `          FIXTURE_MCP_LOG: ${JSON.stringify(mcpLogPath)}`,
@@ -151,11 +151,14 @@ function buildOverlay(): string {
     '    agents:',
     agentYaml(AGENT_OFF, 'suboff', false),
     agentYaml(AGENT_ON, 'subon', true),
+    agentYaml('fixture-sub-missing', 'missing', true, 'not-found'),
+    agentYaml('fixture-sub-load', 'load', true, 'load'),
     '',
   ].join('\n')
 }
 
 interface McpLogLine {
+  readonly cwd?: string
   readonly ts: number
   readonly event: string
   readonly sessionId?: string
@@ -654,8 +657,11 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     const ctx = hosts[0]!.ctx
     const { sessionId } = await sessionController(ctx).create({ cwd: workdir })
     const parent = agents(ctx).get(sessionId)
+    const cwd = join(workdir, 'worker')
+    mkdirSync(cwd, { recursive: true })
     const activation = await subagents(ctx).startActivation({
       provider: 'spawn',
+      cwd,
       label: 'external worker',
       parent,
       prompt: [{ type: 'text', text: 'inspect native task' }],
@@ -666,6 +672,7 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     try {
       const result = await activation.result
       if (provider === AGENT_OFF) {
+        expect(mcpEvents('effective-instructions').at(-1)?.cwd).toBe(realpathSync(cwd))
         const prompt = mcpEvents('mcp-prompt').at(-1)?.text
         expect(prompt).toContain('inspect native task')
         expect(prompt).not.toContain('<system-reminder>')
@@ -679,6 +686,24 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     } finally {
       await activation.dispose()
     }
+  })
+
+  it('closes the host step and turn if the session is missing after disabling delegation', async () => {
+    const ctx = hosts[0]!.ctx
+    const remote = externalRemote(ctx)
+    const { sessionId } = await remote.createExternalSession(
+      { agentId: 'fixture-sub-missing', cwd: workdir },
+      sig(),
+    )
+    expect(lastTurnEndKind(await promptAndWait(ctx, sessionId, 'missing-first', 'first'))).toBe('completed')
+    await remote.setNativeSubagents({ sessionId, enabled: false }, sig())
+    const events = await promptAndWait(ctx, sessionId, 'missing-retry', 'next', 5000)
+    expect(events.filter((event) => event.type === 'step/end')).toHaveLength(2)
+    expect(events.filter((event) => event.type === 'turn/end').map((event) => event.data)).toMatchObject([
+      { reason: { kind: 'completed' } },
+      { reason: { kind: 'error', error: { code: 'NOT_FOUND' } } },
+    ])
+    expect(agents(ctx).get(sessionId).status).toBe('idle')
   })
 
   it('the per-session toggle exposes the tools on a warm idle session and disable denies', async () => {
@@ -696,6 +721,7 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     const events = await promptAndWait(ctx, sessionId, 'req-toggle-1', 'status please')
     expect(lastTurnEndKind(events)).toBe('completed')
     expect(outputText(events)).toContain('dsh_subagent_start')
+    expect(mcpEvents('effective-instructions').at(-1)?.text).toContain('dsh_subagent_start')
 
     const disabled = (await remote.setNativeSubagents({ sessionId, enabled: false }, sig())) as {
       enabled: boolean
@@ -703,7 +729,8 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     expect(disabled.enabled).toBe(false)
     const before = mcpEvents('mcp-connect').length
     const after = await promptAndWait(ctx, sessionId, 'req-toggle-denied', 'status please')
-    expect(outputText(after)).toContain('mcp-tools:none')
+    expect(outputText(after.slice(events.length))).toContain('mcp-tools:none')
+    expect(mcpEvents('effective-instructions').at(-1)?.text).toBe('')
     expect(mcpEvents('mcp-connect')).toHaveLength(before)
   }, 240_000)
 
@@ -738,11 +765,21 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
 
   it('host restart keeps results readable and admits a native-UI follow-up', async () => {
     const oldHost = hosts.shift()!
+    const remote = externalRemote(oldHost.ctx)
+    const { sessionId: loadId } = await remote.createExternalSession(
+      { agentId: 'fixture-sub-load', cwd: workdir },
+      sig(),
+    )
+    await promptAndWait(oldHost.ctx, loadId, 'load-first', 'first')
+    expect(mcpEvents('effective-instructions').at(-1)?.text).toContain('dsh_subagent_start')
+    await remote.setNativeSubagents({ sessionId: loadId, enabled: false }, sig())
     await oldHost.shutdown.shutdown(0).catch(() => {})
     const host = await bootWebHost({ home, overlayPath, workdir })
     hosts.push(host)
     const ctx = host.ctx
     llm = installScriptedLlm(ctx, scriptedRouter)
+    expect(lastTurnEndKind(await promptAndWait(ctx, loadId, 'load-after-restart', 'next'))).toBe('completed')
+    expect(mcpEvents('effective-instructions').at(-1)?.text).toBe('')
 
     const sc = sessionController(ctx)
     const sessionId = state.onSession!

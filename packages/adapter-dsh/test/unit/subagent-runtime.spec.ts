@@ -9,9 +9,9 @@ function fixture() {
   const handle = createFakeRuntimeHandle()
   const createSession = vi.fn(async () => handle)
   const api = { createSession } as unknown as ExternalAgentRuntimeApi
-  const run = async (patch: Partial<GenerateOptions> = {}) => {
+  const run = async (patch: Partial<GenerateOptions> = {}, cwd = '/work') => {
     const chunks = []
-    for await (const chunk of children.run(api, 'child', '/work', {
+    for await (const chunk of children.run(api, 'child', cwd, {
       provider: 'test',
       model: 'fast',
       messages: [{ role: 'user', content: [{ type: 'text', text: 'inspect' }] }],
@@ -136,6 +136,69 @@ describe('DSH subagent virtual runtime', () => {
     await children.release('child')
     await children.dispose()
     expect(handle.closed).toBe(1)
+  })
+
+  it('waits for cancellation acknowledgement and ignores stale output on immediate retry', async () => {
+    const { run, handle } = fixture()
+    const controller = new AbortController()
+    const first = run({ signal: controller.signal })
+    await flush()
+    const idle = Promise.withResolvers<void>()
+    vi.spyOn(handle, 'whenIdle').mockReturnValue(idle.promise)
+    controller.abort()
+    await expect(first).rejects.toThrow('cancelled')
+    const retry = run()
+    await flush()
+    expect(handle.submits).toHaveLength(1)
+    turnEndedEnvelope(handle, 'rt-turn-1', { kind: 'cancelled' })
+    idle.resolve()
+    await flush()
+    expect(handle.submits).toHaveLength(2)
+    handle.emit({
+      type: 'message.delta',
+      turnId: brandId('rt-turn-1'),
+      role: 'assistant',
+      content: { type: 'text', text: 'stale' },
+    })
+    handle.emit({ type: 'turn.ended', turnId: brandId('rt-turn-1'), outcome: { kind: 'cancelled' } })
+    handle.emit({
+      type: 'message.delta',
+      turnId: brandId('rt-turn-2'),
+      role: 'assistant',
+      content: { type: 'text', text: 'current' },
+    })
+    turnEndedEnvelope(handle, 'rt-turn-2')
+    expect((await retry)[1]).toMatchObject({ text: 'current' })
+  })
+
+  it('matches a queued input even when the entire turn arrives before its receipt', async () => {
+    const { run, handle } = fixture()
+    vi.spyOn(handle, 'submit').mockImplementationOnce(async (_, options) => {
+      const inputId = options!.inputId!
+      handle.emit({ type: 'turn.started', turnId: brandId('previous'), inputIds: [brandId('other')] })
+      turnEndedEnvelope(handle, 'previous', { kind: 'refused' })
+      handle.emit({ type: 'turn.started', turnId: brandId('current'), inputIds: [inputId] })
+      handle.emit({ type: 'message.delta', role: 'assistant', content: { type: 'text', text: 'ready' } })
+      turnEndedEnvelope(handle, 'current')
+      return { disposition: 'queued', inputId }
+    })
+    expect((await run())[1]).toMatchObject({ text: 'ready' })
+  })
+
+  it('replaces the native session when the child working directory changes', async () => {
+    const { run, handle, createSession } = fixture()
+    const first = run()
+    await flush()
+    turnEndedEnvelope(handle, 'rt-turn-1')
+    await first
+    const replacement = createFakeRuntimeHandle('other')
+    createSession.mockResolvedValueOnce(replacement)
+    const next = run({}, '/work/worker')
+    await flush()
+    expect(handle.closed).toBe(1)
+    expect(createSession).toHaveBeenLastCalledWith({ agentId: 'test', cwd: '/work/worker' })
+    turnEndedEnvelope(replacement, 'rt-turn-1')
+    await next
   })
 
   it('allows retry after a failed launch and replaces a different provider', async () => {

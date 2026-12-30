@@ -92,6 +92,8 @@ export interface RuntimeBinding {
   readonly host?: HostSessionLink
   /** Version of the {@link SessionInstructions} negotiated at creation, when any. */
   readonly instructionsVersion?: string
+  /** This native session may retain tool guidance without a base prompt. */
+  readonly toolGuidanceSent?: boolean
   /** `active`: may be re-attached; `closed`: explicitly closed; `unrecoverable`: fail-closed forever. */
   readonly status: 'active' | 'closed' | 'unrecoverable'
   /** Epoch milliseconds. */

@@ -187,6 +187,7 @@ export class ExternalAgent implements Agent {
    * waiter — so waiters must be able to observe an already-recorded end.
    */
   private lastTurnEnd: { readonly turnId: string; readonly outcome: TurnOutcome } | undefined
+  private terminalFailure: TurnOutcome | undefined
   private readonly turnEndWaiters = new Set<TurnEndWaiter>()
   private readonly runtimeIdleWaiters = new Set<() => void>()
   private readonly nextStepWaiters = new Set<() => void>()
@@ -656,6 +657,8 @@ export class ExternalAgent implements Agent {
     ) {
       return Promise.resolve(this.lastTurnEnd.outcome)
     }
+    // A failed lazy attachment can beat the queued submit receipt.
+    if (this.terminalFailure) return Promise.resolve(this.terminalFailure)
     return new Promise<TurnOutcome>((resolve, reject) => {
       const waiter: TurnEndWaiter = { expectedTurnId, resolve, reject }
       this.turnEndWaiters.add(waiter)
@@ -923,7 +926,16 @@ export class ExternalAgent implements Agent {
       else if (event.type === 'permission.resolved') this.approvals.onResolved(event.requestId)
     }
     if (event.type === 'session.state') {
-      if (event.state === 'idle' || event.state === 'detached') {
+      if (event.state === 'failed') {
+        // Failure clears unstarted inputs without ever producing turn.ended.
+        this.terminalFailure = {
+          kind: 'failed',
+          failure: event.failure ?? { code: 'RUNTIME_FAILED', message: 'External session failed' },
+        }
+        for (const waiter of this.turnEndWaiters) waiter.resolve(this.terminalFailure)
+        this.turnEndWaiters.clear()
+      }
+      if (event.state === 'idle' || event.state === 'detached' || event.state === 'failed') {
         for (const wake of this.runtimeIdleWaiters) wake()
         this.runtimeIdleWaiters.clear()
       }

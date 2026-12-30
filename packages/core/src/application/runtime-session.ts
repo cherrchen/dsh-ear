@@ -412,10 +412,11 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         (!allowEmpty || this.deps.toolAuthority.attachedTools(this.id).length > 0)
       )
         throw unsupported('tools.exposure', 'no compatible tool endpoint')
+      const prompt = this.attachInstructions(publish, connection.capabilities)
       native = await connection.createSession({
         cwd: this.binding.cwd,
         toolEndpoints: publish.endpoints,
-        ...this.attachInstructions(publish, connection.capabilities),
+        ...prompt,
         sink: this.connectionSink(connection),
       })
       let current = native.configOptions
@@ -429,6 +430,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       await this.persistBinding({
         externalSessionId: native.externalSessionId,
         resumeStrategy: connection.resumeStrategy,
+        toolGuidanceSent: !this.instructions && !!prompt.instructions,
       })
     } catch (error) {
       unsubscribe()
@@ -670,10 +672,11 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         const blocker = toolExposureBlocker(connection.capabilities, port.transports)
         if (blocker !== undefined) throw unsupported('tools.exposure', blocker)
       }
+      const prompt = this.attachInstructions(publish, connection.capabilities)
       const native = await connection.createSession({
         cwd: request.cwd,
         toolEndpoints: publish.endpoints,
-        ...this.attachInstructions(publish, connection.capabilities),
+        ...prompt,
         sink: this.connectionSink(connection),
         ...(request.signal !== undefined ? { signal: request.signal } : {}),
       })
@@ -687,6 +690,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         resumeStrategy: connection.resumeStrategy,
         ...(request.host !== undefined ? { host: request.host } : {}),
         ...(this.instructions !== undefined ? { instructionsVersion: this.instructions.version } : {}),
+        ...(!this.instructions && prompt.instructions ? { toolGuidanceSent: true } : {}),
         status: 'active',
         createdAt: now,
         updatedAt: now,
@@ -731,12 +735,22 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       }
       publish = await this.prepareEndpointForAttach(connection.capabilities)
       this.assertInstructionsNegotiated(connection.capabilities)
+      const prompt = this.attachInstructions(publish, connection.capabilities)
+      // Record the first tool-only append before the RPC. Even a lost reply
+      // can leave the harness storing it across process and host restarts.
+      if (!this.instructions && prompt.instructions && !this.binding.toolGuidanceSent)
+        await this.persistBinding({ toolGuidanceSent: true })
+      const clear =
+        this.binding.toolGuidanceSent &&
+        !prompt.instructions &&
+        connection.capabilities.session.systemPromptAppend?.supported
       const native = await connection.resumeSession({
         externalSessionId,
         strategy,
         cwd: this.binding.cwd,
         toolEndpoints: publish.endpoints,
-        ...this.attachInstructions(publish, connection.capabilities),
+        ...prompt,
+        ...(clear ? { clearInstructions: true } : {}),
         sink: this.connectionSink(connection),
       })
       if (this.connection !== connection) await this.rejectLostAttach(native)

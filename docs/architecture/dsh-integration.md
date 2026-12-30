@@ -38,6 +38,7 @@
 
 - **DSH inbox 即队列**：`followup` / `send` → `inbox.splice('next-turn', …)` + wake；driver 每次至多认领一个 next-turn 消息，runtime 侧队列因此不超过在飞 submit。`steer` 要求 runtime 协商支持 steering，否则抛 `UNSUPPORTED`（绝不静默转排队）；`inject` 恒 `UNSUPPORTED`；`cancel(cause, { keepInbox })` → 按 keepInbox 清 inbox + `runtime.cancel({ clearQueue: !keepInbox })`；`whenIdle` = phase idle + 无 maintenance + inbox 空 + runtime 非 running/starting；`runMaintenance` 仅在空闲时执行宿主任务（本框架不内建维护动作）。
 - **回合**：`turn/start { turn }` → `step/start { turn, step: 1 }` + `user/message`（真实被接纳输入，`surfaceOp: 'append'`）→ `runtime.submit(input, { mode: 'queue' })` → 等 runtime `turn.ended`（期间 next-step 消息按 steering 送入运行中 Turn）→ `step/end` + `turn/end { turn, reason }`。一次 Harness 提交即外部 Agent 的单 step 边界。submit 前到达的 cancel 在 submit 解析后重放（attach 期无活动 harness turn，提前 cancel 是 no-op）。reason 由 `turnEndReasonFor` 映射：completed→`completed`；cancelled→`aborted`+cancelCause；failed/refused/max-turn-requests→`error`；max-tokens→`max-tokens`；精确 runtime outcome 另存 `plugin:…/turn` 记录。
+- **恢复失败**：惰性恢复遇到 `NOT_FOUND` 或 `RESUME_UNAVAILABLE` 时，Runtime 进入 `failed`，尚未启动的输入没有对应的 `turn.ended`。驱动保存终态错误并唤醒等待者，即使错误早于提交回执到达，也会关闭已打开的 DSH 步骤和回合，保留原错误码。见[会话生命周期](./session-lifecycle.md)。
 - **inbox 持久化**：`agent/inbox/spliced` 是 inbox 的持久载体；`inboxProjectionDefinition`（key `'inbox'`，stateVersion 1）经 `ctx.sessionProjections.register` 注册，原生队列 UI/编辑/移除直接作用于它。
 - **模型隔离**：`model.current()` 恒 `undefined`（避免伪造 provider 触发原生 `ctx.llm` 查询）；`model.select()` 抛 `UNSUPPORTED`——模型权威属于外部 Runtime（AD-08 / ADR-0004 决策 5）。
 - **状态**：`status` 由 driver phase 驱动（`idle`/`running`），`agent/status` 照常经 `agentEvents` 派发。
@@ -116,6 +117,10 @@
 
 原生和外部父会话共用 DSH spawn。原生子模型由宿主执行，显式选择虚拟模型时由 `native/subagent-runtime.ts` 在同一个 DSH 子会话下执行文本任务。该路径不做主会话跳转。
 
+每次提交前，通过 `workingDirectory.ensure(child, signal)` 读取 DSH 为子任务解析的实际工作目录。子会话头中的 `cwd` 可能继承自父会话，不能作为回退值。目录不可用或等待期间子会话已释放时拒绝启动。工作目录或 provider 改变时关闭旧句柄，使用新配置创建独立会话。
+
+取消请求可以先于 Harness 确认返回。复用句柄前先等 Runtime 空闲，再配置模型并提交。每次提交分配独立的 `inputId`，通过 `turn.started` 或提交回执确定 `turnId`，仅接收本轮文本和结束事件。
+
 虚拟子会话按最近一次 `step/start` 后的消息 ID 选取当前步骤输入，按顺序转交父会话的委派消息（`agent-message`）和用户追问（`user`）。运行时上下文、技能目录和时间提醒也使用 `user` 角色，因此必须根据消息来源区分。启动或配置模型时取消会立即停止等待，迟到的句柄会单独关闭，不影响后续重试。协议层行为见 [ACP 适配器](./acp-adapter.md#4-会话session)。
 
 设计与取舍见 [ADR-0015](../decisions/ADR-0015-native-subagent-delegation.md) 与 [ADR-0016](../decisions/ADR-0016-harness-owned-child-sessions.md)。
@@ -186,7 +191,7 @@ Phase B 让用户完全走原生入口创建外部会话：原生「新建聊天
 ### 10.3 ExternalAgent 模型面（修订 ADR-0004 决策 5）
 
 - 创建事务把虚拟选择写入新会话；恢复事务从持久日志读最后一条 `model/selection`。`model.current()` 返回它（供 picker 展示/图片能力判定），不再恒为 `undefined`。
-- `model.select()` 对同 Runtime 且 harness `configOptions` 的 model 选项确实提供的值：追加 `model/selection` + 异步写 `model`（再写 `thought_level`），失败回退持久选择；Harness 尚未 attach、通告不到配置选项时选择先记账，在下一次 submit 前补写。跨 Runtime / 原生模型 → 交给集成服务承接新会话；无 handoff hook 的合成组合仍返回 `UNSUPPORTED`。外部 Harness 仍运行其完整原生流程，虚拟 provider 永不推理。
+- `model.select()` 对同 Runtime 且 harness `configOptions` 的 model 选项确实提供的值：追加 `model/selection` + 异步写 `model`（再写 `thought_level`），失败回退持久选择；Harness 尚未 attach、通告不到配置选项时选择先记账，在下一次 submit 前补写。跨 Runtime / 原生模型 → 交给集成服务承接新会话；无 handoff hook 的合成组合仍返回 `UNSUPPORTED`。外部 Harness 仍运行其完整原生流程。虚拟 provider 的子会话例外见 §10.1。
 
 ### 10.4 GUI Runtime 注册表
 

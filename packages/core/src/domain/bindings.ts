@@ -9,7 +9,7 @@ import type { RuntimeBinding } from '@dsh-ear/contracts'
 
 /** Fields a transition may change; identity fields are never rewritten. */
 export type BindingPatch = Partial<
-  Pick<RuntimeBinding, 'externalSessionId' | 'resumeStrategy' | 'host' | 'status'>
+  Pick<RuntimeBinding, 'externalSessionId' | 'resumeStrategy' | 'host' | 'status' | 'toolGuidanceSent'>
 >
 
 /**

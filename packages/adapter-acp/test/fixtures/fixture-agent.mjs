@@ -10,6 +10,7 @@
  *                    (with mcp: a call with value "hold" waits for session/cancel)
  *   instructions   – require exactly FIXTURE_INSTRUCTIONS as one append-mode
  *                    text block on session/new, session/resume and session/load
+ *   remember-instructions – retain the prior append when resume/load omits systemPrompt
  *   cancel-ignore  – prompt ignores session/cancel and runs to completion
  *   crash          – exits(42) mid-prompt after one chunk
  *   ignore-sigterm – ignores SIGTERM (pair with cancel-ignore for SIGKILL path)
@@ -118,12 +119,24 @@ function agentCapabilities() {
     sessionCapabilities: { list: {}, delete: {}, close: {} },
   }
   if (has('resume') || has('not-found')) caps.sessionCapabilities.resume = {}
-  if (has('instructions')) caps.sessionCapabilities.systemPrompt = {}
+  if (has('instructions') || has('remember-instructions')) caps.sessionCapabilities.systemPrompt = {}
   if (has('legacy')) {
     delete caps.sessionCapabilities.resume
     delete caps.sessionCapabilities.close
   }
   return caps
+}
+
+function rememberInstructions(sessionId, params) {
+  if (!has('remember-instructions')) return
+  const record = sessions.get(sessionId)
+  if (params.systemPrompt != null) record.systemPrompt = params.systemPrompt
+  persist()
+  mcpLog('effective-instructions', {
+    sessionId,
+    text: record.systemPrompt?.content[0]?.text,
+    cwd: params.cwd,
+  })
 }
 
 function requireInstructions(params) {
@@ -402,6 +415,7 @@ app
     const sessionId = nextSessionId()
     if (has('instructions')) mcpLog('instructions', { sessionId, method: 'new' })
     sessions.set(sessionId, { history: [], mcpServers: params.mcpServers, ...sessionConfig() })
+    rememberInstructions(sessionId, params)
     await syncMcpServers(sessionId, params.mcpServers)
     if (has('early-child')) {
       await client.notify(methods.client.session.update, {
@@ -439,6 +453,7 @@ app
     if (has('not-found') || !sessions.has(params.sessionId)) {
       throw RequestError.sessionNotFound(params.sessionId)
     }
+    rememberInstructions(params.sessionId, params)
     if (has('early-update')) {
       await client.notify(methods.client.session.update, {
         sessionId: params.sessionId,
@@ -458,6 +473,7 @@ app
     if (has('not-found') || record === undefined) {
       throw RequestError.sessionNotFound(params.sessionId)
     }
+    rememberInstructions(params.sessionId, params)
     for (const entry of record.history) {
       const target =
         entry !== null && typeof entry === 'object' && 'update' in entry ? entry.target : params.sessionId

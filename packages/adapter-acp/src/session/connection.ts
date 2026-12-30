@@ -75,11 +75,16 @@ const EXIT_FAILURE_GRACE_MS = 250
  * `append` mode with a single text block — never `override`, never a fallback
  * when the capability is absent (the core refuses earlier).
  */
-function systemPromptParam(instructions: SessionInstructions | undefined): {
+function systemPromptParam(
+  instructions: SessionInstructions | undefined,
+  clear = false,
+): {
   systemPrompt?: { mode: 'append'; content: [{ type: 'text'; text: string }] }
 } {
-  if (instructions === undefined) return {}
-  return { systemPrompt: { mode: 'append', content: [{ type: 'text', text: instructions.text }] } }
+  // ACP permits retaining the stored prompt on omission or null. An explicit
+  // empty append still requires one text block, never an empty content array.
+  if (instructions === undefined && !clear) return {}
+  return { systemPrompt: { mode: 'append', content: [{ type: 'text', text: instructions?.text ?? '' }] } }
 }
 
 /**
@@ -403,7 +408,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
             sessionId,
             cwd: request.cwd,
             ...(mcpServers.length > 0 ? { mcpServers } : {}),
-            ...systemPromptParam(request.instructions),
+            ...systemPromptParam(request.instructions, request.clearInstructions),
           },
           'session/resume',
         )
@@ -424,7 +429,12 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
       try {
         const response = await this.request<LoadSessionResponse | undefined>(
           methods.agent.session.load,
-          { sessionId, cwd: request.cwd, mcpServers, ...systemPromptParam(request.instructions) },
+          {
+            sessionId,
+            cwd: request.cwd,
+            mcpServers,
+            ...systemPromptParam(request.instructions, request.clearInstructions),
+          },
           'session/load',
         )
         const negotiated = this.negotiatedFor(response ?? {})

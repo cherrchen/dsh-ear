@@ -32,7 +32,7 @@ import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
-import type { LlmProviderInfo } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmProviderInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm'
 import { RuntimeError, brandId } from '@dsh-ear/contracts'
 import type { AgentDefinition, AgentDefinitionId, AgentProbe } from '@dsh-ear/contracts'
@@ -167,14 +167,10 @@ export class ExternalAgentNativeService extends Service {
   private readonly adapter = new VirtualModelAdapter([], (options) => {
     if (!options.sessionId) return
     const session = this.hostCtx.sessions.get(SessionId(options.sessionId))
-    if (
-      !session?.header.cwd ||
-      session.header.origin !== 'subagent' ||
-      session.header.isSeeded ||
-      !session.header.parentSession
-    )
+    if (session?.header.origin !== 'subagent' || session.header.isSeeded || !session.header.parentSession)
       return
-    if (this.hostCtx.agents.get(session.id)?.session !== session) return
+    const agent = this.hostCtx.agents.get(session.id)
+    if (agent?.session !== session) return
     const events = session.ownEvents()
     if (!events.some((event) => String(event.type) === 'subagent/descriptor')) return
     // A failed previous step may have no assistant response to delimit it.
@@ -186,11 +182,28 @@ export class ExternalAgentNativeService extends Service {
     const messages = options.messages.filter(
       (message) => message.role === 'user' && (message.id === undefined || inputs.has(message.id)),
     )
-    return this.children.run(this.hostCtx.externalAgentDsh.runtime, session.id, session.header.cwd, {
-      ...options,
-      messages,
-    })
+    return this.runChild(agent, { ...options, messages })
   })
+
+  private async *runChild(agent: Agent, options: GenerateOptions): AsyncGenerator<StreamChunk> {
+    // Spawn copies the parent's header. Only the working-directory service
+    // knows the directory DSH resolved for this child, including overrides.
+    const directory = this.hostCtx.get('workingDirectory') as
+      { ensure(agent: Agent, signal?: AbortSignal): Promise<string> } | undefined
+    if (!directory) throw new RuntimeError('UNSUPPORTED', 'Subagent working directory unavailable')
+    const { session } = agent
+    const cwd = await directory.ensure(agent, options.signal)
+    options.signal?.throwIfAborted()
+    if (
+      !cwd ||
+      !this.started ||
+      this.hostCtx.agents.get(session.id) !== agent ||
+      this.hostCtx.sessions.get(session.id) !== session
+    )
+      throw new RuntimeError('INVALID_STATE', 'Subagent no longer has a live working directory')
+    yield* this.children.run(this.hostCtx.externalAgentDsh.runtime, session.id, cwd, options)
+  }
+
   /** Construction-time context; `this.ctx` inside a remotely called method can be the caller's shadow. */
   private readonly hostCtx: Context
   private registration: { (): void; replace(providers: string[]): void } | undefined

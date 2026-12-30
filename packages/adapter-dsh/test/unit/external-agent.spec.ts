@@ -110,6 +110,31 @@ const STEERING_CAPS = {
 } as never
 
 describe('ExternalAgent turn driving', () => {
+  it.each(['before', 'after'])(
+    'settles a failed lazy resume %s the queued receipt returns',
+    async (timing) => {
+      const { agent, runtime, appended } = harness()
+      const failure = { code: 'RESUME_UNAVAILABLE', message: 'gone' } as const
+      const fail = () => {
+        runtime.state = 'failed'
+        runtime.emit({ type: 'session.state', state: 'failed', failure })
+      }
+      runtime.submit = async () => {
+        runtime.state = 'starting'
+        if (timing === 'before') fail()
+        return { disposition: 'queued', inputId: brandId<InputId>('queued') }
+      }
+      agent.followup(textMessage('next'))
+      await flush()
+      if (timing === 'after') fail()
+      await flush()
+      expect(agent.status).toBe('idle')
+      expect(turnEnds(appended)).toEqual([{ turn: 1, reason: { kind: 'error', error: failure } }])
+      await agent.whenIdle()
+      await agent.dispose()
+    },
+  )
+
   it('runs one turn: claim → turn/start + step/user message → submit → turn/end', async () => {
     const { appended, runtime, agent, inboxState } = harness()
     const message = textMessage('hello harness')

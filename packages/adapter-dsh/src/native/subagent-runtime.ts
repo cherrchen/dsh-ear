@@ -1,5 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import type { AgentDefinitionId, ExternalAgentRuntimeApi, RuntimeSessionHandle } from '@dsh-ear/contracts'
+import type {
+  AgentDefinitionId,
+  ExternalAgentRuntimeApi,
+  InputId,
+  RuntimeSessionHandle,
+  TurnId,
+} from '@dsh-ear/contracts'
 import { brandId } from '@dsh-ear/contracts'
 import { applyHarnessSelection } from '../agent/harness-selection.ts'
 
@@ -28,7 +35,10 @@ function taskPrompt(messages: GenerateOptions['messages']): string {
 // The host owns the subagent's session, catalog and turn lifecycle. Keep a
 // separate runtime identity so the host session never acquires an EAR binding.
 export class SubagentRuntime {
-  private readonly handles = new Map<string, { provider: string; handle: Promise<RuntimeSessionHandle> }>()
+  private readonly handles = new Map<
+    string,
+    { provider: string; cwd: string; handle: Promise<RuntimeSessionHandle> }
+  >()
 
   async release(id: string): Promise<void> {
     const entry = this.handles.get(id)
@@ -50,7 +60,7 @@ export class SubagentRuntime {
     signal?.throwIfAborted()
     const prompt = taskPrompt(options.messages)
     let entry = this.handles.get(id)
-    if (entry && entry.provider !== provider) {
+    if (entry && (entry.provider !== provider || entry.cwd !== cwd)) {
       await this.release(id)
       signal?.throwIfAborted()
       entry = undefined
@@ -58,6 +68,7 @@ export class SubagentRuntime {
     if (!entry) {
       entry = {
         provider,
+        cwd,
         handle: api.createSession({
           agentId: brandId<AgentDefinitionId>(provider),
           cwd,
@@ -73,6 +84,10 @@ export class SubagentRuntime {
     try {
       if (signal?.aborted) abortSetup()
       runtime = await Promise.race([entry.handle, aborted.promise])
+      signal?.throwIfAborted()
+      // DSH may already be driving the next step while the harness is
+      // acknowledging the preceding cancellation. Don't reconfigure it yet.
+      await Promise.race([runtime.whenIdle(), aborted.promise])
       signal?.throwIfAborted()
       await Promise.race([
         applyHarnessSelection(
@@ -96,16 +111,22 @@ export class SubagentRuntime {
       signal?.removeEventListener('abort', abortSetup)
     }
     const done = Promise.withResolvers<void>()
+    const inputId = brandId<InputId>(randomUUID())
+    let turnId: TurnId | undefined
     let text = ''
     const off = runtime.subscribe(({ event, replay }) => {
       if (replay) return
       if (event.type === 'session.state' && ['failed', 'closed', 'detached'].includes(event.state)) {
         done.reject(new Error(event.failure?.message ?? 'External subagent disconnected'))
       }
-      if (event.type === 'message.delta' && event.role === 'assistant' && event.content.type === 'text')
-        text += event.content.text
+      // The start can precede the receipt, and queued receipts have no turn ID.
+      if (event.type === 'turn.started' && event.inputIds.includes(inputId)) turnId = event.turnId
       if (event.type === 'permission.requested')
         runtime.respondToPermission(event.request.id, { kind: 'cancelled' })
+      if (event.type !== 'message.delta' && event.type !== 'turn.ended') return
+      if (turnId === undefined || (event.turnId !== undefined && event.turnId !== turnId)) return
+      if (event.type === 'message.delta' && event.role === 'assistant' && event.content.type === 'text')
+        text += event.content.text
       if (event.type === 'turn.ended') {
         if (event.outcome.kind === 'completed') done.resolve()
         else
@@ -120,7 +141,10 @@ export class SubagentRuntime {
     }
     signal?.addEventListener('abort', cancel, { once: true })
     try {
-      await Promise.all([runtime.submit([{ type: 'text', text: prompt }]), done.promise])
+      const submitted = runtime.submit([{ type: 'text', text: prompt }], { inputId }).then((receipt) => {
+        turnId ??= receipt.turnId
+      })
+      await Promise.all([submitted, done.promise])
       signal?.throwIfAborted()
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text }

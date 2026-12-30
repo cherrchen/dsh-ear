@@ -61,6 +61,8 @@ export interface CreateNativeSessionRequest {
 
 /** Inputs for re-attaching to an existing native session. */
 export interface ResumeNativeSessionRequest extends CreateNativeSessionRequest {
+  /** Explicitly reset a previously sent tool-only append instead of omitting it. */
+  readonly clearInstructions?: true
   readonly externalSessionId: ExternalSessionId
   /** The strategy recorded in the binding; adapters must not substitute a different one. */
   readonly strategy: Exclude<ResumeStrategy, 'none'>
