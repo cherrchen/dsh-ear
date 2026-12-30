@@ -25,7 +25,7 @@
  * Lane: `pnpm test:host`. Requires `pnpm build` first.
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -127,16 +127,23 @@ async function scriptedRouter(
   return { text: 'scripted-final' }
 }
 
-function agentYaml(id: string, tag: string, nativeSubagents: boolean, strategy = 'resume'): string {
+function agentYaml(id: string, tag: string, nativeSubagents: boolean, scenario = 'resume'): string {
   return [
     `      - id: ${JSON.stringify(id)}`,
     `        displayName: ${JSON.stringify(`Fixture ${id}`)}`,
     `        command: ${JSON.stringify(process.execPath)}`,
-    '        models: [plain]',
+    ...(scenario.includes('config-categories')
+      ? [
+          '        models: [fast, smart]',
+          '        reasoning:',
+          '          efforts: [{id: medium, name: Medium}, {id: high, name: High}]',
+          '          defaultEffort: medium',
+        ]
+      : ['        models: [plain]']),
     '        args:',
     `          - ${JSON.stringify(fixtureAgent)}`,
     '        env:',
-    `          FIXTURE_SCENARIO: "mcp,${strategy},log-prompt,remember-instructions"`,
+    `          FIXTURE_SCENARIO: "mcp,${scenario},log-prompt,remember-instructions"`,
     `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, `${tag}.sessions.json`))}`,
     `          FIXTURE_PIDFILE: ${JSON.stringify(join(home, `${tag}.pid`))}`,
     `          FIXTURE_MCP_LOG: ${JSON.stringify(mcpLogPath)}`,
@@ -153,6 +160,10 @@ function buildOverlay(): string {
     agentYaml(AGENT_ON, 'subon', true),
     agentYaml('fixture-sub-missing', 'missing', true, 'not-found'),
     agentYaml('fixture-sub-load', 'load', true, 'load'),
+    agentYaml('fixture-stop', 'stop', true, 'resume,gate-resume'),
+    agentYaml('fixture-config', 'config', true, 'resume,config-categories'),
+    agentYaml('fixture-gone', 'gone', true, 'not-found,gate-resume'),
+    agentYaml('fixture-early', 'early', true, 'resume,early-child'),
     '',
   ].join('\n')
 }
@@ -835,4 +846,127 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
       folded.filter((event) => event.type === 'turn/start').length + 1,
     ) // the status prompt only
   }, 300_000)
+})
+
+describe('switching off delegation before the next prompt', () => {
+  async function createParent(agentId: string) {
+    const ctx = hosts[0]!.ctx
+    const sc = sessionController(ctx)
+    const remote = externalRemote(ctx)
+    const { sessionId } = await remote.createExternalSession({ agentId, cwd: workdir }, sig())
+    const handle = service<any>(ctx, 'externalAgentRuntime').getSession(sessionId)
+    const agent = agents(ctx).get(sessionId)
+    const disable = () => remote.setNativeSubagents({ sessionId, enabled: false }, sig())
+    const send = (requestId: string) =>
+      sc.prompt(
+        {
+          sessionId,
+          requestId,
+          mode: 'queue',
+          content: [{ type: 'text', text: requestId }],
+        },
+        sig(),
+      )
+    const turn = (requestId: string) => promptAndWait(ctx, sessionId, requestId, requestId)
+    return { ctx, sc, sessionId, handle, agent, disable, send, turn }
+  }
+
+  // Hold the real ACP response until the host has accepted Stop or a follow-up.
+  async function duringResume(
+    parent: Awaited<ReturnType<typeof createParent>>,
+    tag: string,
+    action: () => Promise<void>,
+  ) {
+    const { turn, disable, send } = parent
+    expect(lastTurnEndKind(await turn(tag + '-first'))).toBe('completed')
+    await disable()
+    const store = join(home, tag + '.sessions.json')
+    try {
+      await send(tag + '-second')
+      await waitFor('session/resume', () => existsSync(store + '.waiting'), 20000)
+      await action()
+    } finally {
+      writeFileSync(store + '.release', '1')
+    }
+  }
+
+  it('honors Stop during the resume before the next prompt reaches ACP', async () => {
+    const parent = await createParent('fixture-stop')
+    const { ctx, sc, sessionId } = parent
+    await duringResume(parent, 'stop', async () => {
+      expect((await sc.cancel({ sessionId }, sig())).accepted).toBe(true)
+      expect((await parent.send('stop-third')).accepted).toBe(true)
+    })
+    expect((await sc.wait({ sessionId, timeoutMs: 5000 }, sig())).reason).toBe('idle')
+    const events = await readAllEvents(ctx, sc, sessionId)
+    expect
+      .soft(events.filter((e) => e.type === 'turn/end').map((e) => e.data))
+      .toMatchObject([
+        { reason: { kind: 'completed' } },
+        { reason: { kind: 'aborted', reason: { kind: 'user' } } },
+        { reason: { kind: 'completed' } },
+      ])
+    expect(
+      mcpEvents('mcp-prompt')
+        .map((e) => e.text)
+        .filter((text) => text?.startsWith('stop-')),
+    ).toEqual(['stop-first', 'stop-third'])
+  }, 60000)
+
+  it('reapplies the selected model if resume advertises the default', async () => {
+    const { sc, sessionId, handle, agent, turn, disable } = await createParent('fixture-config')
+    await sc.selectModel({ sessionId, provider: 'fixture-config', model: 'smart', reasoningEffort: 'high' })
+    expect(lastTurnEndKind(await turn('fixture-config-first'))).toBe('completed')
+    const config = () =>
+      Object.fromEntries(
+        handle
+          .configOptions()
+          .map((option: { id: string; currentValue: string }) => [option.id, option.currentValue]),
+      )
+    const expected = { model: 'smart', effort: 'high' }
+    expect(config()).toMatchObject(expected)
+    const observed: ReturnType<typeof config>[] = []
+    const unsubscribe = handle.subscribe(({ event }: { event: { type: string } }) => {
+      if (event.type === 'turn.started') observed.push(config())
+    })
+    try {
+      await disable()
+      expect(lastTurnEndKind(await turn('fixture-config-second'))).toBe('completed')
+      expect(agent.model.current()?.model).toBe('smart')
+      expect(observed).toMatchObject([expected])
+    } finally {
+      unsubscribe()
+    }
+  }, 60000)
+
+  it('settles accepted follow-ups when resume fails permanently', async () => {
+    const parent = await createParent('fixture-gone')
+    const { ctx, sc, sessionId, agent, send } = parent
+    await duringResume(parent, 'gone', async () => {
+      expect((await send('gone-third')).accepted).toBe(true)
+    })
+    const waited = await sc.wait({ sessionId, timeoutMs: 3000 }, sig())
+    const events = await readAllEvents(ctx, sc, sessionId)
+    expect(events.filter((e) => e.type === 'turn/end')[1]?.data).toMatchObject({
+      reason: { kind: 'error', error: { code: 'NOT_FOUND' } },
+    })
+    expect.soft(agent.inbox.nextTurn).toHaveLength(0)
+    expect.soft(waited.reason).toBe('idle')
+    await expect(send('gone-fourth')).rejects.toThrow()
+    expect(agent.inbox.nextTurn).toHaveLength(0)
+  }, 60000)
+
+  it('keeps the first turn usable if session/new already reported an ACP child', async () => {
+    const { turn, disable } = await createParent('fixture-early')
+    const originalSession = mcpEvents('effective-instructions').at(-1)?.sessionId
+    await disable()
+    await turn('fixture-early-first')
+    const events = await turn('fixture-early-second')
+    expect(events.filter((e) => e.type === 'turn/end').map((e) => e.data)).toMatchObject([
+      { reason: { kind: 'completed' } },
+      { reason: { kind: 'completed' } },
+    ])
+    expect(outputText(events)).toContain('mcp-tools:none')
+    expect(mcpEvents('effective-instructions').at(-1)).toMatchObject({ sessionId: originalSession, text: '' })
+  }, 60000)
 })

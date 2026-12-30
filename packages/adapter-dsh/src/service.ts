@@ -484,10 +484,7 @@ export class DshIntegrationService extends Service {
       live.agent.deferToolSetup(
         this.pendingDelegationRemoval.has(live)
           ? async () => {
-              if (live.runtime.snapshot().state !== 'detached') {
-                if (blank) await live.runtime.refreshBlankSession({ allowEmpty: true })
-                else if (live.binding.resumeStrategy !== 'none') await live.runtime.detach()
-              }
+              await this.refreshDelegation(live, blank, false)
               this.pendingDelegationRemoval.delete(live)
             }
           : undefined,
@@ -497,7 +494,11 @@ export class DshIntegrationService extends Service {
       return { enabled: false, exposure: 'detached' }
     }
     const history = this.turnHistory(live.session)
-    if (history !== 'blank' && live.binding.resumeStrategy === 'none') {
+    const snapshot = live.runtime.snapshot()
+    if (
+      snapshot.binding.resumeStrategy === 'none' &&
+      (history !== 'blank' || !snapshot.canRefreshBlankSession)
+    ) {
       throw new RuntimeError(
         'UNSUPPORTED',
         `the harness of external session "${sessionId}" cannot resume sessions; ` +
@@ -528,7 +529,7 @@ export class DshIntegrationService extends Service {
                 await delegation.revokeAndDetach(runtimeSessionId)
                 return
               }
-              await live.runtime.refreshBlankSession()
+              await this.refreshDelegation(live, true, true)
               this.pendingDelegationRemoval.delete(live)
             } catch (error) {
               await delegation.revokeAndDetach(runtimeSessionId).catch(() => {})
@@ -558,6 +559,21 @@ export class DshIntegrationService extends Service {
     }
     await transaction
     return { enabled: true, exposure: 'pending' }
+  }
+
+  // An ACP child can be announced before session/new completes. Such a
+  // parent has no DSH turns yet but its native identity must be preserved.
+  private async refreshDelegation(live: LiveExternalAgent, blank: boolean, enabled: boolean): Promise<void> {
+    const snapshot = live.runtime.snapshot()
+    if (snapshot.state === 'detached') return
+    if (blank && snapshot.canRefreshBlankSession) {
+      await live.runtime.refreshBlankSession(enabled ? undefined : { allowEmpty: true })
+    } else if (snapshot.binding.resumeStrategy !== 'none') {
+      await live.runtime.detach()
+    } else if (enabled) {
+      throw new RuntimeError('UNSUPPORTED', 'Cannot replace a session with children or resume this harness')
+    }
+    // Without resume, revocation still takes effect on the live connection.
   }
 
   private turnHistory(session: Session): 'blank' | 'completed' | 'incomplete' {

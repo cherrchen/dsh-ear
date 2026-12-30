@@ -17,6 +17,7 @@
  *   grandchild     – spawns a detached-ish child that also ignores SIGTERM
  *   auth           – session/new fails with auth_required (-32000)
  *   resume         – advertises + implements session/resume
+ *   gate-resume    – pause session/resume until the test releases it
  *   load           – advertises loadSession + implements session/load w/ replay
  *   legacy         – neither resume nor load (resumeStrategy 'none')
  *   not-found      – resume/load always answer session-not-found (-32002)
@@ -387,6 +388,16 @@ if (has('grandchild')) {
   }
 }
 
+async function waitForRelease(method) {
+  if (!STORE) throw new Error('A gated fixture requires FIXTURE_SESSION_STORE')
+  writeFileSync(STORE + '.waiting', '1')
+  const deadline = Date.now() + 30000
+  while (!existsSync(STORE + '.release')) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for test to release ' + method)
+    await sleep(20)
+  }
+}
+
 const app = agent({ name: 'fixture-agent' })
 
 app
@@ -402,14 +413,7 @@ app
     }
   })
   .onRequest(methods.agent.session.new, async ({ params, client }) => {
-    if (has('gate-create') && STORE) {
-      writeFileSync(STORE + '.waiting', '1')
-      const deadline = Date.now() + 30000
-      while (!existsSync(STORE + '.release')) {
-        if (Date.now() > deadline) throw new Error('Timed out waiting for test to release session/new')
-        await sleep(20)
-      }
-    }
+    if (has('gate-create')) await waitForRelease('session/new')
     if (has('auth')) throw RequestError.authRequired()
     requireInstructions(params)
     const sessionId = nextSessionId()
@@ -448,6 +452,7 @@ app
     return { sessionId, ...sessionConfig() }
   })
   .onRequest(methods.agent.session.resume, async ({ params, client }) => {
+    if (has('gate-resume')) await waitForRelease('session/resume')
     requireInstructions(params)
     if (has('instructions')) mcpLog('instructions', { sessionId: params.sessionId, method: 'resume' })
     if (has('not-found') || !sessions.has(params.sessionId)) {

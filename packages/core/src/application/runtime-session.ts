@@ -189,6 +189,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     return {
       binding: { ...this.binding },
       state: this.sessionState,
+      canRefreshBlankSession: this.canRefreshBlankSession(),
       ...(this.nativeSession !== undefined ? { capabilities: this.nativeSession.capabilities } : {}),
       ...(this.activeTurn !== undefined ? { activeTurnId: this.activeTurn.turnId } : {}),
       execution: this.execution,
@@ -376,13 +377,17 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     await this.ensureAttached()
   }
 
+  private canRefreshBlankSession(): boolean {
+    return this.pristine && this.sessionState === 'idle' && this.children.size === 0 && !this.refreshing
+  }
+
   // A zero-turn ACP session may not exist in the harness's load store.
   // Stage session/new on a separate connection so a failed launch, option
   // replay or binding CAS leaves the original blank session usable.
   async refreshBlankSession(options?: { allowEmpty?: boolean }): Promise<void> {
     await this.serialized(async () => {
       this.assertAcceptingWork()
-      if (!this.pristine || this.sessionState !== 'idle' || this.children.size > 0) {
+      if (!this.canRefreshBlankSession()) {
         throw this.invalidState('only a new, idle session can be replaced')
       }
       this.refreshing = true

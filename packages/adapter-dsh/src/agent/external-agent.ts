@@ -44,7 +44,7 @@ import { ExternalAgentApprovals } from './approvals.ts'
 import { ExternalInbox } from './inbox.ts'
 import type { InboxProjectionState } from './inbox.ts'
 import { createExternalModel, EXTERNAL_MODEL_PROVIDER } from './model.ts'
-import { applyHarnessSelection } from './harness-selection.ts'
+import { applyHarnessSelection, effortOptionOf, modelOptionOf } from './harness-selection.ts'
 import { userMessageToInput } from './content.ts'
 import { cancelCauseFor, turnEndReasonFor } from './outcomes.ts'
 
@@ -157,6 +157,10 @@ export class ExternalAgent implements Agent {
    * attach has advertised them.
    */
   private selectionApplyPending = false
+  // A fixed-model harness may never expose options. Losing a previously
+  // advertised option on reconnect, however, leaves the selection unconfirmed.
+  private modelWasConfigurable: boolean
+  private effortWasConfigurable: boolean
   /**
    * The last selection the harness actually accepted (durable starting point:
    * `deps.modelSelection`). Rollbacks restore this, never the pick a chained
@@ -187,7 +191,7 @@ export class ExternalAgent implements Agent {
    * waiter — so waiters must be able to observe an already-recorded end.
    */
   private lastTurnEnd: { readonly turnId: string; readonly outcome: TurnOutcome } | undefined
-  private terminalFailure: TurnOutcome | undefined
+  private terminalFailure: Extract<TurnOutcome, { kind: 'failed' }> | undefined
   private readonly turnEndWaiters = new Set<TurnEndWaiter>()
   private readonly runtimeIdleWaiters = new Set<() => void>()
   private readonly nextStepWaiters = new Set<() => void>()
@@ -200,6 +204,9 @@ export class ExternalAgent implements Agent {
       provider: EXTERNAL_MODEL_PROVIDER,
       model: deps.agentDefinitionId,
     })
+    const options = deps.runtime.configOptions()
+    this.modelWasConfigurable = modelOptionOf(options) !== undefined
+    this.effortWasConfigurable = effortOptionOf(options) !== undefined
     this.selection = deps.modelSelection
     this.appliedSelection = deps.modelSelection
     this.model = createExternalModel({
@@ -305,6 +312,7 @@ export class ExternalAgent implements Agent {
   send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
     this.assertAlive()
     if (this.admitSubagentMessage(message)) return
+    this.assertAcceptingInput()
     if (this.handoffInFlight) {
       throw new RuntimeError(
         'INVALID_STATE',
@@ -322,6 +330,7 @@ export class ExternalAgent implements Agent {
   steer(message: UserMessage): void {
     this.assertAlive()
     if (this.admitSubagentMessage(message)) return
+    this.assertAcceptingInput()
     if (this.handoffInFlight) {
       throw new RuntimeError(
         'INVALID_STATE',
@@ -467,6 +476,11 @@ export class ExternalAgent implements Agent {
     if (this.disposing) {
       throw new Error(`agent "${this.id}" is disposed`)
     }
+  }
+
+  private assertAcceptingInput(): void {
+    const failure = this.terminalFailure?.failure
+    if (failure) throw new RuntimeError(failure.code, failure.message)
   }
 
   /**
@@ -716,16 +730,6 @@ export class ExternalAgent implements Agent {
           await close({ kind: 'aborted', reason: this.takeCancelCause() ?? { kind: 'user' } })
           return
         }
-        // A detached pick's deferred write retries here (skipped while already
-        // unconfirmed); a retry the harness rejects only latches — the check
-        // below fails this turn closed exactly once.
-        if (!this.configUncertain) await this.applyPendingSelection()
-        // The retry window is async: a cancel that landed during it still
-        // aborts the turn before the prompt reaches the harness.
-        if (this.pendingCancelCause !== undefined) {
-          await close({ kind: 'aborted', reason: this.takeCancelCause() ?? { kind: 'user' } })
-          return
-        }
         // A config write whose rollback also failed leaves the applied model
         // unconfirmed — fail closed instead of submitting under a model the
         // harness may not hold. Closed like the empty-input path (no claim
@@ -763,12 +767,29 @@ export class ExternalAgent implements Agent {
             return
           }
         }
-        const receipt = await this.deps.runtime.submit(input, { mode: 'queue' })
+        const runtime = this.deps.runtime
+        // Keep the claimed input on the host until the connection is ready.
+        // A queued receipt during lazy attach is not a running turn, so Stop
+        // with keepInbox would otherwise leave this very prompt in the queue.
+        if (runtime.snapshot().state === 'detached') {
+          await runtime.attach()
+          this.selectionApplyPending = this.selection !== undefined
+        }
+        if (this.selectionApplyPending && !this.pendingCancelCause && !this.disposing) {
+          await this.applyPendingSelection()
+        }
+        if (this.pendingCancelCause !== undefined || this.disposing) {
+          await close({ kind: 'aborted', reason: this.takeCancelCause() ?? { kind: 'user' } })
+          return
+        }
+        if (this.configUncertain)
+          throw new RuntimeError('INVALID_STATE', 'Runtime model selection is unconfirmed')
+        if (runtime.snapshot().state !== 'idle')
+          throw new RuntimeError('INVALID_STATE', 'Runtime disconnected before submission')
+        const receipt = await runtime.submit(input, { mode: 'queue' })
         receiptTurnId = receipt.turnId
-        // A cancel requested while the runtime was still attaching reached a
-        // session without an active harness turn and was necessarily a no-op.
-        // `submit` only resolves after that turn exists, so re-issue the
-        // cancel there; a cancel that already landed stays idempotent.
+        // A cancel can race the submit receipt. A repeated cancel of an
+        // already-running turn is idempotent.
         if (this.pendingCancelCause !== undefined) {
           void this.deps.runtime.cancel({ clearQueue: false }).catch((error: unknown) => {
             this.deps.hostCtx.logger.warn(
@@ -807,9 +828,20 @@ export class ExternalAgent implements Agent {
    */
   private async applyPendingSelection(): Promise<void> {
     const selection = this.selection
-    if (!this.selectionApplyPending || selection === undefined) return
+    if (selection === undefined) return
     try {
       const match = await applyHarnessSelection(this.deps.runtime, selection, { waitMs: 2_000 })
+      const options = this.deps.runtime.configOptions()
+      const model = modelOptionOf(options)
+      const effort = effortOptionOf(options)
+      if (
+        ((this.modelWasConfigurable || model) && model?.currentValue !== selection.model) ||
+        (selection.reasoningEffort !== undefined &&
+          (this.effortWasConfigurable || effort) &&
+          effort?.currentValue !== selection.reasoningEffort)
+      ) {
+        throw new RuntimeError('INVALID_STATE', 'Harness did not confirm the restored model or effort')
+      }
       if (match !== 'unavailable') {
         this.selectionApplyPending = false
         this.appliedSelection = selection
@@ -922,6 +954,10 @@ export class ExternalAgent implements Agent {
     this.deps.records.write(envelope)
     const event = envelope.event
     if (envelope.replay !== true) {
+      if (event.type === 'config.updated') {
+        this.modelWasConfigurable ||= modelOptionOf(event.options) !== undefined
+        this.effortWasConfigurable ||= effortOptionOf(event.options) !== undefined
+      }
       if (event.type === 'permission.requested') this.approvals.offer(event.request)
       else if (event.type === 'permission.resolved') this.approvals.onResolved(event.requestId)
     }
@@ -934,6 +970,9 @@ export class ExternalAgent implements Agent {
         }
         for (const waiter of this.turnEndWaiters) waiter.resolve(this.terminalFailure)
         this.turnEndWaiters.clear()
+        // The runtime cleared its queue. Discard the host's pending turns
+        // through durable cancellation splices too, or whenIdle cannot settle.
+        this.inboxImpl.clear()
       }
       if (event.state === 'idle' || event.state === 'detached' || event.state === 'failed') {
         for (const wake of this.runtimeIdleWaiters) wake()

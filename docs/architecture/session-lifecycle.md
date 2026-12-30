@@ -37,7 +37,7 @@
   任意非终态 ──close()──► closing ──► closed（终态，binding → closed）
 ```
 
-- `resumeSession(id, { attach: 'lazy' })` 校验 binding 后返回 `detached` 状态的句柄，不启动进程；首个需要原生会话的输入触发重新附着。
+- `resumeSession(id, { attach: 'lazy' })` 校验 binding 后返回 `detached` 状态的句柄，不启动进程；首次 `submit` 或主动调用 `handle.attach()` 触发重新附着。后者允许宿主在提交输入前检查新连接的配置。
 - 同一会话的并发恢复共享句柄，要求立即连接的调用方等待附着完成。DSH 适配层对同一 id 只执行一次在途恢复事务，避免重复发布 Agent。
 - 连接意外关闭：运行中的 Turn 以 `failed`（`RUNTIME_EXITED`）结束；未决权限请求以 `cancelled` 结算；状态转为 `detached`；binding 保持 `active`；队列保留。之后的 `submit` 触发重新附着并继续排空队列。
 - 连接丢失或取消超时时，`turn.ended` 订阅者同步提交的输入也会触发重新附着。若没有新提交，原先排队的输入会保留，等待下次提交。
@@ -87,7 +87,7 @@
 
 - DSH `SessionId` 与 `RuntimeSessionId` 同值（`external-<uuid>`）；`RuntimeBinding.host = { kind: 'dsh', ref: sessionId }`。
 - `followup` / `send` → DSH inbox `next-turn` 入队 + 唤醒；driver 每次至多认领一条，`submit(content, { mode: 'queue' })`——runtime 队列不超过在飞 Turn。`steer` → `submit(…, { mode: 'steer' })`（runtime 未协商 steering 时 `UNSUPPORTED`）；普通 `inject` 不支持；已登记原生子 Agent 的消息和结算通知仅进入账本。
-- `cancel(cause, { keepInbox })` → 按 keepInbox 清 inbox + `runtime.cancel({ clearQueue: !keepInbox })`；`whenIdle` = phase idle + inbox 空 + runtime 非 running/starting。
+- 重连、取消和永久失败时的 inbox 处理见 [ExternalAgent 与回合驱动](./dsh-integration.md#3-externalagent-与回合驱动)。
 - 每个被认领 Turn 写原生 `turn/start` + `user/message`（`surfaceOp:'append'`），结局映射为 `turn/end`（`outcomes.ts`）；精确 runtime outcome 存 `plugin:…/turn` 记录。
 - 原生 Factory 对 External Session 的恢复被 serial `agent/created` veto fail-closed 拒绝（包括未登记的外部父会话派生和 Harness 子会话接管；见 [veto 合同](./dsh-integration.md#5-冷恢复与-fail-closed-veto)）；插件启动时对 `active && host.kind==='dsh'` 的 binding 做 `attach:'lazy'` 懒恢复——首次提交前不启动 Harness 进程。
 - 显式关闭：`externalAgentDsh.closeSession` → `runtime.close()`（binding → `closed`）；宿主/插件卸载走 `detach()`（binding 保持 `active`）。

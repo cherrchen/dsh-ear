@@ -330,6 +330,7 @@ export function createFakeRuntimeHandle(sessionId: string = 'rt-session-1'): Fak
           revision: 0,
         },
         state: handle.state,
+        canRefreshBlankSession: handle.state === 'idle' && handle.submits.length === 0,
         queued: [],
       } satisfies RuntimeSessionSnapshot
     },
@@ -370,6 +371,9 @@ export function createFakeRuntimeHandle(sessionId: string = 'rt-session-1'): Fak
     async setConfigOption(optionId: string, value: string) {
       if (handle.configSetError !== undefined) throw handle.configSetError
       handle.configSet.push({ optionId, value })
+      handle.configOptionsValue = handle.configOptionsValue.map((option) =>
+        option.id === optionId ? { ...option, currentValue: value } : option,
+      )
       return handle.configOptionsValue
     },
     respondToPermission() {},
@@ -378,6 +382,9 @@ export function createFakeRuntimeHandle(sessionId: string = 'rt-session-1'): Fak
       return () => listeners.delete(listener)
     },
     async whenIdle() {},
+    async attach() {
+      handle.state = 'idle'
+    },
     async refreshBlankSession() {},
     async detach() {
       handle.detached += 1

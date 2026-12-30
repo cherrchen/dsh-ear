@@ -37,10 +37,11 @@
 实现于 `agent/external-agent.ts`、`agent/inbox.ts`、`agent/outcomes.ts`、`agent/content.ts`、`agent/model.ts`。
 
 - **DSH inbox 即队列**：`followup` / `send` → `inbox.splice('next-turn', …)` + wake；driver 每次至多认领一个 next-turn 消息，runtime 侧队列因此不超过在飞 submit。`steer` 要求 runtime 协商支持 steering，否则抛 `UNSUPPORTED`（绝不静默转排队）；`inject` 恒 `UNSUPPORTED`；`cancel(cause, { keepInbox })` → 按 keepInbox 清 inbox + `runtime.cancel({ clearQueue: !keepInbox })`；`whenIdle` = phase idle + 无 maintenance + inbox 空 + runtime 非 running/starting；`runMaintenance` 仅在空闲时执行宿主任务（本框架不内建维护动作）。
-- **回合**：`turn/start { turn }` → `step/start { turn, step: 1 }` + `user/message`（真实被接纳输入，`surfaceOp: 'append'`）→ `runtime.submit(input, { mode: 'queue' })` → 等 runtime `turn.ended`（期间 next-step 消息按 steering 送入运行中 Turn）→ `step/end` + `turn/end { turn, reason }`。一次 Harness 提交即外部 Agent 的单 step 边界。submit 前到达的 cancel 在 submit 解析后重放（attach 期无活动 harness turn，提前 cancel 是 no-op）。reason 由 `turnEndReasonFor` 映射：completed→`completed`；cancelled→`aborted`+cancelCause；failed/refused/max-turn-requests→`error`；max-tokens→`max-tokens`；精确 runtime outcome 另存 `plugin:…/turn` 记录。
-- **恢复失败**：惰性恢复遇到 `NOT_FOUND` 或 `RESUME_UNAVAILABLE` 时，Runtime 进入 `failed`，尚未启动的输入没有对应的 `turn.ended`。驱动保存终态错误并唤醒等待者，即使错误早于提交回执到达，也会关闭已打开的 DSH 步骤和回合，保留原错误码。见[会话生命周期](./session-lifecycle.md)。
+- **回合**：`turn/start { turn }` → `step/start { turn, step: 1 }` + `user/message`（真实被接纳输入，`surfaceOp: 'append'`）→ `runtime.submit(input, { mode: 'queue' })` → 等 runtime `turn.ended`（期间 next-step 消息按 steering 送入运行中 Turn）→ `step/end` + `turn/end { turn, reason }`。一次 Harness 提交即外部 Agent 的单 step 边界。提交期间与回执并发的取消会在回执到达后重试。reason 由 `turnEndReasonFor` 映射：completed→`completed`；cancelled→`aborted`+cancelCause；failed/refused/max-turn-requests→`error`；max-tokens→`max-tokens`；精确 runtime outcome 另存 `plugin:…/turn` 记录。
+- **提交前重连**：工具配置完成后，驱动对已分离的句柄先调用 `attach()`。连接就绪前，当前输入只由宿主持有。重连或恢复配置期间收到停止请求，当前步骤按 `aborted` 结束，不向 Harness 发送该条消息。`keepInbox` 仅保留待处理的其他消息。提交前重新应用已选择的模型和推理强度，按 Harness 返回的配置核对结果。拒写、回读不一致或此前提供的配置项消失时，本轮以 `INVALID_STATE` 结束。始终没有模型配置项的固定模型 Harness 仍可使用。
+- **恢复失败**：惰性恢复遇到 `NOT_FOUND` 或 `RESUME_UNAVAILABLE` 时，Runtime 进入 `failed`，尚未启动的输入没有对应的 `turn.ended`。驱动保存终态错误并唤醒等待者，即使错误早于提交回执到达，也会关闭已打开的 DSH 步骤和回合，保留原错误码。驱动以持久化的取消记录清空两个 inbox 队列，后续用户输入在入队前按原错误拒绝。瞬时连接错误仍允许重试。见[会话生命周期](./session-lifecycle.md)。
 - **inbox 持久化**：`agent/inbox/spliced` 是 inbox 的持久载体；`inboxProjectionDefinition`（key `'inbox'`，stateVersion 1）经 `ctx.sessionProjections.register` 注册，原生队列 UI/编辑/移除直接作用于它。
-- **模型隔离**：`model.current()` 恒 `undefined`（避免伪造 provider 触发原生 `ctx.llm` 查询）；`model.select()` 抛 `UNSUPPORTED`——模型权威属于外部 Runtime（AD-08 / ADR-0004 决策 5）。
+- **模型选择**：`model.current()` 返回已记录的虚拟选择，未选择时为 `undefined`。同一 Harness 的配置写入与跨 Runtime 切换见 §10。
 - **状态**：`status` 由 driver phase 驱动（`idle`/`running`），`agent/status` 照常经 `agentEvents` 派发。
 
 ## 4. 事件与插件记录
@@ -147,7 +148,11 @@ Harness ─ACP 标准公告或已识别的委派工具─▶ adapter-acp ─▶ 
 
 **首条消息前启用委派**是 [ADR-0015 决策 3](../decisions/ADR-0015-native-subagent-delegation.md) 的补充。部分 Harness 无法加载空会话，因此 `setNativeSubagents` 在 Agent 空闲维护期间检查回合记录。空白会话点击开关只写入委派选择，维护结束不唤醒驱动，避免误报 `running` 使 Hero 退出。首条有效输入进入 `step/start` 后、提交给 Harness 前才执行待处理的工具配置。
 
-如果创建时已启用委派，关闭开关会立即撤权，同时保留刷新连接的要求。首条消息前反复切换时，以最终选择决定是否挂载委派工具。即使授权已撤销，仍须刷新带有旧工具和提示词的连接。`refreshBlankSession` 用独立连接执行 `session/new`，恢复当前配置，按修订号更新持久绑定，再释放旧连接。DSH 会话 ID 不变。准备失败时保留原连接并撤销授权，本轮报错且不自动重发，下一次提交可重试。已有回合的会话仍须成功完成至少一轮并支持恢复才能启用委派，不能用新会话覆盖历史。
+如果创建时已启用委派，关闭开关会立即撤权，同时保留刷新连接的要求。首条消息前反复切换时，以最终选择决定是否挂载委派工具。即使授权已撤销，仍须在条件允许时刷新带有旧工具和提示词的连接。
+
+只有 DSH 还没有回合且 Runtime 的 `snapshot().canRefreshBlankSession` 为真时才允许替换原生会话。若 Harness 在 `session/new` 返回前已经公告子会话，父会话保留原生 ID，按绑定的恢复策略重连。无法恢复时，关闭开关只撤权并保留连接，重新启用会返回 `UNSUPPORTED`。
+
+`refreshBlankSession` 用独立连接执行 `session/new`，恢复当前配置，按修订号更新持久绑定，再释放旧连接。DSH 会话 ID 不变。准备失败时保留原连接并撤销授权，本轮报错且不自动重发，下一次提交可重试。已有回合的会话仍须成功完成至少一轮并支持恢复才能启用委派，不能用新会话覆盖历史。
 
 父会话仅断开传输时保留委派账本。最终释放时，先清理原生子任务并停止 Agent，再撤销剩余授权、等待已排队的账本写入并释放内存。迟到的任务结果不能重建已释放的账本。
 

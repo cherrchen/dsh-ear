@@ -129,6 +129,8 @@ export type TurnOutcome =
 export interface RuntimeSessionSnapshot {
   readonly binding: RuntimeBinding
   readonly state: SessionState
+  /** Whether a blank refresh can replace the native session without losing work or children. */
+  readonly canRefreshBlankSession: boolean
   /** Capabilities negotiated by the current connection; absent while not attached. */
   readonly capabilities?: AgentCapabilities
   readonly activeTurnId?: TurnId

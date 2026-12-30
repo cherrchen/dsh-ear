@@ -112,6 +112,8 @@ export interface RuntimeSessionHandle {
   subscribe(listener: RuntimeEventListener): () => void
   /** Resolve once no turn is running and nothing is queued. */
   whenIdle(): Promise<void>
+  /** Re-attach this handle without submitting input, so the host can configure it first. */
+  attach(): Promise<void>
   /** Replace a never-used native session with one advertising the current tools. */
   refreshBlankSession(options?: { allowEmpty?: boolean }): Promise<void>
   /**

@@ -1264,6 +1264,7 @@ describe('harness-owned child sessions (ADR-0016)', () => {
 
   it('protects a blank parent with a reported child from replacement', async () => {
     const { service, session, runtime } = await sessionWithChild()
+    expect(session.snapshot().canRefreshBlankSession).toBe(false)
     await expect(session.refreshBlankSession()).rejects.toMatchObject({ code: 'INVALID_STATE' })
     expect(runtime.connections).toHaveLength(1)
     await service.dispose()

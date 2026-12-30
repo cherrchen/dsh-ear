@@ -1022,6 +1022,32 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
     turnEndedEnvelope(env.runtimeHandle, 'rt-turn-1')
   })
 
+  it('revokes without replacing a non-resumable parent that already has children', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', { nativeSubagentsEnabled: async () => true })
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const snapshot = live.runtime.snapshot()
+    vi.spyOn(live.runtime, 'snapshot').mockImplementation(() => ({
+      ...snapshot,
+      state: env.runtimeHandle.state,
+      canRefreshBlankSession: false,
+      binding: { ...snapshot.binding, resumeStrategy: 'none' },
+    }))
+    const refresh = vi.spyOn(live.runtime, 'refreshBlankSession')
+    await service.setNativeSubagents(live.session.id, false)
+    expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
+    await expect(service.setNativeSubagents(live.session.id, true)).rejects.toMatchObject({
+      code: 'UNSUPPORTED',
+    })
+    live.agent.followup(textMessage('first'))
+    await flush()
+    expect(refresh).not.toHaveBeenCalled()
+    expect(env.runtimeHandle.detached).toBe(0)
+    expect(env.runtimeHandle.submits).toHaveLength(1)
+    turnEndedEnvelope(env.runtimeHandle, 'rt-turn-1')
+  })
+
   it('a turn that ended aborted does not count as completed', async () => {
     const { env, service } = harness()
     await flush(8)
@@ -1088,10 +1114,11 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
     await flush(8)
     const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
     completeOneTurn(live.session)
-    // Rewrite the live binding copy the transaction captured: the harness
-    // answered load-capability with "no resume".
-    const mutable = live.binding as { resumeStrategy: string }
-    mutable.resumeStrategy = 'none'
+    const snapshot = live.runtime.snapshot()
+    vi.spyOn(live.runtime, 'snapshot').mockReturnValue({
+      ...snapshot,
+      binding: { ...snapshot.binding, resumeStrategy: 'none' },
+    })
     const failure = await service.setNativeSubagents(live.session.id, true).catch((error: unknown) => error)
     expect((failure as { code?: string }).code).toBe('UNSUPPORTED')
     expect((failure as Error).message).toMatch(/enable native subagents on the harness/)
