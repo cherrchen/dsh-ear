@@ -22,6 +22,7 @@
  *   modes          – session/new returns legacy `modes`; set_mode supported
  *   config         – session/new returns `configOptions`; set_config_option ok
  *   facts          – prompt emits session_info/usage/commands/config_option updates
+ *   early-child    – announces a child and sends output before session/new returns
  *   early-update   – session/new|resume emits an available_commands_update
  *                    BEFORE responding (Devin-style pre-response updates)
  *   slow           – prompt streams a chunk every 100 ms (cancel window)
@@ -48,6 +49,7 @@
  *                    answers with the connected tool list. Connect/disconnect/
  *                    call evidence is appended to FIXTURE_MCP_LOG (JSONL).
  *
+ * `FIXTURE_MODELS` overrides the `config-categories` model values (comma list).
  * `FIXTURE_GC_PIDFILE` (with `grandchild`) receives the grandchild pid;
  * `FIXTURE_PIDFILE` always receives this process's pid; `FIXTURE_SESSION_STORE`
  * persists sessions (incl. prompt history) across process restarts.
@@ -62,6 +64,11 @@ import { agent, methods, ndJsonStream, RequestError, PROTOCOL_VERSION } from '@a
 
 const SCENARIOS = new Set((process.env.FIXTURE_SCENARIO ?? 'basic').split(',').filter(Boolean))
 const has = (name) => SCENARIOS.has(name)
+// Sanitized DSH tool snapshots converted back to initial ACP calls and patches.
+const vendor = ['devin', 'agy'].find((name) => has('recorded-' + name))
+const recorded =
+  vendor && JSON.parse(readFileSync(new URL('./tool-children.json', import.meta.url), 'utf8'))[vendor]
+const MODELS = process.env.FIXTURE_MODELS?.split(',')
 
 // Sessions persist to FIXTURE_SESSION_STORE (JSON) so a respawned fixture
 // still "knows" earlier sessions — simulating a harness with server-side
@@ -161,8 +168,8 @@ function sessionConfig() {
         name: 'Model',
         type: 'select',
         category: 'model',
-        currentValue: 'fast',
-        options: [
+        currentValue: MODELS?.[0] ?? 'fast',
+        options: MODELS?.map((value) => ({ value, name: value })) ?? [
           { value: 'fast', name: 'Fast' },
           { value: has('long-context') ? 'deepseek-flash[1m]' : 'smart', name: 'Smart' },
         ],
@@ -370,12 +377,17 @@ if (has('grandchild')) {
 const app = agent({ name: 'fixture-agent' })
 
 app
-  .onRequest(methods.agent.initialize, async () => ({
-    protocolVersion: PROTOCOL_VERSION,
-    agentCapabilities: agentCapabilities(),
-    agentInfo: { name: 'fixture-agent', title: 'Fixture Agent', version: '0.0.0' },
-    authMethods: has('auth') ? [{ type: 'agent', id: 'fixture-login', name: 'Fixture Login' }] : [],
-  }))
+  .onRequest(methods.agent.initialize, async ({ params }) => {
+    mcpLog('client-caps', {
+      subagents: params?.clientCapabilities?.subagents != null,
+    })
+    return {
+      protocolVersion: PROTOCOL_VERSION,
+      agentCapabilities: agentCapabilities(),
+      agentInfo: { name: recorded?.name ?? 'fixture-agent', title: 'Fixture Agent', version: '0.0.0' },
+      authMethods: has('auth') ? [{ type: 'agent', id: 'fixture-login', name: 'Fixture Login' }] : [],
+    }
+  })
   .onRequest(methods.agent.session.new, async ({ params, client }) => {
     if (has('gate-create') && STORE) {
       writeFileSync(STORE + '.waiting', '1')
@@ -391,6 +403,23 @@ app
     if (has('instructions')) mcpLog('instructions', { sessionId, method: 'new' })
     sessions.set(sessionId, { history: [], mcpServers: params.mcpServers, ...sessionConfig() })
     await syncMcpServers(sessionId, params.mcpServers)
+    if (has('early-child')) {
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'subagent_update',
+          sessionId: 'fixture-child-early',
+          state: { state: 'running' },
+        },
+      })
+      await client.notify(methods.client.session.update, {
+        sessionId: 'fixture-child-early',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'before publication' },
+        },
+      })
+    }
     if (has('early-update')) {
       // Devin-style: session/update lands before the session/new response.
       await client.notify(methods.client.session.update, {
@@ -429,11 +458,30 @@ app
     if (has('not-found') || record === undefined) {
       throw RequestError.sessionNotFound(params.sessionId)
     }
-    for (const update of record.history) {
+    for (const entry of record.history) {
+      const target =
+        entry !== null && typeof entry === 'object' && 'update' in entry ? entry.target : params.sessionId
+      const update = entry !== null && typeof entry === 'object' && 'update' in entry ? entry.update : entry
       await client.notify(methods.client.session.update, {
-        sessionId: params.sessionId,
+        sessionId: target ?? params.sessionId,
         update,
       })
+    }
+    if (has('subagents')) {
+      // Live children are re-announced on resume: only the announcements,
+      // never the content history.
+      const record = sessions.get(params.sessionId)
+      for (const entry of record?.history ?? []) {
+        const update = entry !== null && typeof entry === 'object' && 'update' in entry ? entry.update : entry
+        const target =
+          entry !== null && typeof entry === 'object' && 'update' in entry ? entry.target : params.sessionId
+        if (update?.sessionUpdate === 'subagent_update') {
+          await client.notify(methods.client.session.update, {
+            sessionId: target ?? params.sessionId,
+            update,
+          })
+        }
+      }
     }
     await syncMcpServers(params.sessionId, params.mcpServers)
     return sessionConfig()
@@ -473,19 +521,38 @@ app
   })
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     const { sessionId } = params
+    if (sessionId.startsWith('fixture-child-') || sessionId.startsWith('fixture-grandchild-')) {
+      // session/cancel is the ONLY client-initiated method a child id may carry.
+      mcpLog('illegal-child-method', { sessionId, method: 'session/prompt' })
+    }
     if (has('silent')) return { stopReason: 'end_turn' }
     const record = sessions.get(sessionId)
-    const send = async (update) => {
+    const send = async (update, target) => {
       if (record !== undefined) {
-        record.history.push(update)
+        record.history.push({ target: target ?? sessionId, update })
         persist()
       }
-      await client.notify(methods.client.session.update, { sessionId, update })
+      await client.notify(methods.client.session.update, { sessionId: target ?? sessionId, update })
     }
     const chunk = (text, kind = 'agent_message_chunk') => ({
       sessionUpdate: kind,
       content: { type: 'text', text },
     })
+
+    if (recorded) {
+      for (const update of recorded.updates) await send(update)
+      return { stopReason: 'end_turn' }
+    }
+
+    if (has('early-child') && promptText(params.prompt) === 'finish early child') {
+      await send(chunk(' after publication'), 'fixture-child-early')
+      await send({
+        sessionUpdate: 'subagent_update',
+        sessionId: 'fixture-child-early',
+        state: { state: 'idle', stopReason: 'end_turn' },
+      })
+      return { stopReason: 'end_turn' }
+    }
 
     if (has('facts')) {
       // Session-scoped updates mid-turn: each projects to a distinct
@@ -560,6 +627,262 @@ app
             : 'denied',
         ),
       )
+      return { stopReason: 'end_turn' }
+    }
+
+    if (has('subagents') && /^sub-/.test(promptText(params.prompt))) {
+      // Harness-owned child sessions (ACP v1 Subagents): every child id is
+      // deterministic, announced with subagent_update BEFORE any traffic, and
+      // driven by prompt keywords. `send(update, target)` records the target
+      // session id into the root history so session/load replays child
+      // traffic on the child session id. Prompts without a `sub` keyword fall
+      // through so composed scenarios (mcp,resume) still answer normally.
+      const text = promptText(params.prompt)
+      const childId = (n) => `fixture-child-${n}`
+      const grandchildId = (n) => `fixture-grandchild-${n}`
+      const announce = async (id, enclosing, patch) => {
+        await send({ sessionUpdate: 'subagent_update', sessionId: id, ...patch }, enclosing)
+      }
+      const state = async (id, enclosing, stateUpdate) => {
+        await send({ sessionUpdate: 'subagent_update', sessionId: id, state: stateUpdate }, enclosing)
+      }
+      const childChunk = async (id, text, messageId) => {
+        await send({ sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } }, id)
+      }
+
+      if (text.includes('sub-crash')) {
+        // Crash mid-child: the child is running when the process dies.
+        await announce(childId(1), undefined, {
+          title: 'crash child',
+          state: { state: 'running' },
+          capabilities: { cancel: {} },
+        })
+        await childChunk(childId(1), 'partial child output', 'cm-1')
+        process.exit(42)
+      }
+
+      if (text.includes('sub-violations')) {
+        // Protocol violations the client must drop+warn, never crash on:
+        // traffic for an unannounced child, a reparent attempt, a cycle, a self-child.
+        await send(
+          { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'unannounced' } },
+          childId(99),
+        )
+        await announce(childId(1), undefined, { title: 'violation child', state: { state: 'running' } })
+        // reparent: child 1 already belongs to the root; announcing it under itself is also a cycle/self hit.
+        await announce(childId(1), childId(1), { title: 'reparented' })
+        // self: the enclosing session announces itself as its own child.
+        await announce(sessionId, undefined, { title: 'self' })
+        // cycle: child 1 announces the ROOT session as its child.
+        await announce(sessionId, childId(1), { title: 'cycle' })
+        await state(childId(1), undefined, { state: 'idle', stopReason: 'end_turn' })
+        await send(chunk('violations-done'))
+        return { stopReason: 'end_turn' }
+      }
+
+      if (text.includes('sub-basic')) {
+        // Announce → run → complete with independent output; the child uses
+        // the SAME toolCallId as the parent so per-child projection scoping
+        // is exercised (the snapshots must never merge).
+        await send({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-shared',
+          title: 'Parent tool',
+          kind: 'read',
+          status: 'in_progress',
+        })
+        await announce(childId(1), undefined, {
+          title: 'basic child',
+          description: 'fixture basic child',
+          state: { state: 'running' },
+          capabilities: { cancel: {} },
+          cwd: '/tmp/fixture-child-cwd',
+        })
+        await send(
+          {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc-shared',
+            title: 'Child tool',
+            kind: 'execute',
+            status: 'in_progress',
+          },
+          childId(1),
+        )
+        await send(
+          {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'tc-shared',
+            status: 'completed',
+            content: [{ type: 'content', content: { type: 'text', text: 'child tool output' } }],
+          },
+          childId(1),
+        )
+        await send({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-shared',
+          status: 'completed',
+          content: [{ type: 'content', content: { type: 'text', text: 'parent tool output' } }],
+        })
+        await childChunk(childId(1), 'child independent output', 'cm-1')
+        // A parent→child inter-session message, then the child settles.
+        await send({
+          sessionUpdate: 'session_message',
+          messageId: 'sm-1',
+          senderSessionId: sessionId,
+          recipientSessionId: childId(1),
+          content: [{ type: 'text', text: 'parent says hello' }],
+        })
+        await send({
+          sessionUpdate: 'session_message_chunk',
+          messageId: 'sm-1',
+          content: { type: 'text', text: ' — more' },
+        })
+        await state(childId(1), undefined, { state: 'idle', stopReason: 'end_turn' })
+        await send(chunk('parent done'))
+        return { stopReason: 'end_turn' }
+      }
+
+      if (text.includes('sub-nested')) {
+        // Nesting: child 1 announces grandchild 1 on its OWN session id.
+        await announce(childId(1), undefined, {
+          title: 'outer child',
+          state: { state: 'running' },
+          capabilities: { cancel: {} },
+        })
+        await announce(grandchildId(1), childId(1), {
+          title: 'inner grandchild',
+          state: { state: 'running' },
+          capabilities: { cancel: {} },
+        })
+        await childChunk(grandchildId(1), 'grandchild output', 'gm-1')
+        await state(grandchildId(1), childId(1), { state: 'idle', stopReason: 'end_turn' })
+        await childChunk(childId(1), 'outer child output', 'cm-1')
+        await state(childId(1), undefined, { state: 'idle', stopReason: 'end_turn' })
+        await send(chunk('nested done'))
+        return { stopReason: 'end_turn' }
+      }
+
+      if (text.includes('sub-siblings')) {
+        // Interleaved siblings: outputs interleave across two live children.
+        await announce(childId(1), undefined, { title: 'sibling one', state: { state: 'running' } })
+        await announce(childId(2), undefined, { title: 'sibling two', state: { state: 'running' } })
+        await childChunk(childId(1), 'one-first ', 'c1m')
+        await childChunk(childId(2), 'two-first ', 'c2m')
+        await childChunk(childId(1), 'one-second', 'c1m')
+        await childChunk(childId(2), 'two-second', 'c2m')
+        await state(childId(1), undefined, { state: 'idle', stopReason: 'end_turn' })
+        await state(childId(2), undefined, { state: 'idle', stopReason: 'end_turn' })
+        await send(chunk('siblings done'))
+        return { stopReason: 'end_turn' }
+      }
+
+      if (text.includes('sub-permission')) {
+        // The CHILD asks the permission: request carries the child session id.
+        await announce(childId(1), undefined, {
+          title: 'perm child',
+          state: { state: 'requires_action' },
+          capabilities: { cancel: {} },
+        })
+        const response = await client.request(methods.client.session.requestPermission, {
+          sessionId: childId(1),
+          toolCall: {
+            toolCallId: 'tc-child-perm',
+            title: 'Child privileged tool',
+            kind: 'execute',
+            status: 'pending',
+          },
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        })
+        const allowed = response.outcome.outcome === 'selected' && response.outcome.optionId === 'allow'
+        await state(childId(1), undefined, { state: 'running' })
+        await childChunk(childId(1), allowed ? 'child allowed' : 'child denied', 'cm-1')
+        await state(childId(1), undefined, { state: 'idle', stopReason: 'end_turn' })
+        await send(chunk('perm done'))
+        return { stopReason: 'end_turn' }
+      }
+
+      if (text.includes('sub-cancellable')) {
+        // A cancellable child that outlives the parent turn: running after
+        // the parent response until session/cancel arrives for the child id,
+        // then reporting idle/cancelled.
+        await announce(childId(1), undefined, {
+          title: 'cancellable child',
+          state: { state: 'running' },
+          capabilities: { cancel: {} },
+        })
+        await childChunk(childId(1), 'cancellable child working', 'cm-1')
+        const cid = childId(1)
+        void (async () => {
+          while (!cancelled.has(cid)) await sleep(50)
+          cancelled.delete(cid)
+          await send({
+            sessionUpdate: 'subagent_update',
+            sessionId: cid,
+            state: { state: 'idle', stopReason: 'cancelled' },
+          })
+          mcpLog('child-cancelled', { sessionId: cid })
+        })()
+        await send(chunk('parent done, child still running'))
+        return { stopReason: 'end_turn' }
+      }
+
+      if (text.includes('sub-nocancel')) {
+        // No capabilities object: cancel is NOT advertised for this child.
+        await announce(childId(1), undefined, { title: 'uncancellable child', state: { state: 'running' } })
+        await childChunk(childId(1), 'nocancel child output', 'cm-1')
+        await state(childId(1), undefined, { state: 'idle', stopReason: 'end_turn' })
+        await send(chunk('nocancel done'))
+        return { stopReason: 'end_turn' }
+      }
+
+      if (text.includes('sub-error')) {
+        await announce(childId(1), undefined, {
+          title: 'failing child',
+          state: { state: 'running' },
+          capabilities: { cancel: {} },
+        })
+        await childChunk(childId(1), 'before the failure', 'cm-1')
+        await state(childId(1), undefined, {
+          state: 'idle',
+          stopReason: 'error',
+          error: { code: -32603, message: 'child exploded' },
+        })
+        await send(chunk('error done'))
+        return { stopReason: 'end_turn' }
+      }
+
+      if (text.includes('sub-unknown')) {
+        // `unknown` plus an implementation-specific `_`-prefixed state: both
+        // must surface as unknown activity, never inferred.
+        await announce(childId(1), undefined, {
+          title: 'opaque child',
+          state: { state: 'running' },
+          capabilities: { cancel: {} },
+        })
+        await state(childId(1), undefined, { state: 'unknown' })
+        await state(childId(1), undefined, { state: { state: '_fixture_custom' } })
+        await send(chunk('unknown done'))
+        return { stopReason: 'end_turn' }
+      }
+
+      if (text.includes('sub-outlive')) {
+        // Still running after the parent's response; never settles (the test
+        // harness disconnects or cancels afterwards).
+        await announce(childId(1), undefined, {
+          title: 'outliving child',
+          state: { state: 'running' },
+          capabilities: { cancel: {} },
+        })
+        await childChunk(childId(1), 'outliving child output', 'cm-1')
+        await send(chunk('parent done, child outlives'))
+        return { stopReason: 'end_turn' }
+      }
+
+      // Default subagents turn: no children.
+      await send(chunk('subagents scenario ready'))
       return { stopReason: 'end_turn' }
     }
 

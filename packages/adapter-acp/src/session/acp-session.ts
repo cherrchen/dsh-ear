@@ -32,6 +32,8 @@ import { toPromptBlocks } from '../protocol/content.ts'
 import { toAcpFailure } from '../protocol/errors.ts'
 import { ACP_MODE_OPTION_ID } from '../projection/config-options.ts'
 import { SessionProjection, projectSessionUpdate } from '../projection/session-update.ts'
+import { ToolChildren } from '../projection/tool-children.ts'
+import { ChildSessionRegistry, projectChildUpdate } from './child-sessions.ts'
 
 /** What the session needs from its owning connection. */
 export interface AcpSessionHost {
@@ -43,6 +45,15 @@ export interface AcpSessionHost {
   readonly isClosed: boolean
   /** Log a non-fatal session/close failure. */
   reportCloseFailure?(failure: RuntimeFailure): void
+  /**
+   * Claim a child session id for connection-level routing (ADR-0016).
+   * Returns false when the id collides with a known root session.
+   */
+  claimChildSession(childId: string, owner: object): boolean
+  /** Release every child id claimed by this owner (teardown never routes stale ids). */
+  releaseChildSessions?(owner: object): void
+  /** Log a protocol-level anomaly (dropped/illegal child traffic). */
+  warn(message: string, details: Record<string, unknown>): void
 }
 
 function stopReasonOutcome(stopReason: PromptResponse['stopReason']): TurnOutcome {
@@ -80,8 +91,12 @@ export class AcpSession implements AgentSessionPort {
   private closed = false
   private cancelSent = false
   private replaying = false
+  /** Harness-owned child sessions announced on this root session (ADR-0016). */
+  readonly children: ChildSessionRegistry
+  private readonly toolChildren: ToolChildren
 
   constructor(init: {
+    agentName?: string | undefined
     host: AcpSessionHost
     sessionId: string
     sink: SessionEventSink
@@ -91,6 +106,7 @@ export class AcpSession implements AgentSessionPort {
     modes?: SessionModeState | null
     configOptionList?: readonly SessionConfigOption[] | null
   }) {
+    this.toolChildren = new ToolChildren(init.agentName)
     this.host = init.host
     this.externalSessionId = brandId<ExternalSessionId>(init.sessionId)
     this.sink = init.sink
@@ -99,6 +115,10 @@ export class AcpSession implements AgentSessionPort {
     this.closeSupported = init.closeSupported
     this.projection.setConfigOptions(init.configOptionList)
     this.projection.setModes(init.modes)
+    this.children = new ChildSessionRegistry(init.sessionId, {
+      registerChild: (childId) => this.host.claimChildSession(childId, this),
+      warn: (message, details) => this.host.warn(message, details),
+    })
   }
 
   get capabilities(): AgentCapabilities {
@@ -132,6 +152,8 @@ export class AcpSession implements AgentSessionPort {
   /** Release local resources without touching the native session. */
   markReleased(): void {
     this.closed = true
+    this.children.clear()
+    this.host.releaseChildSessions?.(this)
     this.projection.reset()
   }
 
@@ -147,14 +169,89 @@ export class AcpSession implements AgentSessionPort {
   /** Route one `session/update` notification for this session. */
   emitUpdate(update: SessionUpdate): void {
     if (this.closed) return
+    if (update.sessionUpdate === 'subagent_update') {
+      // An accepted live announcement is the only evidence child sessions
+      // exist — the protocol negotiates no agent capability for them, and
+      // replayed or dropped announcements prove nothing (ADR-0016).
+      const event = this.children.applySubagentUpdate(update, undefined, this.replaying)
+      if (event !== undefined && !this.replaying) {
+        this.currentCapabilities = {
+          ...this.currentCapabilities,
+          session: { ...this.currentCapabilities.session, childSessions: SUPPORTED },
+        }
+      }
+      if (event !== undefined) this.sink.emit(event, this.replaying ? { replay: true } : undefined)
+      return
+    }
     for (const event of projectSessionUpdate(update, this.projection)) {
       // Usage is claimed only after real usage was observed — replays on the
       // load path are history, not evidence the live session reports usage.
       if (event.type === 'usage.reported' && !this.replaying) {
         this.currentCapabilities = { ...this.currentCapabilities, usageReporting: SUPPORTED }
       }
-      this.sink.emit(event, this.replaying ? { replay: true } : undefined)
+      const flags = this.replaying ? { replay: true as const } : undefined
+      this.sink.emit(event, flags)
+      if (event.type === 'tool.observed') {
+        for (const child of this.toolChildren.project(event, this.replaying, this.children.hasChildren)) {
+          this.sink.emit(child, flags)
+        }
+      }
     }
+  }
+
+  /**
+   * Route one `session/update` notification that arrived on a child of this
+   * root session (ADR-0016). Nested `subagent_update` announcements are
+   * applied with the child as enclosing parent; everything else projects
+   * through the child's own projection, wrapped as `child-session.event`.
+   */
+  emitChildUpdate(childId: string, update: SessionUpdate): void {
+    if (this.closed) return
+    const replay = this.replaying ? { replay: true as const } : undefined
+    if (update.sessionUpdate === 'subagent_update') {
+      const event = this.children.applySubagentUpdate(update, childId, this.replaying)
+      if (event !== undefined && !this.replaying) {
+        this.currentCapabilities = {
+          ...this.currentCapabilities,
+          session: { ...this.currentCapabilities.session, childSessions: SUPPORTED },
+        }
+      }
+      if (event !== undefined) this.sink.emit(event, replay)
+      return
+    }
+    const entry = this.children.get(childId)
+    if (entry === undefined) {
+      // Announce-before-use is a protocol MUST; violations drop with a warning.
+      this.host.warn('acp session/update for unannounced child dropped', {
+        childId,
+        sessionUpdate: update.sessionUpdate,
+      })
+      return
+    }
+    for (const event of projectChildUpdate(entry, update)) {
+      this.sink.emit(event, replay)
+    }
+  }
+
+  /** Whether this root session owns the given child id. */
+  ownsChild(childId: string): boolean {
+    return this.children.get(childId) !== undefined
+  }
+
+  /**
+   * Cancel one child session's foreground work: `session/cancel` carrying
+   * the child id — the only client-initiated method ever sent with it.
+   */
+  async cancelChildSession(childId: ExternalSessionId): Promise<void> {
+    if (this.closed || this.host.isClosed) {
+      throw new RuntimeError('INVALID_STATE', 'session is closed')
+    }
+    // Cancel is only ever as advertised: replayed history never confers it,
+    // and a child without the cancel capability object is not cancellable.
+    if (this.replaying || this.children.get(String(childId))?.cancellable !== true) {
+      throw new RuntimeError('UNSUPPORTED', 'child cancellation not advertised')
+    }
+    await this.host.notify(methods.agent.session.cancel, { sessionId: childId as string })
   }
 
   /** Ask the host to answer one `session/request_permission`. */
@@ -265,6 +362,8 @@ export class AcpSession implements AgentSessionPort {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.children.clear()
+    this.host.releaseChildSessions?.(this)
     this.projection.reset()
     if (this.closeSupported && !this.host.isClosed) {
       try {

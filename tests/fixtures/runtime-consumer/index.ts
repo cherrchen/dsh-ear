@@ -62,6 +62,11 @@ export function runtimeConsumer(api: ExternalAgentRuntimeApi) {
   }
 
   return {
+    async createWithLateTools(agentId: AgentDefinitionId, cwd: string) {
+      const session = await api.createSession({ agentId, cwd, instructions })
+      await prepareTools(session.id)
+      return observe(session)
+    },
     async create(agentId: AgentDefinitionId, cwd: string) {
       return observe(await api.createSession({ agentId, cwd, instructions, prepareTools }))
     },

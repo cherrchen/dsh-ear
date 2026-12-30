@@ -40,7 +40,21 @@ describe('normalizeRuntimeInput', () => {
       flavor: 'devin',
       enabled: true,
       models: ['swe-2', 'swe-1.6'],
+      nativeSubagents: false,
     })
+  })
+
+  it('parses nativeSubagents when present and defaults it to false', () => {
+    expect(normalizeRuntimeInput(validInput({ nativeSubagents: true })).nativeSubagents).toBe(true)
+    expect(normalizeRuntimeInput(validInput()).nativeSubagents).toBe(false)
+  })
+
+  it('an existing persisted entry without the field reads as opted out', () => {
+    // Migration contract: registry entries written before ADR-0015 carry no
+    // nativeSubagents key; parsing them must not fail and must default false.
+    const legacy = validInput()
+    expect('nativeSubagents' in legacy).toBe(false)
+    expect(normalizeRuntimeInput(legacy).nativeSubagents).toBe(false)
   })
 
   it('defaults enabled to true and optional collections to empty', () => {

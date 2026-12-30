@@ -163,9 +163,7 @@ function toolContentToContract(item: AcpToolCallContent): ToolCallContent | unde
     case 'terminal':
       return { type: 'terminal', terminalId: item.terminalId }
     case 'session':
-      // ACP session references have no contract equivalent; dropped rather
-      // than fabricated into another content kind.
-      return undefined
+      return { type: 'session', sessionId: item.sessionId }
   }
 }
 

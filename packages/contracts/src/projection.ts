@@ -74,4 +74,33 @@ export interface ExternalAgentRuntimeProjection {
   readonly handoffSessionId?: string
   /** Failure text when a handoff could not create its target Session. */
   readonly handoffError?: string
+  /**
+   * Failure text when a promotion (or a refused native-side switch) rolled
+   * the virtual selection back. Cleared by the next model selection and by a
+   * successful promotion.
+   */
+  readonly promotionError?: string
+  /**
+   * Native-subagent delegation access for this external session
+   * (ADR-0015): present once the session's ledger holds any access record;
+   * `enabled` mirrors the latest one.
+   */
+  readonly nativeSubagents?: { readonly enabled: boolean }
+  /**
+   * Harness-owned child projection identity (ADR-0016): present on sessions
+   * whose own log carries the `plugin:dsh-ear/child` marker. `isExternal`
+   * stays false for them — they are not runtime-driven sessions, and every
+   * consumer of `isExternal` (promotion, composer ownership) must keep
+   * treating them as foreign.
+   */
+  readonly harnessChild?: {
+    readonly externalSessionId: string
+    readonly agentDefinitionId: string
+    readonly activity: 'running' | 'requires-action' | 'idle' | 'unknown' | 'unconfirmed' | 'disconnected'
+    readonly stopReason?: string
+    readonly error?: { readonly message: string; readonly code?: string }
+    readonly description?: string
+    readonly title?: string
+    readonly cancellable: boolean
+  }
 }

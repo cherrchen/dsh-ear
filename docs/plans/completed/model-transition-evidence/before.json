@@ -1,0 +1,56 @@
+{
+  "expected": ["scripted/plain", "devin/swe-2-high"],
+  "labels": ["scripted/plain", "devin/swe-2-high", "scripted/plain", "devin/swe-2-high"],
+  "runs": [
+    {
+      "at": 1798263134948,
+      "model": "scripted/plain",
+      "editors": 1,
+      "frames": 11
+    },
+    {
+      "at": 1798263135146,
+      "model": "devin/swe-2-high",
+      "editors": 1,
+      "frames": 25
+    },
+    {
+      "at": 1798263135553,
+      "model": "scripted/plain",
+      "editors": 1,
+      "frames": 5
+    },
+    {
+      "at": 1798263135659,
+      "model": "devin/swe-2-high",
+      "editors": 1,
+      "frames": 65
+    }
+  ],
+  "events": [
+    {
+      "at": 1798263135103,
+      "sessionId": "session-300d945a-6351-4c9c-8e68-735d02583a17",
+      "type": "model/selection",
+      "value": "devin/swe-2-high"
+    },
+    {
+      "at": 1798263135441,
+      "sessionId": "external-7a51e7e7-eb86-4001-8574-d21b8e21c78f",
+      "type": "model/selection",
+      "value": "devin/swe-2-high"
+    },
+    {
+      "at": 1798263135544,
+      "sessionId": "session-300d945a-6351-4c9c-8e68-735d02583a17",
+      "type": "plugin:dsh-ear/promotion",
+      "value": "{\"sessionId\":\"external-7a51e7e7-eb86-4001-8574-d21b8e21c78f\",\"agentDefinitionId\":\"devin\",\"model\":\"swe-2-high\"}"
+    },
+    {
+      "at": 1798263135545,
+      "sessionId": "session-300d945a-6351-4c9c-8e68-735d02583a17",
+      "type": "model/selection",
+      "value": "scripted/plain"
+    }
+  ]
+}

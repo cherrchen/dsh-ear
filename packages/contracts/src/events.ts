@@ -12,6 +12,7 @@ import type { ToolCallContent, OutputContent } from './content.ts'
 import type { RuntimeFailure } from './errors.ts'
 import type {
   ContributedToolId,
+  ExternalSessionId,
   InputId,
   ObservedToolCallId,
   PermissionRequestId,
@@ -70,6 +71,33 @@ export interface PermissionRequest {
   readonly turnId?: TurnId
   readonly toolCall?: ObservedToolCall
   readonly options: readonly PermissionOption[]
+  /**
+   * The child session this request belongs to (ADR-0016). Present keeps the
+   * request alive past the parent turn's end: it settles when THAT child is
+   * cancelled or reports `idle`+`cancelled`, or when the whole session ends.
+   */
+  readonly childSessionId?: ExternalSessionId
+}
+
+/**
+ * Snapshot of one harness-owned child session exactly as reported (ADR-0016).
+ * The runtime never synthesizes activity: `unconfirmed` is the only
+ * framework-assigned value, for replayed history that cannot confirm work.
+ */
+export interface ChildSessionSnapshot {
+  readonly id: ExternalSessionId
+  /** Immediate parent; absent means this runtime session itself is the parent. */
+  readonly parentId?: ExternalSessionId
+  readonly title?: string
+  readonly description?: string
+  readonly activity: 'running' | 'requires-action' | 'idle' | 'unknown' | 'unconfirmed'
+  readonly stopReason?: string
+  readonly error?: { readonly message: string; readonly code?: string }
+  readonly cancellable: boolean
+  readonly cwd?: string
+  readonly additionalDirectories?: readonly string[]
+  /** Protocol-specific facts worth keeping (e.g. `stateRaw` for unrecognized states). */
+  readonly details?: { readonly stateRaw?: string }
 }
 
 /** The host's answer to a permission request. */
@@ -143,6 +171,33 @@ export type RuntimeEvent =
   | { readonly type: 'commands.updated'; readonly commands: readonly AvailableCommand[] }
   | { readonly type: 'session.info'; readonly title?: string }
   | { readonly type: 'usage.reported'; readonly turnId?: TurnId; readonly usage: ReportedUsage }
+  | {
+      /** One harness-owned child session announced or patched (ADR-0016). */
+      readonly type: 'child-session.updated'
+      readonly child: ChildSessionSnapshot
+    }
+  | {
+      /**
+       * One runtime event belonging to a child session, never to the parent.
+       * Never nested: grandchildren carry their own child id in a sibling event.
+       */
+      readonly type: 'child-session.event'
+      readonly childId: ExternalSessionId
+      readonly event: RuntimeEvent
+    }
+  | {
+      /**
+       * A message between sessions (parent→child, child→parent, or other
+       * known sessions) — never a user message. `replace` carries the whole
+       * message; `append` continues a previously reported one.
+       */
+      readonly type: 'session.message'
+      readonly messageId: string
+      readonly senderId?: ExternalSessionId
+      readonly recipientId?: ExternalSessionId
+      readonly content: readonly OutputContent[]
+      readonly update: 'replace' | 'append'
+    }
   | {
       /** A harness event with no equivalent above; consumers that do not know `namespace` ignore it. */
       readonly type: 'extension'

@@ -15,7 +15,8 @@ import type {
   ToolCall,
   ToolCallUpdate,
 } from '@agentclientprotocol/sdk'
-import type { JsonValue, PlanEntry, RuntimeEvent, TurnId } from '@dsh-ear/contracts'
+import type { ExternalSessionId, JsonValue, PlanEntry, RuntimeEvent, TurnId } from '@dsh-ear/contracts'
+import { brandId } from '@dsh-ear/contracts'
 import { contentBlockToOutput } from '../protocol/content.ts'
 import { sanitizeDetails } from '../protocol/errors.ts'
 import { sessionConfigOptions } from './config-options.ts'
@@ -213,13 +214,38 @@ export function projectSessionUpdate(update: SessionUpdate, ctx: SessionProjecti
           turnId,
         ),
       ]
+    case 'session_message': {
+      // Inter-session messages never surface as user messages (ADR-0016).
+      const content = (update.content ?? []).map((block) => contentBlockToOutput(block))
+      return [
+        {
+          type: 'session.message',
+          messageId: update.messageId,
+          ...(update.senderSessionId === undefined || update.senderSessionId === null
+            ? {}
+            : { senderId: brandId<ExternalSessionId>(update.senderSessionId) }),
+          ...(update.recipientSessionId === undefined || update.recipientSessionId === null
+            ? {}
+            : { recipientId: brandId<ExternalSessionId>(update.recipientSessionId) }),
+          content,
+          update: 'replace',
+        },
+      ]
+    }
+    case 'session_message_chunk':
+      return [
+        {
+          type: 'session.message',
+          messageId: update.messageId,
+          content: [contentBlockToOutput(update.content)],
+          update: 'append',
+        },
+      ]
     case 'plan_removed':
     case 'notice':
     case 'compaction_update':
     case 'compaction_summary_chunk':
     case 'subagent_update':
-    case 'session_message':
-    case 'session_message_chunk':
       return [extensionEvent(update, turnId)]
   }
 }

@@ -36,6 +36,9 @@ Architecture Decision Records (ADRs), capturing important architecture and engin
 - [ADR-0012-deleting-harness-not-blocked-by-sessions.md](./ADR-0012-deleting-harness-not-blocked-by-sessions.md) — Deleting a GUI-registered harness is not blocked by existing sessions: only its launch definition and virtual provider route are removed, sessions are neither closed nor deleted, and they become unresumable after a Host restart (Accepted). (Chinese only)
 
 - [ADR-0013-dsh-baseline-0-3-0.md](./ADR-0013-dsh-baseline-0-3-0.md) — DSH baseline migration to `0.3.0` rc.1–rc.4: the Session Data/Store lifecycle redesign, inbox claim settlement, cordis `~4.2`; `0.2.2-rc.5` is removed from the support matrix by explicit review (Accepted). (Chinese only)
+- [ADR-0014-model-selection-settlement.md](./ADR-0014-model-selection-settlement.md) — Deferred settlement of model selections and refusing virtual defaults at the write (Proposed; amends ADR-0009 and ADR-0011). (Chinese only)
+- [ADR-0015-native-subagent-delegation.md](./ADR-0015-native-subagent-delegation.md) — External main agents delegating to native DSH subagents (Proposed; amends ADR-0004 decision 4). (Chinese only)
+- [ADR-0016-harness-owned-child-sessions.md](./ADR-0016-harness-owned-child-sessions.md) — Read-only native projection of harness child sessions (Proposed). (Chinese only)
 
 Do not create empty ADR files in advance; add one only when a real decision is made.
 

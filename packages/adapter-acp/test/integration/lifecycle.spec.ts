@@ -93,7 +93,7 @@ describe('initialize gating', () => {
     await fixture.service.createSession({ agentId: fixture.agent.id, cwd: CWD })
     const init = fixture.wire.find((entry) => entry.direction === 'out' && wireMethod(entry) === 'initialize')
     const params = (init!.message as { params: { clientCapabilities: Record<string, unknown> } }).params
-    expect(params.clientCapabilities).toEqual({})
+    expect(params.clientCapabilities).toEqual({ subagents: {} })
     await fixture.service.dispose()
   }, 20_000)
 
@@ -122,7 +122,7 @@ describe('initialize gating', () => {
       const caps = (init!.message as { params: { clientCapabilities: Record<string, unknown> } }).params
         .clientCapabilities
       // createTestHost provides no fileSystem/terminals → still nothing advertised.
-      expect(caps).toEqual({})
+      expect(caps).toEqual({ subagents: {} })
       await session.close()
       await service.dispose()
 
@@ -161,6 +161,7 @@ describe('initialize gating', () => {
       expect(caps2).toEqual({
         fs: { readTextFile: true, writeTextFile: true },
         terminal: true,
+        subagents: {},
       })
       await session2.close()
       await service2.dispose()

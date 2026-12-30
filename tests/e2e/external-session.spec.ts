@@ -26,6 +26,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { setLoaderEntryDisabled } from '../integration/support/loader.ts'
 import {
   agentYaml,
   artifactDir,
@@ -40,6 +41,7 @@ import {
   openApp,
   prepareScratchHome,
   readFixtureStore,
+  service,
   shot,
   writeJsonArtifact,
   writeOverlay,
@@ -191,7 +193,7 @@ test.beforeAll(async () => {
       agentYaml(home, fixtureAgent, 'e2e-slow', 'slow,cancel-honor,resume', 'e2e-slow', ['fast']),
     ]) + E2E_OVERLAY_TAIL,
   )
-  const installCode = await lib.installPluginProfile('web', home)
+  const installCode = await lib.installPluginProfile('web', home, process.env.DSH_SMOKE_PLUGIN_SOURCE)
   expect(installCode).toBe(0)
   host = await bootWebHost({ home, overlayPath, workdir })
 })
@@ -676,13 +678,22 @@ test('a blank external session is declined by the native New Session probe', asy
   await createExternalViaNativeUi(page, 'e2e-main', 'fast')
   await expect(page.locator('[data-external-mode-select] button').first()).toBeVisible()
 
+  // Keep the workspace and controller alive while EAR replaces its store.
+  const ctx = host!.ctx
+  await setLoaderEntryDisabled(ctx, { id: 'dsh-ear-service' }, true)
+  await setLoaderEntryDisabled(ctx, { id: 'dsh-ear-service' }, false)
+  await expect.poll(() => service(ctx, 'externalAgentRuntimeRemote') !== undefined).toBe(true)
+
   await page
     .getByRole('button', { name: /new session/i })
     .first()
     .click({ timeout: 15_000 })
-  await page.waitForTimeout(2_000)
+  // The header badge is hidden even on blank external sessions. Check that
+  // we actually left the external composer before accepting the new chat.
+  await expect(page.locator('[data-external-mode-select]')).toHaveCount(0, { timeout: 15_000 })
   await expect(page.locator('[role="textbox"]').first()).toBeVisible()
   await expect(page.locator('[data-external-session-badge]')).toHaveCount(0)
+  await expect(page.locator('body')).not.toContainText("domain 'dsh_ear' is closed")
   expect(await page.locator('body').innerText()).not.toContain('failed to create session')
   await shot(page, 'e2e-16-blank-external-new-session')
 })

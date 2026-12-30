@@ -34,6 +34,7 @@ import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-c
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 // Type-only: the SlotMap merges for the slot keys this file registers against.
+import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { IConversation } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -45,6 +46,7 @@ import {
   Menu,
   Modal,
   StateDot,
+  Switch,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ExternalAgentRuntimeClient } from './rpc.ts'
@@ -90,6 +92,8 @@ interface ExternalConfigModalProps {
   readonly onClose: () => void
   readonly sessionId: SessionId
   readonly options: readonly ConfigOption[]
+  /** Current native-subagent delegation state of the session (ADR-0015). */
+  readonly nativeSubagentsEnabled: boolean
   readonly client: ExternalAgentRuntimeClient
   readonly t: T
 }
@@ -188,9 +192,18 @@ function ConfigOptionRow({
  * host folds `config.updated` records into it, so every successful write
  * re-renders this modal with the harness's own refreshed values.
  */
-function ExternalConfigModal({ open, onClose, sessionId, options, client, t }: ExternalConfigModalProps) {
+function ExternalConfigModal({
+  open,
+  onClose,
+  sessionId,
+  options,
+  nativeSubagentsEnabled,
+  client,
+  t,
+}: ExternalConfigModalProps) {
   const [pendingId, setPendingId] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
+  const [subagentsBusy, setSubagentsBusy] = useState(false)
   const groups = useMemo(() => groupConfigOptions(options), [options])
 
   const apply = async (option: ConfigOption, value: string): Promise<void> => {
@@ -203,6 +216,22 @@ function ExternalConfigModal({ open, onClose, sessionId, options, client, t }: E
       setError(t('config.applyError', { message: describeError(cause) }))
     } finally {
       setPendingId(undefined)
+    }
+  }
+
+  // The switch's checked state is the projection's: the access record the
+  // host writes on success re-renders this modal. A refusal (busy session,
+  // incomplete history, no resume) never flips it and surfaces as the error text.
+  const toggleSubagents = async (): Promise<void> => {
+    if (subagentsBusy) return
+    setSubagentsBusy(true)
+    setError(undefined)
+    try {
+      await client.setNativeSubagents(sessionId, !nativeSubagentsEnabled)
+    } catch (cause) {
+      setError(t('config.applyError', { message: describeError(cause) }))
+    } finally {
+      setSubagentsBusy(false)
     }
   }
 
@@ -224,6 +253,20 @@ function ExternalConfigModal({ open, onClose, sessionId, options, client, t }: E
           ))}
         </section>
       ))}
+      <div className={css.configRow} data-native-subagents-row>
+        <span className={css.configName}>
+          <span>{t('config.nativeSubagents')}</span>
+          <span className={css.configHint}>{t('config.nativeSubagentsHint')}</span>
+        </span>
+        <Switch
+          checked={nativeSubagentsEnabled}
+          disabled={subagentsBusy || pendingId !== undefined}
+          label={t('config.nativeSubagentsToggle')}
+          onChange={() => {
+            void toggleSubagents()
+          }}
+        />
+      </div>
       {error !== undefined && (
         <p className={css.error} role="alert">
           {error}
@@ -234,8 +277,47 @@ function ExternalConfigModal({ open, onClose, sessionId, options, client, t }: E
 }
 
 /* ------------------------------------------------------------------------ */
-/* ExternalSessionBadge — header actions entry.                               */
+/* Per-session delegation in the model menu and session header.              */
 /* ------------------------------------------------------------------------ */
+
+export type NativeSubagentsOptionProps = PropsRuntime<'conversation.input.model.options'> &
+  InjectFace<ExternalAgentInjected> &
+  PropsLocale<'external-agent'>
+
+export function NativeSubagentsOption({
+  sessionId,
+  useProjection,
+  client,
+  t,
+  locked,
+  reportFailure,
+}: NativeSubagentsOptionProps) {
+  const external = externalProjectionOf(useProjection('externalAgentRuntime'))
+  const [busy, setBusy] = useState(false)
+  if (!external) return null
+  const enabled = external.nativeSubagents?.enabled === true
+  const toggle = async () => {
+    setBusy(true)
+    try {
+      await client.setNativeSubagents(sessionId, !enabled)
+    } catch (cause) {
+      reportFailure(t('config.applyError', { message: describeError(cause) }))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <label className={css.subagentOption}>
+      {t('config.nativeSubagents')}
+      <Switch
+        checked={enabled}
+        disabled={locked || busy}
+        label={t('config.nativeSubagents')}
+        onChange={() => void toggle()}
+      />
+    </label>
+  )
+}
 
 export type ExternalSessionBadgeProps = PropsRuntime<'conversation.session.header.actions'> &
   InjectFace<ExternalAgentInjected> &
@@ -309,9 +391,110 @@ export function ExternalSessionBadge({ sessionId, useProjection, client, t }: Ex
         }}
         sessionId={sessionId}
         options={external.configOptions}
+        nativeSubagentsEnabled={external.nativeSubagents?.enabled === true}
         client={client}
         t={t}
       />
+    </span>
+  )
+}
+
+/* ------------------------------------------------------------------------ */
+/* HarnessChildBadge — read-only header for harness-owned child sessions.     */
+/* ------------------------------------------------------------------------ */
+
+type ChildActivity = NonNullable<ExternalAgentRuntimeProjection['harnessChild']>['activity']
+
+function childActivityKey(activity: ChildActivity): Parameters<T>[0] {
+  switch (activity) {
+    case 'running':
+      return 'child.activity.running'
+    case 'requires-action':
+      return 'child.activity.requiresAction'
+    case 'idle':
+      return 'child.activity.idle'
+    case 'unconfirmed':
+      return 'child.activity.unconfirmed'
+    case 'disconnected':
+      return 'child.activity.disconnected'
+    default:
+      return 'child.activity.unknown'
+  }
+}
+
+/**
+ * Header surface for harness-owned child sessions (ADR-0016): harness
+ * display name, the 子智能体/read-only source label, an activity label, an
+ * inline error when the child reported one, and a Stop button ONLY while the
+ * harness advertised cancel. Returns null for every other session — the
+ * projection's `harnessChild` marker is the only authority, and `isExternal`
+ * stays false for these sessions by contract.
+ */
+export function HarnessChildBadge({ sessionId, useProjection, client, t }: ExternalSessionBadgeProps) {
+  const projection = useProjection('externalAgentRuntime')
+  const child = (projection as ExternalAgentRuntimeProjection | undefined)?.harnessChild
+  const agentId = child?.agentDefinitionId
+  const [harnessName, setHarnessName] = useState<string | undefined>(undefined)
+  const [stopping, setStopping] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    if (agentId === undefined || agentId === '' || typeof client.listRuntimes !== 'function') return
+    let cancelled = false
+    void client
+      .listRuntimes()
+      .then((views) => {
+        if (!cancelled) setHarnessName(views.find((view) => view.id === agentId)?.displayName)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [agentId, client])
+  if (child === undefined) return null
+  const displayName = harnessName !== undefined && harnessName !== '' ? harnessName : child.agentDefinitionId
+  const label = child.title ?? child.description
+  const stop = (): void => {
+    if (stopping) return
+    setStopping(true)
+    setError(undefined)
+    void client
+      .cancelChildSession(sessionId)
+      .catch((cause) => {
+        setError(t('child.stopError', { message: describeError(cause) }))
+      })
+      .finally(() => {
+        setStopping(false)
+      })
+  }
+  return (
+    <span className={css.badge} data-harness-child-badge>
+      {displayName !== undefined && displayName !== '' && (
+        <span className={css.agentId} data-external-agent-name={displayName}>
+          {displayName}
+        </span>
+      )}
+      <span className={css.hint} data-harness-child-source>
+        {t('child.source')} · {t('child.readonly')}
+        {label !== undefined && label !== '' ? ` · ${label}` : ''}
+      </span>
+      <span className={css.hint} data-harness-child-activity={child.activity}>
+        {t(childActivityKey(child.activity))}
+      </span>
+      {child.error !== undefined && (
+        <span className={css.hint} data-harness-child-error title={child.error.message}>
+          {child.error.message}
+        </span>
+      )}
+      {error !== undefined && (
+        <span className={css.hint} data-harness-child-stop-error>
+          {error}
+        </span>
+      )}
+      {child.cancellable && child.activity !== 'disconnected' && (
+        <Button variant="ghost" size="sm" disabled={stopping} onClick={stop} data-harness-child-stop>
+          {t('child.stop')}
+        </Button>
+      )}
     </span>
   )
 }
@@ -463,16 +646,38 @@ function useSessionRedirect(
 ): void {
   const connection = useRef(client)
   connection.current = client
+  const workspaceRef = useRef(workspace)
+  workspaceRef.current = workspace
   const tracker = useRef<{ source: SessionId; primed: boolean; redirected: string | undefined }>({
     source: sessionId,
     primed: false,
     redirected: undefined,
   })
+  // The acknowledgement is due only once the source view has actually left:
+  // navigate() records it here and the sessionId-scoped effect below flushes
+  // it from its cleanup, so a dependency re-run (locale, services) neither
+  // sends it early nor drops it.
+  const pendingAck = useRef<{ target: string; archive: boolean } | undefined>(undefined)
   const external = projection?.isExternal === true
   const target = redirectTargetOf(projection)
   const ready = projection !== undefined
   const draftKept = t('redirect.draftKept')
   const transferFailed = t('redirect.transferFailed')
+  useEffect(() => {
+    return () => {
+      const pending = pendingAck.current
+      if (pending === undefined) return
+      pendingAck.current = undefined
+      void connection.current
+        .acknowledgePromotion(sessionId, pending.target)
+        .catch(() => {})
+        .then(() => {
+          // Archiving follows the acknowledgement either way: the source is
+          // history once the view left it, even if the host already settled.
+          if (pending.archive) void workspaceRef.current?.archiveSession(sessionId).catch(() => {})
+        })
+    }
+  }, [sessionId])
   useEffect(() => {
     const state = tracker.current
     if (state.source !== sessionId) {
@@ -484,15 +689,22 @@ function useSessionRedirect(
     if (!state.primed) {
       state.primed = true
       state.redirected = target
+      // Primed on a projection that already carries the target: this is a
+      // reopened source, not a navigation request — but its admission guard
+      // may still be armed, so the acknowledgement is due without leaving.
+      if (!external && target !== undefined && target !== '') {
+        void connection.current.acknowledgePromotion(sessionId, target).catch(() => {})
+      }
       return
     }
     if (target === undefined || target === '' || workspace === undefined || sessions === undefined) return
     if (state.redirected === target) return
     const controller = new AbortController()
-    const navigate = () => {
+    const navigate = (archive: boolean) => {
+      // Recorded first: opening the target may unmount this view synchronously.
+      if (!external) pendingAck.current = { target, archive }
       workspace.openSession(target as SessionId)
       state.redirected = target
-      if (!external) void connection.current.acknowledgePromotion(sessionId, target).catch(() => {})
     }
     void sessions
       .using(
@@ -506,7 +718,7 @@ function useSessionRedirect(
           }
           const source = sessions.binding(sessionId)
           if (source === undefined || conversation === undefined) {
-            navigate()
+            navigate(false)
             return
           }
           const input = conversation.input.for(source.ctx)
@@ -530,8 +742,7 @@ function useSessionRedirect(
           }
           // Commit only here: an attempt aborted before this point stays
           // retriable on the next projection change for the same target.
-          navigate()
-          if (archive) void workspace.archiveSession(sessionId).catch(() => {})
+          navigate(archive)
         },
       )
       .catch(() => {
@@ -570,10 +781,13 @@ export function ExternalRuntimeDock({
   const projection = useProjection('externalAgentRuntime')
   const external = externalProjectionOf(projection)
   useSessionRedirect(client, projection, sessionId, workspace, sessions, conversation, t)
-  if (external?.handoffError === undefined) return null
+  // External sessions surface handoff failures, native ones the promotion or
+  // cross-boundary refusal they were rolled back with.
+  const failure = external !== undefined ? external.handoffError : projection?.promotionError
+  if (failure === undefined) return null
   return (
     <div className={css.error} role="alert" data-external-runtime-error>
-      {external.handoffError}
+      {failure}
     </div>
   )
 }

@@ -77,6 +77,8 @@ interface HarnessDraft {
   readonly argsText: string
   readonly flavor: string
   readonly envPolicy: 'inherit' | 'minimal'
+  /** Whether new sessions of this runtime start with delegation granted (ADR-0015). */
+  readonly nativeSubagents: boolean
   readonly passEnvText: string
   readonly envText: string
   /** Values typed into the per-variable password fields, keyed by variable name. */
@@ -103,6 +105,7 @@ function emptyDraft(): HarnessDraft {
     argsText: '',
     flavor: '',
     envPolicy: 'minimal',
+    nativeSubagents: false,
     passEnvText: '',
     envText: '',
     envValues: {},
@@ -131,6 +134,7 @@ function draftOf(view: RuntimeConfigView, detected: readonly DetectedHarness[]):
     argsText: view.args.join(', '),
     flavor: view.flavor ?? '',
     envPolicy: view.envPolicy,
+    nativeSubagents: view.nativeSubagents,
     passEnvText: view.passEnv.join(', '),
     envText: '',
     envValues: {},
@@ -203,6 +207,7 @@ function patchOf(draft: HarnessDraft, discovery: ModelDiscovery): RuntimeConfigP
     command: draft.command.trim(),
     args: itemsOf(draft.argsText),
     envPolicy: draft.envPolicy,
+    nativeSubagents: draft.nativeSubagents,
     passEnv: itemsOf(draft.passEnvText),
     ...(flavor === '' ? {} : { flavor }),
     ...(Object.keys(env).length === 0 ? {} : { env }),
@@ -220,6 +225,7 @@ function inputOf(draft: HarnessDraft, discovery: ModelDiscovery): RuntimeConfigI
     command: patch.command ?? '',
     args: patch.args ?? [],
     envPolicy: patch.envPolicy ?? 'minimal',
+    nativeSubagents: patch.nativeSubagents ?? false,
     passEnv: patch.passEnv ?? [],
     ...(patch.flavor === undefined ? {} : { flavor: patch.flavor }),
     ...(patch.env === undefined ? {} : { env: patch.env }),
@@ -706,6 +712,22 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
                   <option value="inherit">{t('runtimes.envPolicyInherit')}</option>
                 </select>
                 <span className={css.hint}>{t('runtimes.envPolicyHint')}</span>
+              </div>
+              <div className={css.runtimeField}>
+                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-native-subagents`}>
+                  {t('runtimes.fieldNativeSubagents')}
+                </label>
+                <input
+                  id={`${fieldId}-native-subagents`}
+                  type="checkbox"
+                  checked={current.nativeSubagents}
+                  disabled={busy}
+                  data-native-subagents-checkbox
+                  onChange={(event) => {
+                    editDraft((previous) => ({ ...previous, nativeSubagents: event.target.checked }))
+                  }}
+                />
+                <span className={css.hint}>{t('runtimes.nativeSubagentsHint')}</span>
               </div>
               <div className={css.runtimeField}>
                 <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-pass-env`}>

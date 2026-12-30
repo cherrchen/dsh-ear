@@ -58,6 +58,9 @@ let fixtureAgent = ''
 let overlayPath = ''
 let pidFile = ''
 let storeFile = ''
+let subPidFile = ''
+let mcpLogPath = ''
+let scriptedCallsLog = ''
 const children: DshChild[] = []
 const orphanPids: number[] = []
 
@@ -73,9 +76,9 @@ function isPidAlive(pid: number | undefined): boolean {
   }
 }
 
-function readPid(): number | undefined {
-  if (!existsSync(pidFile)) return undefined
-  const pid = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10)
+function readPid(path = pidFile): number | undefined {
+  if (!existsSync(path)) return undefined
+  const pid = Number.parseInt(readFileSync(path, 'utf8').trim(), 10)
   return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
 }
 
@@ -243,11 +246,11 @@ async function sessionState(child: DshChild, sessionId: string): Promise<{ runni
  * write-behind pipeline has materialized it yet. Generation filename is an
  * upstream contract pinned by the DSH version; any `session.*` log counts.
  */
-function sessionLogPath(): string | undefined {
+function sessionLogPath(sessionId: string): string | undefined {
   const sessionsRoot = join(home, 'sessions')
   if (!existsSync(sessionsRoot)) return undefined
   for (const workspace of readdirSync(sessionsRoot)) {
-    const dir = join(sessionsRoot, workspace, externalSessionId)
+    const dir = join(sessionsRoot, workspace, sessionId)
     if (!existsSync(dir)) continue
     const log = readdirSync(dir).find(
       (name) => name.startsWith('session.') && (name.endsWith('.zstd') || name.endsWith('.jsonl')),
@@ -300,7 +303,11 @@ beforeAll(async () => {
   expect(existsSync(fixtureAgent)).toBe(true)
   pidFile = join(home, 'kill.pid')
   storeFile = join(home, 'kill.sessions.json')
+  subPidFile = join(home, 'sub.pid')
+  mcpLogPath = join(home, 'sub.mcp.jsonl')
+  scriptedCallsLog = join(home, 'scripted.calls.jsonl')
   process.env.DSH_TELEMETRY_DISABLED = '1'
+  process.env.SCRIPTED_CALLS_LOG = scriptedCallsLog
   overlayPath = writeOverlay(
     home,
     'ear-crash.overlay.yml',
@@ -317,10 +324,24 @@ beforeAll(async () => {
       '          FIXTURE_SCENARIO: "slow,resume"',
       `          FIXTURE_SESSION_STORE: ${JSON.stringify(storeFile)}`,
       `          FIXTURE_PIDFILE: ${JSON.stringify(pidFile)}`,
+      '      - id: "fixture-kill-sub"',
+      '        displayName: "fixture-kill-sub"',
+      `        command: ${JSON.stringify(process.execPath)}`,
+      '        args:',
+      `          - ${JSON.stringify(fixtureAgent)}`,
+      '        env:',
+      '          FIXTURE_SCENARIO: "mcp,resume"',
+      `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, 'sub.sessions.json'))}`,
+      `          FIXTURE_PIDFILE: ${JSON.stringify(subPidFile)}`,
+      `          FIXTURE_MCP_LOG: ${JSON.stringify(mcpLogPath)}`,
+      '        nativeSubagents: true',
       '',
     ].join('\n'),
   )
   expect(await lib.installPluginProfile('web', home), 'plugin install').toBe(0)
+  const scriptedFixture = join(lib.REPO_ROOT, '..', '..', 'tests', 'fixtures', 'scripted-llm-plugin')
+  expect(existsSync(scriptedFixture), `scripted fixture plugin exists at ${scriptedFixture}`).toBe(true)
+  expect(await lib.installPluginProfile('web', home, scriptedFixture), 'scripted plugin install').toBe(0)
 }, 600_000)
 
 afterAll(async () => {
@@ -375,7 +396,11 @@ describe('host SIGKILL mid-turn → interrupted closer → resume (G6.1e)', () =
       30_000,
       'turn/start appended',
     )
-    await waitFor(async () => sessionLogPath() !== undefined, 30_000, 'session log materialized')
+    await waitFor(
+      async () => sessionLogPath(externalSessionId) !== undefined,
+      30_000,
+      'session log materialized',
+    )
     await delay(600)
 
     // The fixture harness pid BEFORE the kill — it becomes an orphan.
@@ -470,5 +495,183 @@ describe('host SIGKILL mid-turn → interrupted closer → resume (G6.1e)', () =
     // Graceful stop of child2 leaves no fixture process behind.
     await stopChild(child2)
     await waitFor(async () => !isPidAlive(fixturePidAfter), 30_000, 'respawned fixture exits')
+  }, 300_000)
+})
+
+// ---------------------------------------------------------------------------
+// ADR-0015: SIGKILL while a delegated child is running
+// ---------------------------------------------------------------------------
+
+interface McpLogLine {
+  readonly ts: number
+  readonly event: string
+  readonly sessionId?: string
+  readonly tools?: string[]
+  readonly tool?: string
+  readonly isError?: boolean
+  readonly text?: string
+}
+
+function readMcpLog(): McpLogLine[] {
+  if (!existsSync(mcpLogPath)) return []
+  return readFileSync(mcpLogPath, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as McpLogLine)
+}
+
+/** The latest MCP call result for one exposed tool name suffix, parsed as JSON when possible. */
+function lastToolResult(toolSuffix: string): { isError: boolean; json: any; text: string } {
+  const entry = readMcpLog()
+    .filter((line) => line.event === 'mcp-call' && line.tool?.endsWith(toolSuffix))
+    .at(-1)
+  expect(entry, `mcp-call log entry for ${toolSuffix}`).toBeDefined()
+  let json: any
+  try {
+    json = JSON.parse(entry?.text ?? '')
+  } catch {
+    json = undefined
+  }
+  return { isError: entry?.isError === true, json, text: entry?.text ?? '' }
+}
+
+/** Exposed (possibly prefixed) MCP names of the delegation tools from the latest connect. */
+function exposedDelegationTools(): { start: string; status: string } {
+  const connect = readMcpLog()
+    .filter((line) => line.event === 'mcp-connect')
+    .at(-1)
+  const names = connect?.tools ?? []
+  const find = (suffix: string): string => {
+    const name = names.find((entry) => entry.endsWith(suffix))
+    expect(name, `exposed tool ending ${suffix} in ${names.join(',')}`).toBeDefined()
+    return name as string
+  }
+  return { start: find('dsh_subagent_start'), status: find('dsh_subagent_status') }
+}
+
+function readScriptedCalls(): { model: string; text: string }[] {
+  if (!existsSync(scriptedCallsLog)) return []
+  return readFileSync(scriptedCallsLog, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as { model: string; text: string })
+}
+
+async function promptAndIdle(
+  child: DshChild,
+  sessionId: string,
+  requestId: string,
+  text: string,
+): Promise<void> {
+  await apiOk(child, 'session', 'prompt', {
+    requestId,
+    sessionId,
+    mode: 'queue',
+    content: [{ type: 'text', text }],
+  })
+  const waited = await sessionWait(child, sessionId, 90_000)
+  expect(waited.reason, `turn for ${requestId} settles idle`).toBe('idle')
+}
+
+describe('host SIGKILL with a delegated child running → interrupted ticket (ADR-0015)', () => {
+  it('reboot reports interrupted, the same request_id starts no second child, the session resumes', async () => {
+    // Boot #1: an opted-in session delegates one hanging child.
+    const child3 = await startDsh()
+    const created = await apiOk<{ sessionId: string }>(
+      child3,
+      'externalAgentRuntime',
+      'createExternalSession',
+      { agentId: 'fixture-kill-sub', cwd: workdir },
+    )
+    const sessionId = created.sessionId
+
+    // First prompt attaches the endpoint and connects the fixture MCP client.
+    await promptAndIdle(child3, sessionId, 'req-sub-warm', 'status please')
+    const tools = exposedDelegationTools()
+
+    // Start the hanging child with an idempotence key.
+    const startArgs = JSON.stringify({
+      description: 'crash child',
+      prompt: 'task-crash-hang child',
+      request_id: 'rid-crash',
+    })
+    await promptAndIdle(child3, sessionId, 'req-sub-start', `mcp-call ${tools.start} ${startArgs}`)
+    const started = lastToolResult('dsh_subagent_start')
+    expect(started.isError).toBe(false)
+    const childId = started.json?.id as string
+    expect(typeof childId).toBe('string')
+
+    // The child is genuinely mid-turn: the native loop is inside the
+    // (hanging) scripted model call.
+    await waitFor(
+      async () => readScriptedCalls().some((call) => call.text.includes('task-crash-hang')),
+      30_000,
+      'scripted model call entered',
+    )
+
+    // The delegation facts are written before the child even starts; give
+    // the write-behind pipeline its drain window past the materialized log.
+    await waitFor(async () => sessionLogPath(sessionId) !== undefined, 30_000, 'parent log materialized')
+    await delay(600)
+
+    const subPidBefore = readPid(subPidFile)
+    expect(subPidBefore, 'sub fixture pid recorded').toBeDefined()
+
+    child3.proc.kill('SIGKILL')
+    await new Promise<void>((resolve) => child3.proc.once('exit', () => resolve()))
+    orphanPids.push(subPidBefore!)
+
+    // Boot #2: the resumed session's ledger folds requested+started with no
+    // terminal fact into interrupted.
+    const child4 = await startDsh()
+    await waitFor(
+      async () => {
+        const { items } = await apiOk<{ items: { sessionId: string; agentAvailable: boolean }[] }>(
+          child4,
+          'session',
+          'list',
+          {},
+        )
+        return items.some((item) => item.sessionId === sessionId && item.agentAvailable)
+      },
+      60_000,
+      'external agent available after re-registration',
+    )
+
+    // The session itself resumes: a prompt round-trips on it. Reconnect
+    // means the exposed names may have been re-minted — re-read them.
+    await promptAndIdle(
+      child4,
+      sessionId,
+      'req-sub-status',
+      `mcp-call ${exposedDelegationTools().status} {"id":"${childId}"}`,
+    )
+    const status = lastToolResult('dsh_subagent_status')
+    expect(status.isError).toBe(false)
+    expect(status.json?.id).toBe(childId)
+    expect(status.json?.state).toBe('interrupted')
+
+    // The same request_id is idempotent across the crash: no second child.
+    await promptAndIdle(
+      child4,
+      sessionId,
+      'req-sub-repeat',
+      `mcp-call ${exposedDelegationTools().start} ${startArgs}`,
+    )
+    const repeated = lastToolResult('dsh_subagent_start')
+    expect(repeated.isError).toBe(false)
+    expect(repeated.json?.id).toBe(childId)
+    expect(repeated.json?.state).toBe('interrupted')
+
+    await promptAndIdle(child4, sessionId, 'req-sub-list', `mcp-call ${exposedDelegationTools().status} {}`)
+    const list = lastToolResult('dsh_subagent_status')
+    expect((list.json?.tasks as unknown[])?.length).toBe(1)
+
+    // The respawned sub fixture is a new process; the orphan is reaped in afterAll.
+    const subPidAfter = readPid(subPidFile)
+    expect(subPidAfter).toBeDefined()
+    expect(subPidAfter).not.toBe(subPidBefore)
+
+    await stopChild(child4)
   }, 300_000)
 })

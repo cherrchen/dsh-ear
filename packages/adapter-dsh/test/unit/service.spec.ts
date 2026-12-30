@@ -8,7 +8,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { brandId, RuntimeError } from '@dsh-ear/contracts'
 import type {
   AgentDefinitionId,
@@ -23,8 +23,39 @@ import {
   createFakeSessionData,
   flush,
   inboxStateOfSession,
+  textMessage,
+  turnEndedEnvelope,
 } from '../support/fakes.ts'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { harnessChildDshId } from '../../src/subagents/harness-children.ts'
 import { DshIntegrationService } from '../../src/service.ts'
+
+const appendState = vi.hoisted(() => ({
+  original: undefined as unknown as typeof import('@deepseek-ai/dsh-session-store').appendPluginRecord,
+}))
+
+vi.mock('@deepseek-ai/dsh-session-store', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@deepseek-ai/dsh-session-store')>()
+  appendState.original = original.appendPluginRecord
+  return { ...original, appendPluginRecord: vi.fn(original.appendPluginRecord) }
+})
+
+beforeEach(() => {
+  appendMock.mockImplementation(appendState.original)
+})
+
+const appendMock = vi.mocked(appendPluginRecord)
+
+/** Arm a one-shot failure for the next delegation access record write. */
+function failNextAccessWrite(): void {
+  appendMock.mockImplementation(((...args: unknown[]) => {
+    const [type, data] = [args[1], args[2]] as [string, { kind?: string }]
+    if (type === 'plugin:dsh-ear/delegation' && data?.kind === 'access') {
+      throw new Error('log full')
+    }
+    return (appendState.original as (...inner: unknown[]) => unknown)(...args)
+  }) as never)
+}
 import { inboxProjectionDefinition } from '../../src/agent/inbox.ts'
 import { externalAgentRuntimeProjectionDefinition } from '../../src/projection/external-runtime.ts'
 import type { OpenedBindingStore } from '../../src/persistence/binding-store.ts'
@@ -773,40 +804,30 @@ describe('DshIntegrationService handoff', () => {
     })
   })
 
-  it('skips the default restore when no default-model service is mounted', async () => {
+  it('never writes the deployment default during a handoff', async () => {
+    // The default-model guard lives on the native integration service, so the
+    // handoff itself must not touch the default at all — no restore timers,
+    // no writes, whatever the current default is.
     const { host, service } = harness()
     await flush(8)
-    host.ctx.provide('externalAgentNative', {
-      isRoutedProvider: () => true,
-      realDefault: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
-    } as never)
-    await expect(service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())).resolves.toMatch(
-      /^external-/,
-    )
-  })
-
-  it('warns when restoring the deployment default fails', async () => {
-    const { host, service } = harness()
-    await flush(8)
+    const state = {
+      current: { provider: 'fixture-native2', model: 'fast' },
+      saves: [] as unknown[],
+    }
     host.ctx.provide('agentDefaultModel', {
-      currentSelection: () => ({ provider: 'fixture-native2', model: 'fast' }),
-      async saveSelection() {
-        throw new Error('write locked')
+      currentSelection: () => ({ ...state.current }),
+      async saveSelection(next: { provider: string; model: string }) {
+        state.saves.push(next)
       },
     })
     host.ctx.provide('externalAgentNative', {
       isRoutedProvider: () => true,
-      realDefault: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
     } as never)
     vi.useFakeTimers()
     try {
       await service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())
       await vi.advanceTimersByTimeAsync(1_000)
-      expect(
-        host.logger.calls.some(
-          (call) => call.level === 'warn' && call.message.includes('restoring the deployment default'),
-        ),
-      ).toBe(true)
+      expect(state.saves).toEqual([])
     } finally {
       vi.useRealTimers()
     }
@@ -856,108 +877,15 @@ describe('DshIntegrationService handoff', () => {
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
   })
 
-  it('opens another harness session for a routed provider and restores the real default', async () => {
+  it('opens another harness session for a routed provider', async () => {
     const { env, host, service } = harness()
     await flush(8)
-    const state = {
-      current: { provider: 'deepseek-official', model: 'deepseek-flash' } as {
-        provider: string
-        model: string
-      },
-      saves: [] as { provider: string; model: string }[],
-    }
-    host.ctx.provide('agentDefaultModel', {
-      currentSelection: () => ({ ...state.current }),
-      async saveSelection(next: { provider: string; model: string }) {
-        state.saves.push({ ...next })
-        state.current = { ...next }
-      },
-    })
     host.ctx.provide('externalAgentNative', {
       isRoutedProvider: (id: string) => id === 'fixture-native2',
-      realDefault: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
     } as never)
-    vi.useFakeTimers()
-    try {
-      const target = await service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())
-      expect(target).toMatch(/^external-/)
-      expect(env.runtime.created).toHaveLength(1)
-      // The controller's background write lands the virtual pick as default.
-      state.current = { provider: 'fixture-native2', model: 'fast' }
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(state.saves).toEqual([{ provider: 'deepseek-official', model: 'deepseek-flash' }])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('leaves a default that already names a real provider alone', async () => {
-    const { host, service } = harness()
-    await flush(8)
-    const state = {
-      current: { provider: 'deepseek-official', model: 'deepseek-pro' },
-      saves: [] as unknown[],
-    }
-    host.ctx.provide('agentDefaultModel', {
-      currentSelection: () => ({ ...state.current }),
-      async saveSelection(next: { provider: string; model: string }) {
-        state.saves.push(next)
-        state.current = { ...next }
-      },
-    })
-    host.ctx.provide('externalAgentNative', {
-      isRoutedProvider: (id: string) => id === 'fixture-native2',
-      realDefault: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
-    } as never)
-    vi.useFakeTimers()
-    try {
-      await service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(state.saves).toEqual([])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('skips the restore without a known real default or a default-model service', async () => {
-    const { host, service } = harness()
-    await flush(8)
-    host.ctx.provide('externalAgentNative', {
-      isRoutedProvider: () => true,
-      realDefault: () => undefined,
-    } as never)
-    await expect(service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())).resolves.toMatch(
-      /^external-/,
-    )
-  })
-
-  it('clears pending default restorations on teardown', async () => {
-    const { host, service } = harness()
-    await flush(8)
-    const state = {
-      current: { provider: 'fixture-native2', model: 'fast' },
-      saves: [] as unknown[],
-    }
-    host.ctx.provide('agentDefaultModel', {
-      currentSelection: () => ({ ...state.current }),
-      async saveSelection(next: { provider: string; model: string }) {
-        state.saves.push(next)
-      },
-    })
-    host.ctx.provide('externalAgentNative', {
-      isRoutedProvider: () => true,
-      realDefault: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
-    } as never)
-    vi.useFakeTimers()
-    try {
-      await service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())
-      const cleanup = host.effects.at(-1)
-      await cleanup?.()
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(state.saves).toEqual([])
-    } finally {
-      vi.useRealTimers()
-    }
+    const target = await service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())
+    expect(target).toMatch(/^external-/)
+    expect(env.runtime.created).toHaveLength(1)
   })
 
   it('propagates another-harness creation failures', async () => {
@@ -965,7 +893,6 @@ describe('DshIntegrationService handoff', () => {
     await flush(8)
     host.ctx.provide('externalAgentNative', {
       isRoutedProvider: () => true,
-      realDefault: () => undefined,
     } as never)
     env.runtime.api.createSession = async () => {
       throw new Error('spawn refused')
@@ -973,5 +900,423 @@ describe('DshIntegrationService handoff', () => {
     await expect(service.handoff({ provider: 'fixture-native2', model: 'fast' }, workdir())).rejects.toThrow(
       'spawn refused',
     )
+  })
+})
+
+describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () => {
+  /** Append a minimal completed-turn marker to the live session log. */
+  function completeOneTurn(session: {
+    append(inputs: readonly (readonly [string, unknown, ...unknown[]])[]): unknown
+  }) {
+    session.append([['turn/end', { turn: 1, reason: { kind: 'completed' } }]])
+  }
+
+  it('enable attaches+grants the tools, writes the access record and detaches the runtime', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    const result = await service.setNativeSubagents(live.session.id, true)
+    expect(result.enabled).toBe(true)
+    const tools = (env.runtime.api as { tools: { state: { attaches: unknown[]; grants: unknown[] } } }).tools
+      .state
+    expect(tools.attaches).toHaveLength(3)
+    expect(tools.grants).toHaveLength(3)
+    expect(env.runtimeHandle.detached).toBe(1)
+    // The access record is durable in the session's own log.
+    const records = live.session
+      .ownEvents()
+      .map((event) => event as { type: string; data?: { kind?: string; enabled?: boolean } })
+      .filter((event) => event.type === 'plugin:dsh-ear/delegation')
+    expect(records.map((event) => event.data?.kind)).toEqual(['access'])
+    expect(records[0]?.data?.enabled).toBe(true)
+  })
+
+  it('retains delegation across detach but releases the ledger and grants on final close', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    await service.setNativeSubagents(live.session.id, true)
+    expect(service.subagentDelegation?.peekLedger(live.session.id)?.enabled).toBe(true)
+    await service.closeSession(live.session.id)
+    expect(service.subagentDelegation?.peekLedger(live.session.id)).toBeUndefined()
+    expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
+  })
+
+  it('releases provisional delegation grants if creation fails after tool preparation', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', { nativeSubagentsEnabled: async () => true })
+    const create = env.runtime.api.createSession
+    env.runtime.api.createSession = async (request) => {
+      await create(request)
+      throw new Error('attachment failed')
+    }
+    await expect(
+      service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' }),
+    ).rejects.toThrow('attachment failed')
+    expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
+  })
+
+  it('stays idle and only prepares tools when the first prompt arrives', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const refresh = vi.fn(async () => {
+      expect(env.runtime.api.tools.state.grants).toHaveLength(3)
+      expect(env.runtimeHandle.submits).toHaveLength(0)
+    })
+    env.runtimeHandle.refreshBlankSession = refresh
+    expect(await service.setNativeSubagents(live.session.id, true)).toEqual({
+      enabled: true,
+      exposure: 'pending',
+    })
+    expect(env.runtime.api.tools.state.attaches).toHaveLength(0)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(env.runtimeHandle.submits).toHaveLength(0)
+    expect(live.agent.status).toBe('idle')
+    live.agent.followup(textMessage('first'))
+    await flush(6)
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(env.runtimeHandle.submits).toHaveLength(1)
+    turnEndedEnvelope(env.runtimeHandle, 'rt-turn-1')
+    await flush()
+    live.agent.followup(textMessage('second'))
+    await flush()
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(env.runtimeHandle.submits).toHaveLength(2)
+    turnEndedEnvelope(env.runtimeHandle, 'rt-turn-2')
+  })
+
+  it('cancels pending setup when disabled before the first prompt', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const refresh = vi.fn(async () => {})
+    env.runtimeHandle.refreshBlankSession = refresh
+    await service.setNativeSubagents(live.session.id, true)
+    await service.setNativeSubagents(live.session.id, false)
+    live.agent.followup(textMessage('first'))
+    await flush()
+    expect(refresh).not.toHaveBeenCalled()
+    expect(env.runtime.api.tools.state.grants).toHaveLength(0)
+    expect(env.runtimeHandle.submits).toHaveLength(1)
+    turnEndedEnvelope(env.runtimeHandle, 'rt-turn-1')
+  })
+
+  it('a turn that ended aborted does not count as completed', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    live.session.append([['turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } }]])
+    await expect(service.setNativeSubagents(live.session.id, true)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    })
+    expect(env.runtimeHandle.detached).toBe(0)
+  })
+
+  it('revokes grants when preparing the blank session fails', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    env.runtimeHandle.refreshBlankSession = async () => {
+      throw new Error('launch failed')
+    }
+    await service.setNativeSubagents(live.session.id, true)
+    live.agent.followup(textMessage('first'))
+    await live.agent.whenIdle()
+    expect(env.runtimeHandle.submits).toHaveLength(0)
+    expect(live.session.ownEvents().filter((event) => event.type === 'turn/end')).toHaveLength(1)
+    expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
+    expect(env.runtimeHandle.detached).toBe(0)
+  })
+
+  it('never submits the first prompt if both refresh and rollback fail', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    vi.spyOn(env.runtimeHandle, 'refreshBlankSession').mockRejectedValueOnce(new Error('launch failed'))
+    const rollback = vi
+      .spyOn(service.subagentDelegation!, 'revokeAndDetach')
+      .mockRejectedValueOnce(new Error('detach failed'))
+    await service.setNativeSubagents(live.session.id, true)
+    live.agent.followup(textMessage('first'))
+    await live.agent.whenIdle()
+    expect(rollback).toHaveBeenCalledOnce()
+    expect(env.runtimeHandle.submits).toHaveLength(0)
+    expect(live.session.ownEvents().filter((event) => event.type === 'turn/end')).toHaveLength(1)
+  })
+
+  it('enable while the session is busy is refused INVALID_STATE', async () => {
+    const { service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    live.agent.followup(textMessage('keep it busy'))
+    await flush(2)
+    expect(live.agent.status).not.toBe('idle')
+    await expect(service.setNativeSubagents(live.session.id, true)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    })
+    expect(
+      await service
+        .setNativeSubagents(live.session.id, true)
+        .catch((error: unknown) => (error as Error).message),
+    ).toMatch(/busy/)
+  })
+
+  it('enable on a session whose harness cannot resume is UNSUPPORTED', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    // Rewrite the live binding copy the transaction captured: the harness
+    // answered load-capability with "no resume".
+    const mutable = live.binding as { resumeStrategy: string }
+    mutable.resumeStrategy = 'none'
+    const failure = await service.setNativeSubagents(live.session.id, true).catch((error: unknown) => error)
+    expect((failure as { code?: string }).code).toBe('UNSUPPORTED')
+    expect((failure as Error).message).toMatch(/enable native subagents on the harness/)
+    expect(env.runtimeHandle.detached).toBe(0)
+  })
+
+  it('disable revokes grants and detaches tools immediately, even without a turn', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    await service.setNativeSubagents(live.session.id, true)
+    const result = await service.setNativeSubagents(live.session.id, false)
+    expect(result.enabled).toBe(false)
+    const tools = (
+      env.runtime.api as {
+        tools: { state: { revoked: unknown[]; detaches: unknown[] } }
+      }
+    ).tools.state
+    expect(tools.revoked).toHaveLength(3)
+    expect(tools.detaches).toHaveLength(3)
+    const kinds = live.session
+      .ownEvents()
+      .map((event) => event as { type: string; data?: { kind?: string; enabled?: boolean } })
+      .filter((event) => event.type === 'plugin:dsh-ear/delegation')
+    expect(kinds.map((event) => [event.data?.kind, event.data?.enabled])).toEqual([
+      ['access', true],
+      ['access', false],
+    ])
+  })
+
+  it('a failed access write during disable rejects loudly instead of passing silently', async () => {
+    const { service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    await service.setNativeSubagents(live.session.id, true)
+    failNextAccessWrite()
+    await expect(service.setNativeSubagents(live.session.id, false)).rejects.toThrow('log full')
+  })
+
+  it('an unknown session is NOT_FOUND', async () => {
+    const { service } = harness()
+    await flush(8)
+    await expect(service.setNativeSubagents(SessionId('external-ghost'), true)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    })
+  })
+
+  it('a failed access write during enable rolls the grant back', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    completeOneTurn(live.session)
+    failNextAccessWrite()
+    await expect(service.setNativeSubagents(live.session.id, true)).rejects.toThrow()
+    const tools = (env.runtime.api as { tools: { state: { revoked: unknown[]; grants: unknown[] } } }).tools
+      .state
+    expect(tools.grants.length).toBeGreaterThan(0)
+    expect(tools.revoked.length).toBe(tools.grants.length)
+  })
+
+  it('closes the binding and revokes tools when the creation access record fails', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', {
+      nativeSubagentsEnabled: async () => true,
+    })
+    const sessionId = SessionId('external-failed-access')
+    failNextAccessWrite()
+    await expect(
+      service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work', sessionId }),
+    ).rejects.toThrow('log full')
+    expect(service.liveAgents().has(sessionId)).toBe(false)
+    expect(env.runtimeHandle.closed).toBe(1)
+    const persisted = await service.getBinding(sessionId)
+    expect(persisted?.status).toBe('closed')
+    expect(service.subagentDelegation?.peekLedger(sessionId)).toBeUndefined()
+    const tools = env.runtime.api.tools.state
+    expect(tools.revoked).toEqual(tools.grants.map((grant) => grant.grantId))
+    const restarted = harness({ bindings: [persisted!] })
+    await flush(8)
+    expect(restarted.env.runtime.resumed).toHaveLength(0)
+  })
+
+  it('keeps the original access failure and disposes the agent if rollback encounters errors', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', { nativeSubagentsEnabled: async () => true })
+    failNextAccessWrite()
+    const revoke = vi
+      .spyOn(service.subagentDelegation!, 'revokeAndDetach')
+      .mockRejectedValueOnce(new Error('transient detach failure'))
+    vi.spyOn(env.runtimeHandle, 'close').mockRejectedValueOnce(new Error('close refused'))
+    await expect(
+      service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' }),
+    ).rejects.toThrow('log full')
+    expect(
+      host.logger.calls.some(
+        (call) => call.message.includes('rollback close failed') && call.message.includes('close refused'),
+      ),
+    ).toBe(true)
+    expect(revoke).toHaveBeenCalledTimes(2)
+    expect(env.runtime.api.tools.state.revoked).toHaveLength(3)
+    expect(env.sessionData.data[0]?.closed).toBe(1)
+    expect(service.liveAgents().size).toBe(0)
+  })
+
+  it('a session created on a delegation-opted-in runtime starts with the tools attached', async () => {
+    const { env, host, service } = harness()
+    await flush(8)
+    host.ctx.provide('externalAgentNative', {
+      nativeSubagentsEnabled: async () => true,
+    })
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const tools = (env.runtime.api as { tools: { state: { attaches: { sessionId: string }[] } } }).tools.state
+    expect(tools.attaches).toHaveLength(3)
+    const kinds = live.session
+      .ownEvents()
+      .map((event) => event as { type: string; data?: { kind?: string } })
+      .filter((event) => event.type === 'plugin:dsh-ear/delegation')
+    expect(kinds.map((event) => event.data?.kind)).toEqual(['access'])
+  })
+
+  it('routes a pre-publication child to its owner without buffering parent configuration traffic', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const create = env.runtime.api.createSession
+    const cancel = vi.fn(async () => {})
+    env.runtime.api.createSession = async (request) => {
+      const handle = await create(request)
+      handle.cancelChildSession = cancel
+      for (let i = 0; i < 1025; i++) handle.emit({ type: 'config.updated', options: [] })
+      handle.emit({
+        type: 'child-session.updated',
+        child: { id: brandId('early'), activity: 'running', cancellable: true },
+      })
+      return handle
+    }
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    await service.cancelChildSession(harnessChildDshId(live.session.id, 'early'))
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('early')
+    await service.closeSession(live.session.id)
+  })
+
+  it('exposes the delegation owner once started and rejects unknown child cancellation', async () => {
+    const { service } = harness()
+    await flush(8)
+    expect(service.subagentDelegation).toBeDefined()
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    expect(live.agent).toBeDefined()
+    // No live session projects this child id: the lookup exhausts and throws.
+    await expect(service.cancelChildSession(SessionId('harness-child-unknown'))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    })
+  })
+
+  it('a failing descendant drain on close is contained as a warning', async () => {
+    const { host, service } = harness()
+    await flush(8)
+    host.ctx.provide('subagents', {
+      startActivation: async () => {
+        throw new Error('unused')
+      },
+      drainDescendants: async () => {
+        throw new Error('drain exploded')
+      },
+    })
+    const warnings: string[] = []
+    const originalWarn = host.ctx.logger.warn.bind(host.ctx.logger)
+    host.ctx.logger.warn = (message: unknown) => {
+      warnings.push(String(message))
+      originalWarn(message as never)
+    }
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    await service.closeSession(live.session.id)
+    expect(warnings.some((line) => line.includes('draining subagents failed'))).toBe(true)
+    expect(warnings.some((line) => line.includes('drain exploded'))).toBe(true)
+  })
+
+  it('inbound agent-messages route through the service-level delegation hook', async () => {
+    const { service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    // The sender is no registered child: the hook refuses and inject fails closed.
+    expect(() =>
+      live.agent.inject({
+        id: 'm-1',
+        role: 'user',
+        source: { kind: 'agent-message', senderSessionId: 'stranger' },
+        content: [{ type: 'text', text: 'hi' }],
+      } as never),
+    ).toThrow()
+  })
+
+  it('the installed veto refuses an unregistered native child of a live external session', async () => {
+    const { host, service } = harness()
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const listener = host.listeners.get('agent/created')?.[0]
+    expect(listener).toBeDefined()
+    // The fake agents registry has no live lookup; wire the real live agent in.
+    ;(host.ctx as unknown as Record<string, unknown>).agents = {
+      ...(host.ctx as unknown as Record<string, unknown>).agents,
+      get: (id: unknown) => (String(id) === String(live.session.id) ? live.agent : undefined),
+    }
+    const nativeChild = {
+      id: SessionId('native-child-1'),
+      session: {
+        id: SessionId('native-child-1'),
+        header: {
+          parentSession: live.session.id,
+          origin: 'subagent',
+          isSeeded: false,
+        },
+        ownEvents: () => [],
+        inheritedEventCount: 0,
+      },
+    }
+    await expect(listener?.({ agent: nativeChild })).rejects.toThrow(/not a registered delegation child/)
+  })
+
+  it('the preset guard declines composition switches for external agents', async () => {
+    const { host, service } = harness()
+    const presets = {
+      select: async () => 'native-preset',
+    }
+    host.ctx.provide('agentPresets', presets)
+    await flush(8)
+    const live = await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    await expect(presets.select(live.agent as never, 'any-preset')).rejects.toMatchObject({
+      code: 'agent-preset/locked',
+    })
+    // Non-external agents pass through to the original implementation.
+    await expect(presets.select({ id: 'native-other' } as never, 'any-preset')).resolves.toBe('native-preset')
+  })
+
+  it('a runtime without the opt-in creates sessions without the tools', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    await service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/work' })
+    const tools = (env.runtime.api as { tools: { state: { attaches: unknown[] } } }).tools.state
+    expect(tools.attaches).toHaveLength(0)
   })
 })

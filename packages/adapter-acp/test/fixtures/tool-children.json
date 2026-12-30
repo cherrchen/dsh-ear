@@ -1,0 +1,64 @@
+{
+  "agy": {
+    "name": "Antigravity ACP Server",
+    "updates": [
+      {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_10000000000000000000",
+        "status": "in_progress",
+        "content": [],
+        "title": "Run invoke_subagent",
+        "rawInput": {
+          "Prompt": "Run a smoke test.",
+          "Role": "Workspace Smoke Tester",
+          "TypeName": "research"
+        },
+        "kind": "other"
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_10000000000000000000",
+        "status": "completed",
+        "content": []
+      }
+    ]
+  },
+  "devin": {
+    "name": "affogato",
+    "updates": [
+      {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "run_subagent:0#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "pending",
+        "content": [],
+        "title": "Ran explore subagent Inspect workspace",
+        "rawInput": {
+          "title": "Inspect workspace",
+          "task": "Check project layout.",
+          "profile": "subagent_explore"
+        },
+        "kind": "other"
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "run_subagent:0#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "in_progress",
+        "content": []
+      },
+      {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "run_subagent:0#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "failed",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "Canceled due to user interrupt"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

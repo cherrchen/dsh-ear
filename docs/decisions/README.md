@@ -36,6 +36,9 @@ Architecture Decision Records（ADR），用于记录重要架构与工程决策
 - [ADR-0012-deleting-harness-not-blocked-by-sessions.md](./ADR-0012-deleting-harness-not-blocked-by-sessions.md) — 删除 GUI 注册表中的 Harness 不因历史会话受阻：只移除启动定义与虚拟 provider 路由，不关闭/删除会话，重启后这些会话不可恢复（Accepted）。
 
 - [ADR-0013-dsh-baseline-0-3-0.md](./ADR-0013-dsh-baseline-0-3-0.md) — DSH 基线迁移至 `0.3.0` rc.1–rc.4：Session Data/Store 生命周期重设计、inbox claim 结算、cordis `~4.2`；`0.2.2-rc.5` 经审查移出支持矩阵（Accepted）。
+- [ADR-0014-model-selection-settlement.md](./ADR-0014-model-selection-settlement.md) — 模型选择的延迟结算与默认模型写入拦截（Proposed；修订 ADR-0009、ADR-0011）。
+- [ADR-0015-native-subagent-delegation.md](./ADR-0015-native-subagent-delegation.md) — 外部主 Agent 委派 DSH 原生子 Agent（Proposed；修订 ADR-0004 决策 4）。
+- [ADR-0016-harness-owned-child-sessions.md](./ADR-0016-harness-owned-child-sessions.md) — Harness 子会话的只读原生投影（Proposed）。
 
 不要提前创建空的 ADR 文件；仅在做出真实决策时新增。
 

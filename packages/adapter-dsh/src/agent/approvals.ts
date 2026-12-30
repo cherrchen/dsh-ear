@@ -43,6 +43,8 @@ export interface ApprovalBridgeDeps {
   /** Human-readable session/agent label used in ask reasons and logs. */
   readonly label: string
   readonly warn: (message: string) => void
+  /** Resolve a child session's display title for attributed asks (ADR-0016). */
+  readonly childTitle?: (childSessionId: string) => string | undefined
 }
 
 interface PendingAsk {
@@ -85,7 +87,14 @@ export class ExternalAgentApprovals {
       turnId: request.turnId === undefined ? undefined : String(request.turnId),
     })
     const toolName = request.toolCall?.title ?? 'external-agent'
-    const reason = `The external agent "${this.deps.label}" asks to run "${toolName}".`
+    const childTitle =
+      request.childSessionId === undefined
+        ? undefined
+        : (this.deps.childTitle?.(String(request.childSessionId)) ?? String(request.childSessionId))
+    const reason =
+      childTitle === undefined
+        ? `The external agent "${this.deps.label}" asks to run "${toolName}".`
+        : `The child session "${childTitle}" of external agent "${this.deps.label}" asks to run "${toolName}".`
     void this.deps.ask({ toolName, reason, signal: controller.signal }).then(
       (outcome) => {
         if (!this.pending.delete(id)) return

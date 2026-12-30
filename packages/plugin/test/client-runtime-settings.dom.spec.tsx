@@ -36,6 +36,7 @@ const configRuntime: RuntimeConfigView = {
   envPolicy: 'minimal',
   passEnv: [],
   enabled: true,
+  nativeSubagents: false,
   models: ['swe-2'],
   source: 'config',
   editable: false,
@@ -50,6 +51,7 @@ const registryRuntime: RuntimeConfigView = {
   envPolicy: 'inherit',
   passEnv: ['HTTP_PROXY'],
   enabled: true,
+  nativeSubagents: false,
   models: ['m1', 'm2'],
   source: 'registry',
   editable: true,
@@ -151,6 +153,7 @@ function mockClient(
         envPolicy: draft.envPolicy ?? 'minimal',
         passEnv: [...(draft.passEnv ?? [])],
         enabled: draft.enabled ?? true,
+        nativeSubagents: (draft as { nativeSubagents?: boolean }).nativeSubagents ?? false,
         models: [...(draft.models ?? [])],
         source: 'registry',
         editable: true,
@@ -521,5 +524,48 @@ describe('RuntimeSettingsSection', () => {
     fireEvent.click(screen.getByText(zh['runtimes.add']))
     // The hint appears both under the header and inside the editor.
     expect(screen.getAllByText(zh['runtimes.detectFailed']).length).toBeGreaterThan(1)
+  })
+})
+
+describe('native-subagent delegation field (ADR-0015)', () => {
+  it('the advanced checkbox rides along with create and edit saves', async () => {
+    const { client, calls } = mockClient({ runtimes: [] })
+    render(<Section {...props(client)} />)
+    await screen.findByText(zh['runtimes.empty'])
+    fireEvent.click(screen.getByText(zh['runtimes.add']))
+    expandAdvanced()
+
+    // A create defaults to opted out.
+    const checkbox = screen.getByLabelText(zh['runtimes.fieldNativeSubagents']) as HTMLInputElement
+    expect(checkbox.type).toBe('checkbox')
+    expect(checkbox.checked).toBe(false)
+    fireEvent.change(screen.getByLabelText(zh['runtimes.fieldId']), { target: { value: 'delegator' } })
+    fireEvent.change(screen.getByLabelText(zh['runtimes.fieldDisplayName']), {
+      target: { value: 'Delegator' },
+    })
+    fireEvent.change(screen.getByLabelText(zh['runtimes.fieldCommand']), { target: { value: 'delegator' } })
+    fireEvent.click(checkbox)
+    fireEvent.click(screen.getByText(zh['runtimes.save']))
+    await waitFor(() => {
+      expect(calls.create).toHaveLength(1)
+    })
+    expect((calls.create[0] as Record<string, unknown>).nativeSubagents).toBe(true)
+  })
+
+  it('the editor reflects the saved flag and an edit patch carries the flip', async () => {
+    const delegating = { ...registryRuntime, nativeSubagents: true }
+    const { client, calls } = mockClient({ runtimes: [delegating] })
+    render(<Section {...props(client)} />)
+    await screen.findByText('Local')
+    fireEvent.click(screen.getByText(zh['runtimes.edit']))
+    expandAdvanced()
+    const checkbox = screen.getByLabelText(zh['runtimes.fieldNativeSubagents']) as HTMLInputElement
+    expect(checkbox.checked).toBe(true)
+    fireEvent.click(checkbox)
+    fireEvent.click(screen.getByText(zh['runtimes.save']))
+    await waitFor(() => {
+      expect(calls.update).toHaveLength(1)
+    })
+    expect((calls.update[0] as Record<string, unknown>).nativeSubagents).toBe(false)
   })
 })

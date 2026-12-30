@@ -230,6 +230,40 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
     }
   }
 
+  /**
+   * Save the choice on a blank session. The first prompt prepares MCP.
+   * Completed sessions reattach on demand. Revocation is immediate.
+   */
+  @Remote('setNativeSubagents')
+  async setNativeSubagents(
+    request: { readonly sessionId: string; readonly enabled: boolean },
+    signal: AbortSignal,
+  ): Promise<{ readonly enabled: boolean; readonly exposure: string }> {
+    signal.throwIfAborted()
+    try {
+      return await this.hostCtx.externalAgentDsh.setNativeSubagents(
+        SessionId(request.sessionId),
+        request.enabled,
+      )
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
+  /**
+   * Cancel one harness-owned child session's foreground work (ADR-0016);
+   * the request carries the child's DSH session id.
+   */
+  @Remote('cancelChildSession')
+  async cancelChildSession(request: SessionRefRequest, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    try {
+      await this.hostCtx.externalAgentDsh.cancelChildSession(SessionId(request.sessionId))
+    } catch (error: unknown) {
+      throw toRemoteError(error)
+    }
+  }
+
   /* ------------------------------------------------------------------ */
   /* Native runtime configuration (Phase B)                              */
   /* ------------------------------------------------------------------ */

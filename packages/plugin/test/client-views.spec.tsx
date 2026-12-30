@@ -18,6 +18,7 @@ import {
   ExternalNoticeView,
   ExternalPlanView,
   ExternalReasoningView,
+  ExternalSessionMessageView,
   ExternalToolView,
 } from '../src/client/views.tsx'
 import { zh } from '../src/client/locales.ts'
@@ -35,6 +36,7 @@ import type {
   ExternalNoticeChatData,
   ExternalPlanChatData,
   ExternalReasoningChatData,
+  ExternalSessionMessageChatData,
   ExternalToolChatData,
 } from '../src/client/nodes.ts'
 
@@ -411,5 +413,48 @@ describe('ExternalNoticeView', () => {
     const bare = render(ExternalNoticeView, viewProps(noFailure))
     expect(bare).toContain('detached')
     expect(bare).not.toContain('data-notice-outcome="failed"')
+  })
+})
+
+describe('ExternalSessionMessageView (ADR-0016)', () => {
+  const sessionMessageData = (
+    over: Partial<ExternalSessionMessageChatData> = {},
+  ): ExternalSessionMessageChatData => ({
+    text: 'inter-session text',
+    time: 1,
+    ...over,
+  })
+
+  it('renders compact attributed text, never user-shaped', () => {
+    const html = render(
+      ExternalSessionMessageView,
+      viewProps(sessionMessageData({ senderId: 'root-1', recipientId: 'child-1' })),
+    )
+    expect(html).toContain('inter-session text')
+    expect(html).toContain('root-1')
+    expect(html).toContain('child-1')
+    expect(html).toContain('data-notice-kind="session-message"')
+  })
+
+  it('falls back to the unknown-party label when attribution is partial', () => {
+    const html = render(ExternalSessionMessageView, viewProps(sessionMessageData({ senderId: 'root-1' })))
+    expect(html).toContain('root-1')
+    expect(html).toContain(t('node.sessionMessage.unknownParty'))
+  })
+
+  it('renders nothing for empty messages', () => {
+    const html = render(ExternalSessionMessageView, viewProps(sessionMessageData({ text: '   ' })))
+    expect(html).toBe('')
+  })
+})
+
+describe('tool content session reference (ADR-0016)', () => {
+  it('renders as a plain labelled text reference, never a link', () => {
+    const call = toolCall({
+      content: [{ type: 'session', sessionId: 'harness-child-abc' } as ToolCallContent],
+    })
+    const html = render(ExternalToolView, viewProps({ call, time: 1 }))
+    expect(html).toContain('data-session-ref="harness-child-abc"')
+    expect(html).not.toContain('<a')
   })
 })

@@ -7,12 +7,12 @@
 
 | 项                   | 值                                                                          | 说明                                                                                                                                                                                             |
 | -------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 开发目标版本（基线） | `0.3.0-rc.4`                                                                | 精确 pin 在 `packages/plugin` 的 `devDependencies`；CI 主车道对全部支持版本与启用的 OS 做笛卡尔积验证                                                                                            |
+| 开发目标版本（基线） | `0.3.0-rc.5`                                                                | 精确 pin 在 `packages/plugin` 的 `devDependencies`；CI 主车道对全部支持版本与启用的 OS 做笛卡尔积验证                                                                                            |
 | 支持矩阵             | [`SUPPORTED_DSH_RELEASES`](../../packages/plugin/src/compat/dsh-version.ts) | **精确版本 allowlist**；`peerDependencies` 逐项或，不承诺未来版本                                                                                                                                |
 | 运行时门禁           | `dsh-ear-compat` 行                                                         | 版本不在 allowlist 或核心包混装时，inject 门禁的服务行根本不启动（ADR-0001）                                                                                                                     |
 | cordis               | 基线 `4.2.1`；候选版本按 `dsh` 声明的范围精确 pin                           | `upgrade-dsh.mjs` 同步重指，并从精确 release-age 条目派生 workspace-only 的 DSH probe overrides，避免预发布范围导致混装、重复副本导致 Symbol 不一致。已有自定义 overrides 时拒绝覆盖；探测后恢复 |
 
-**必须精确 pin**：`@deepseek-ai/dsh-*` 的 `latest` dist-tag 指向陈旧版本，真正的新版发布在 `next`；范围依赖会解析到错误版本。`pnpm-workspace.yaml` 目前**没有** `minimumReleaseAgeExclude` 条目：钉住的 `0.3.0-rc.4` 及其依赖树都已远超 pnpm 默认的一天发布年龄门禁。钉住更新的发布时，由该版本的提升提交补上它需要的条目，绝不预先添加；不使用跨版本通配豁免。
+**必须精确 pin**：`@deepseek-ai/dsh-*` 的 `latest` dist-tag 指向陈旧版本，真正的新版发布在 `next`；范围依赖会解析到错误版本。`pnpm-workspace.yaml` 仅为 `@agentclientprotocol/codex-acp@2.18.0` 声明精确的 `minimumReleaseAgeExclude`。钉住更新的发布时，由该版本的提升提交补上它需要的条目，绝不预先添加；不使用跨版本通配豁免。
 
 ## 2. 工具链
 
@@ -51,7 +51,7 @@ pnpm smoke:compose      # 组合门禁（需要先 build）：真实 dsh plugin 
 pnpm smoke              # = smoke:compose
 pnpm pack:check         # 打包产物门禁：tarball 必备成员、exports 目标、patch 引用模块、@dsh-ear 零引用
 pnpm smoke:packed       # tarball 经 dsh plugin add 装进隔离 $DSH_HOME，从安装副本跑组合冒烟（需要先 build）
-pnpm verify:all         # lint → format:check → typecheck → arch:check → build → test:coverage → coverage:check → smoke → pack:check → smoke:packed → docs:check
+pnpm verify:all         # lint → format:check → typecheck → arch:check → build → test:host → test:coverage → coverage:check → smoke → pack:check → smoke:packed → docs:check
 pnpm docs:check         # 文档结构检查
 ```
 

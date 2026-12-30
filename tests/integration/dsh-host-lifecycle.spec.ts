@@ -410,6 +410,29 @@ describe('plugin lifecycle hardening (G6.1)', () => {
     expect(Object.keys(storeAfter.sessions).sort()).toEqual(Object.keys(storeBefore.sessions).sort())
   }, 300_000)
 
+  it('creates a native chat from a workspace blank hint after EAR reload', async () => {
+    const ctx = hosts[0]!.ctx
+    const workspace = (await service<any>(ctx, 'workspaceController').create({ path: workdir })).workspace
+    const { workspaceId } = workspace
+    const { sessionId } = await externalRemote(ctx).createExternalSession(
+      { agentId: 'fixture-mcp', cwd: workspace.path },
+      sig(),
+    )
+    const sc = sessionController(ctx)
+    await setLoaderEntryDisabled(ctx, { id: 'dsh-ear-service' }, true)
+    await setLoaderEntryDisabled(ctx, { id: 'dsh-ear-service' }, false)
+    await waitFor(async () => agents(ctx).get(sessionId) !== undefined, 60_000)
+
+    const fresh = await sc.create({ workspaceId, sessionId })
+    expect(fresh.sessionId).not.toBe(sessionId)
+    expect((await sc.create({ workspaceId, sessionId: fresh.sessionId })).sessionId).toBe(fresh.sessionId)
+    const remote = externalRemote(ctx)
+    expect((await remote.getBinding({ sessionId }, sig())).status).toBe('active')
+    await remote.closeSession({ sessionId }, sig())
+    expect((await sc.create({ workspaceId, sessionId })).sessionId).not.toBe(sessionId)
+    expect((await remote.getBinding({ sessionId }, sig())).status).toBe('closed')
+  })
+
   it('preset sentinel: agentPresets.select/recompose refuse to rebind an external session', async () => {
     const ctx = hosts[0]!.ctx
     const remote = externalRemote(ctx)

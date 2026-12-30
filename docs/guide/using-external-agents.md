@@ -44,7 +44,7 @@
 1. 在目标 workspace 点「新建聊天」，得到原生空白会话；
 2. 打开原生模型选择器，选择 `<harness>/<model>`（例如 `devin/swe-2`）。模型 ID 中的方括号会原样保留，例如 `claude-code/deepseek-flash[1m]`。实际上下文长度由 Harness 和模型服务决定。这些虚拟模型来自已启用 Harness 的「获取模型」发现结果（GUI 注册表）或 `agents[]` 的显式声明（cordis 配置）；Harness 报告的推理等级（ACP `thought_level`，如 Devin/Antigravity）会出现在同一选择器的 Effort 行，选择后写入 Harness；
 3. 选择后 Host 会在**同一工作目录**创建 ExternalAgent 会话，浏览器自动切换过去。切换完成前发送会被拒绝，不会排队或自动重发。请等外部会话打开，核对模型和草稿后再发送。普通文本草稿会随切换带过去，附件或会话内引用留在原会话，此时原会话不会被归档；
-4. 部署默认模型**不会**被虚拟模型覆盖；选择虚拟模型后默认值会自动恢复。
+4. 部署默认模型**不会**被虚拟模型覆盖；Host 直接跳过虚拟路由的默认值写入。
 
 > 语义边界：只有**空白**原生会话可以这样提升。在已聊过的原生会话里选择虚拟模型会被回退（不切换、不产生外部会话）——这是刻意 fail closed 的「未定义切换」语义（见 [ADR-0009](../decisions/ADR-0009-native-session-integration.md)）。反过来，在外部会话里选择外部模型以外的模型（普通模型或另一个 Harness 的模型）不再报错：Host 会承接一个新会话并导航过去（普通模型 → 同工作区的新原生会话；另一个 Harness → 该 Harness 的新外部会话），当前外部会话保留在历史里；虚拟模型不会成为部署默认模型（见 [ADR-0011](../decisions/ADR-0011-cross-boundary-model-handoff.md)）。
 
@@ -56,6 +56,7 @@
   - `external-reasoning`：Harness 自报的思考内容，标题为「思考」，折叠行摘要取首行，展开后显示完整 Markdown；
   - `external-tool`：观察到的工具调用行——标题是本地化动作词（运行命令 / 读取 / 编辑等），摘要是命令或调用标题。命令行摘要保持原生单行省略号形态；execute 调用若能从 `rawInput`/`rawOutput` 提取命令、cwd、输出和退出码，展开后是承载完整命令的终端卡片。其余调用（以及无法提取终端的 execute）展开后使用原生风格的 IN/OUT 卡：输入参数按键逐行展示、输出提取为文本，两个 section 各自最多 150px 并独立滚动。diff、图片、链接和 terminal 引用等非文本内容仍显示在卡片下方；原来的原始 JSON details 已移除。DSH 没有执行它；
   - `external-plan`：Harness 发布的计划快照。折叠行以原生圆点分隔符显示完成计数；展开后每项状态图标与内容放在原生详情卡片中；
+  - `external-session-message`：智能体之间的消息，执行过程折叠后仍可见；
   - `external-notice`：非 completed 的 turn 结局（cancelled / failed / refused 等）与 runtime 级失败。
 - **会话头部徽标**：显示 **Harness 显示名**（来自注册表；解析失败时回退 agent id）、表示运行状态的有色状态点（绿：running/idle；黄：starting/closing；灰：detached/closed；红：failed）与配置齿轮。原生模式标签对未注册的会话 preset 原样展示，因此外部会话只显示插件裸名 `dsh-ear`，对话开始后由该徽标展示实际 Harness 名称。注意：**空白会话期**（首个 turn 开始前）原生会隐藏整个会话头部 chrome，徽标与齿轮暂时不可见。
 - **重连与历史**：刷新页面或重启宿主后，会话从侧边栏重开，历史按原生事件窗口回放出**相同的节点序列**；宿主重启后的恢复走 lazy attach——你发消息前不会重新拉起 Harness 进程。
@@ -81,7 +82,29 @@ Harness 发起 `session/request_permission` 时，请求经宿主审批桥进入
 
 其他 cordis 插件可以向外部会话贡献 MCP 工具（零注入默认；attach+grant 后 Harness 才能看到）。见 [工具贡献指南](./tool-contribution.md)。
 
-## 7. 已知限制
+## 7. 子智能体
+
+两类子智能体都出现在原生子智能体面板中，但执行者不同：
+
+|          | DSH 原生子智能体                       | Harness 子会话                  |
+| -------- | -------------------------------------- | ------------------------------- |
+| 谁执行   | DSH                                    | 外部 Harness                    |
+| 如何产生 | 外部主 Agent 调用委派工具              | Harness 自己创建，并经 ACP 暴露 |
+| 页面     | 可继续对话                             | 只读，头部显示来源与状态        |
+| 停止     | 可以                                   | 仅当 Harness 通告可取消         |
+| 模型权限 | DSH 子智能体默认模型，否则部署默认模型 | Harness 自己决定                |
+
+**启用委派**（默认关闭）：
+
+- 对新会话：在 Settings →「外部 Harness」的高级设置中勾选，或在 `agents[]` 中设置 `nativeSubagents: true`；
+- 对单个会话：选好外部模型后，在输入框的模型菜单中打开「DSH 子智能体」，开关只保存选择，发送第一条消息时才连接 MCP。发送前关闭即可取消。会话头部齿轮里也能切换同一设置。
+- 已发送过消息的会话须空闲、至少成功完成一轮，且 Harness 支持恢复。启用后，下一条消息会自动重连。
+
+外部主 Agent 需要主动查询结果；子智能体完成不会自动启动新的 Harness 回合。撤销后工具立即失效，已在运行的子智能体不受影响。
+
+Harness 自己发起的子任务无需打开「DSH 子智能体」。Devin 和 Antigravity 仅报告委派工具时，原生目录中的只读页面显示任务和工具记录，状态表示工具调用的进度。无法单独停止，也无法查看 Harness 未提供的内部对话。具体支持范围见[兼容矩阵 §7](../reference/agent-compatibility-matrix.md#7-harness-子会话acp-subagents)。
+
+## 8. 已知限制
 
 - **fork 不支持**：对外部会话做原生 fork 会被创建 veto 拒绝（继承前缀携带所有权标记）。
 - **steer/inject 取决于 Harness**：runtime 未协商 steering 时 `steer` 报 `UNSUPPORTED`，绝不静默转排队。
@@ -89,7 +112,7 @@ Harness 发起 `session/request_permission` 时，请求经宿主审批桥进入
 - **能力因 Agent 而异**：resume 策略（`resume`/`load`）、config options、MCP http/stdio 支持都以各 Agent 实测为准——查[兼容矩阵](../reference/agent-compatibility-matrix.md)，未验证组合标 `NOT VERIFIED`。
 - **冷取消**：宿主冷会话上的原生 `session.cancel` 返回 `session/not-found`（上游 cancel 不做冷恢复）。
 - **插件缺席窗口**：插件未加载时 veto 监听器不存在，原生 resume 理论上可接管外部会话（上游缺口，见 [upstream-proposals](../reference/upstream-proposals.md)）。
-- **跨边界切换是“承接”而非原地切换**：外部会话里选普通模型或其他 Harness 的模型会打开新会话，原会话保留历史；虚拟模型永不成部署默认（承接后 Host 会恢复上一条真实默认）。原生会话 → 外部仍只允许 blank 会话的提升。
+- **跨边界切换是“承接”而非原地切换**：外部会话里选普通模型或其他 Harness 的模型会打开新会话，原会话保留历史；虚拟模型永不成为部署默认（写入时即被拒绝）。原生会话 → 外部仍只允许 blank 会话的提升。
 
 ## 排障
 

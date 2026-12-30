@@ -16,7 +16,11 @@ vi.mock('@deepseek-ai/dsh-session-store', async (importOriginal) => {
   return { ...original, appendPluginRecord: vi.fn() }
 })
 
-import { DELTA_FLUSH_MS, SessionRecordWriter } from '../../src/persistence/plugin-records.ts'
+import {
+  DELTA_FLUSH_MS,
+  SessionRecordWriter,
+  writeDelegationRecord,
+} from '../../src/persistence/plugin-records.ts'
 
 const appendMock = vi.mocked(appendPluginRecord)
 
@@ -461,5 +465,32 @@ describe('SessionRecordWriter.writeCapabilities', () => {
     })
     const writer = new SessionRecordWriter(session)
     expect(() => writer.writeCapabilities(capabilities)).not.toThrow()
+  })
+})
+
+describe('writeDelegationRecord failure modes', () => {
+  const ticket = { kind: 'access', enabled: true } as never
+
+  it('gate mode rethrows the append failure', () => {
+    appendMock.mockImplementation(() => {
+      throw new Error('log full')
+    })
+    expect(() => writeDelegationRecord(session, ticket, 'gate')).toThrow('log full')
+  })
+
+  it('best-effort mode reports through onError and returns false', () => {
+    appendMock.mockImplementation(() => {
+      throw new Error('log full')
+    })
+    const errors: unknown[] = []
+    const ok = writeDelegationRecord(session, ticket, 'best-effort', (error) => errors.push(error))
+    expect(ok).toBe(false)
+    expect(errors).toHaveLength(1)
+    expect(String(errors[0])).toContain('log full')
+  })
+
+  it('a successful write returns true', () => {
+    expect(writeDelegationRecord(session, ticket, 'best-effort')).toBe(true)
+    expect(appendMock).toHaveBeenCalledWith(session, 'plugin:dsh-ear/delegation', ticket)
   })
 })

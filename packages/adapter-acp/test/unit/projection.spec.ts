@@ -131,7 +131,7 @@ describe('tool calls', () => {
     })
   })
 
-  it('maps diff and terminal tool content, drops session references', () => {
+  it('maps diff, terminal and session-reference tool content', () => {
     const projection = ctx()
     projectSessionUpdate(
       {
@@ -158,6 +158,7 @@ describe('tool calls', () => {
     expect(call.content).toEqual([
       { type: 'diff', path: '/f.ts', oldText: 'a', newText: 'b' },
       { type: 'terminal', terminalId: 'term-1' },
+      { type: 'session', sessionId: 'other' },
     ])
   })
 })
@@ -309,6 +310,92 @@ describe('config, info and usage', () => {
         usage: { contextUsed: 1200, contextSize: 200000, cost: { amount: 0.01, currency: 'USD' } },
       },
     ])
+  })
+})
+
+describe('null/absent field branches', () => {
+  it('omits messageId when null on chunk updates and title when null on session info', () => {
+    const chunk = projectSessionUpdate(
+      {
+        sessionUpdate: 'user_message_chunk',
+        messageId: null,
+        content: { type: 'text', text: 'x' },
+      } as unknown as SessionUpdate,
+      ctx(),
+    )
+    expect(chunk[0]).not.toHaveProperty('messageId')
+    const thought = projectSessionUpdate(
+      {
+        sessionUpdate: 'agent_thought_chunk',
+        messageId: 'th-1',
+        content: { type: 'text', text: 'x' },
+      } as unknown as SessionUpdate,
+      ctx(),
+    )
+    expect(thought[0]).toHaveProperty('messageId', 'th-1')
+    const info = projectSessionUpdate(
+      { sessionUpdate: 'session_info_update', title: null } as unknown as SessionUpdate,
+      ctx(),
+    )
+    expect(info[0]).not.toHaveProperty('title')
+  })
+
+  it('maps session_message with absent sender/recipient and empty content', () => {
+    const events = projectSessionUpdate(
+      {
+        sessionUpdate: 'session_message',
+        messageId: 'sm-1',
+        content: null,
+        senderSessionId: null,
+        recipientSessionId: null,
+      } as unknown as SessionUpdate,
+      ctx(),
+    )
+    expect(events).toEqual([{ type: 'session.message', messageId: 'sm-1', content: [], update: 'replace' }])
+    const addressed = projectSessionUpdate(
+      {
+        sessionUpdate: 'session_message',
+        messageId: 'sm-2',
+        content: [{ type: 'text', text: 'hi' }],
+        senderSessionId: 'ext-a',
+        recipientSessionId: 'ext-b',
+      } as unknown as SessionUpdate,
+      ctx(),
+    )
+    expect(addressed[0]).toMatchObject({ senderId: 'ext-a', recipientId: 'ext-b' })
+  })
+
+  it('usage without cost and plan entries with unknown status degrade honestly', () => {
+    const usage = projectSessionUpdate(
+      { sessionUpdate: 'usage_update', used: 5, size: 10, cost: null } as unknown as SessionUpdate,
+      ctx(),
+    )
+    expect((usage[0] as { usage: Record<string, unknown> }).usage).not.toHaveProperty('cost')
+    const plan = projectSessionUpdate(
+      {
+        sessionUpdate: 'plan',
+        entries: [{ content: 'x', priority: 'high', status: 'mystery' }],
+      } as unknown as SessionUpdate,
+      ctx(),
+    )
+    expect((plan[0] as { entries: { status: string }[] }).entries[0]!.status).toBe('pending')
+  })
+
+  it('current_mode_update without modes state degrades to extension; extension events omit absent turnId', () => {
+    const projection = ctx()
+    const mode = projectSessionUpdate(
+      { sessionUpdate: 'current_mode_update', modeId: 'm' } as unknown as SessionUpdate,
+      projection,
+    )
+    // Without modes state the update cannot be applied; it degrades to a
+    // sanitized extension event rather than disappearing silently.
+    expect((mode[0] as { type: string }).type).toBe('extension')
+    const extension = projectSessionUpdate(
+      { sessionUpdate: 'notice', text: 'n' } as unknown as SessionUpdate,
+      projection,
+    )
+    expect(extension[0]).not.toHaveProperty('turnId')
+    expect((extension[0] as { name: string }).name).toBe('notice')
   })
 })
 

@@ -108,6 +108,17 @@ export interface ExternalAgentRuntimeClient {
   acknowledgePromotion(sessionId: string, target: string): Promise<void>
   /** Explicitly promote a native session that recorded a virtual model selection. */
   promoteSession(sessionId: string, signal?: AbortSignal): Promise<string>
+  /** Cancel one harness-owned child session's foreground work (ADR-0016). */
+  cancelChildSession(sessionId: string, signal?: AbortSignal): Promise<void>
+  /**
+   * Save the choice on a blank session. The first prompt prepares MCP.
+   * Completed sessions reattach on demand. Revocation is immediate.
+   */
+  setNativeSubagents(
+    sessionId: string,
+    enabled: boolean,
+    signal?: AbortSignal,
+  ): Promise<{ readonly enabled: boolean; readonly exposure: string }>
 }
 
 /**
@@ -178,5 +189,8 @@ export function createExternalAgentClient(rpc: ClientConnectionRpc): ExternalAge
       const value = await call<{ sessionId: string }>('promoteSession', { sessionId }, signal)
       return value.sessionId
     },
+    cancelChildSession: (sessionId, signal) => call<void>('cancelChildSession', { sessionId }, signal),
+    setNativeSubagents: (sessionId, enabled, signal) =>
+      call<{ enabled: boolean; exposure: string }>('setNativeSubagents', { sessionId, enabled }, signal),
   }
 }

@@ -54,6 +54,7 @@ function harness(scenario: string) {
     rmSync(cwd, { recursive: true, force: true })
   })
   return {
+    lateTools: () => runtimeConsumer(service).createWithLateTools(agentId, cwd),
     create: () => runtimeConsumer(service).create(agentId, cwd),
     async restart() {
       await service.dispose()
@@ -67,6 +68,26 @@ function harness(scenario: string) {
         .map((line): Record<string, unknown> => JSON.parse(line)),
   }
 }
+
+it('adds tools before the first prompt, preserving model selection and the new binding', async () => {
+  const h = harness('resume,instructions,config')
+  const { session, submit, calls } = await h.lateTools()
+  const original = session.snapshot().binding
+  await session.setConfigOption('model', 'smart')
+  await session.refreshBlankSession()
+  expect(session.configOptions()).toContainEqual(
+    expect.objectContaining({ id: 'model', currentValue: 'smart' }),
+  )
+  const replacement = session.snapshot().binding
+  expect(replacement.sessionId).toBe(original.sessionId)
+  expect(replacement.externalSessionId).not.toBe(original.externalSessionId)
+  await submit('first')
+  await session.whenIdle()
+  expect(calls).toHaveLength(1)
+  await expect(session.refreshBlankSession()).rejects.toMatchObject({ code: 'INVALID_STATE' })
+  const resumed = await (await h.restart()).resume(session.id)
+  expect(resumed.session.snapshot().binding.externalSessionId).toBe(replacement.externalSessionId)
+})
 
 async function exerciseBeforeRestart(h: ReturnType<typeof harness>) {
   const { session, events, submit, calls, aborted, grantId, toolId } = await h.create()

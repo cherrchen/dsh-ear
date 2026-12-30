@@ -169,3 +169,25 @@ node --experimental-transform-types scripts/capture-acp-transcript.mjs \
 - 按 `@agentclientprotocol/sdk` v1 类型定义，`mode.override` 是**基线 append 之外**的附加模式；两个厂商的 initialize 通告都覆盖了 append 能力的存在，但**两者均未实际验证注入行为**（未跑 `session/new`+instructions+prompt）。
 - Claude 适配器独有的 `override` 模式**本插件从未使用**（只发送 `mode:'append'`，且仅在协商到 `systemPrompt` 时发送）。
 - 2026-12-24 在 macOS arm64 本地验证。2026-12-25 的 [CI 运行](https://github.com/cherrchen/dsh-ear/actions/runs/51782690322)中，Ubuntu、macOS、Windows 三个 distribution 任务的探针步骤均通过。两个适配器在这三个平台的 session/new、prompt、cancel、resume、permission、MCP 和工具调用均为 `NOT VERIFIED`。
+
+## 7. Harness 子会话（ACP Subagents）
+
+2026-12-26，macOS arm64。EAR 在 `initialize` 中通告 `clientCapabilities.subagents: {}`。协议没有对应的 Agent 能力，只有收到首个 `subagent_update` 才能确认标准子会话支持。下表记录标准协议验证，工具兼容路径见表后。
+
+| Harness                    | 带该能力的 `initialize` | 静态证据                                      | 真实子会话 | 结论                                 |
+| -------------------------- | ----------------------- | --------------------------------------------- | ---------- | ------------------------------------ |
+| codex-acp `2.18.0`         | PASS                    | 包内代码与 README 声明：v1 客户端按该能力启用 | `NOT_RUN`  | PARTIALLY VERIFIED，预期支持         |
+| claude-agent-acp `0.119.2` | PASS                    | 包内代码按该能力启用标准形式                  | `NOT_RUN`  | PARTIALLY VERIFIED，预期支持         |
+| Devin `3000.18.13`         | PASS                    | 可执行文件中未发现协议字段                    | `NOT_RUN`  | 未验证；没有支持证据                 |
+| OpenCode `1.18.32`         | PASS                    | 可执行文件中未发现协议字段                    | `NOT_RUN`  | 未验证；没有支持证据                 |
+| Antigravity `1.6.0`        | PASS                    | 可执行文件中未发现协议字段                    | `NOT_RUN`  | 未验证；没有支持证据                 |
+| fixture-agent              | PASS                    | —                                             | VERIFIED   | 仅证明本插件的协议实现，不是厂商认证 |
+
+`NOT_RUN` 的原因：只有模型决定委派时 Harness 才会宣告子会话，需要付费回合，本轮未获授权。“未发现协议字段”只是字符串检索结果，压缩或混淆的代码可能漏检，不能证明不支持。
+
+**工具委派回放（2026-12-26）**。从 DSH Desktop 保存的 `tool.observed` 记录验证以下两种格式：
+
+- Devin（`affogato`）的 `run_subagent:<序号>#<标识>`，参数含 `profile/task/title`，样本状态为等待、执行、失败（用户中断）。
+- Antigravity（`Antigravity ACP Server`）的 `call_<数字>`、`Run invoke_subagent`，参数含 `Prompt/Role/TypeName`，样本状态为执行、完成，无独立输出。同一父会话的 MCP 委派未重复投影。
+
+两份记录经脱敏后还原为 [ACP 调用和补丁](../../packages/adapter-acp/test/fixtures/tool-children.json)，通过 [DSH 浏览器测试](../../tests/e2e/harness-subagents.spec.ts) 检查原生目录、只读页面和任务文本。样本来自持久化快照，未捕获原始传输帧，也未重新发起付费模型调用。

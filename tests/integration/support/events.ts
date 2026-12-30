@@ -21,7 +21,12 @@ export interface SessionStateLike {
   readonly queue: readonly { readonly id: string; readonly rpcId?: string }[] | null
 }
 
-export async function readAllEvents(ctx: unknown, sc: any, sessionId: string): Promise<WireEvent[]> {
+export async function readAllEvents(
+  ctx: unknown,
+  sc: any,
+  sessionId: string,
+  parentSessionId?: string,
+): Promise<WireEvent[]> {
   const live = service<any>(ctx, 'sessions').get(sessionId) as
     | {
         snapshotEvents(): readonly { seq: number; type: string; data: unknown }[]
@@ -30,11 +35,18 @@ export async function readAllEvents(ctx: unknown, sc: any, sessionId: string): P
   if (live !== undefined) {
     return live.snapshotEvents().map((event) => ({ seq: event.seq, type: event.type, data: event.data }))
   }
+  // Cold subagent-origin sessions refuse the plain session address (upstream
+  // validateAddress); the durable parent address is required. `unknown` mode
+  // skips the mode match — the test reads facts, it does not classify.
+  const address =
+    parentSessionId === undefined
+      ? { kind: 'session', sessionId }
+      : { kind: 'subagent', parentSessionId, childSessionId: sessionId, mode: 'unknown' }
   const bySeq = new Map<number, WireEvent>()
   let beforeSeq: number | undefined
   for (let page = 0; page < 50; page += 1) {
     const request: Record<string, unknown> = {
-      address: { kind: 'session', sessionId },
+      address,
       maxMessages: 500,
     }
     if (beforeSeq !== undefined) request.beforeSeq = beforeSeq

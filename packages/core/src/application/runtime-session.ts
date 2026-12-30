@@ -17,6 +17,7 @@ import type {
   CreateSessionRequest,
   DeliveryMode,
   ExecutionBoundary,
+  ExternalSessionId,
   InputContent,
   InputId,
   InputItem,
@@ -95,6 +96,8 @@ interface PendingPermission {
   readonly resolve: (outcome: PermissionOutcome) => void
   readonly signal: AbortSignal
   readonly onAbort: () => void
+  /** ADR-0016: survives the parent turn's end; settles with its child instead. */
+  readonly childSessionId?: string
 }
 
 interface EndpointPublish {
@@ -139,11 +142,15 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   private activeTurn: ActiveTurn | undefined
   private readonly subscribers = new Set<RuntimeEventListener>()
   private readonly pendingPermissions = new Map<PermissionRequestId, PendingPermission>()
+  /** Harness-owned children observed on this session (keyed by external id). */
+  private readonly children = new Map<string, { cancellable: boolean }>()
   private readonly idleWaiters: (() => void)[] = []
   private seq = 0
   private attachPromise: Promise<void> | undefined
   private execution: ExecutionBoundary = 'idle'
   private readonly instructions: SessionInstructions | undefined
+  private pristine: boolean
+  private refreshing = false
   private draining = false
   private detaching = false
   /**
@@ -165,6 +172,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     this.deps = init.deps
     this.definition = init.definition
     this.runtime = init.runtime
+    this.pristine = init.mode === 'create'
     this.binding = init.binding
     this.instructions = init.instructions
     this.bindingPersisted = init.mode === 'resume'
@@ -254,6 +262,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     }
 
     const item = { id: inputId, content: [...content] }
+    if (this.refreshing) throw this.invalidState('blank session is being refreshed')
+    this.pristine = false
     this.queue.push(item)
     this.kick()
     // Let an in-flight drain finalize (its `finally` may restart for this
@@ -331,6 +341,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     if (native === undefined || !isAttachedState(this.sessionState)) {
       throw this.invalidState(`session ${this.id} has no attached native session`)
     }
+    if (this.refreshing) throw this.invalidState('blank session is being refreshed')
     const capability = native.capabilities.configuration
     if (capability.supported === false) {
       throw unsupported('session.setConfigOption', capability.reason)
@@ -363,6 +374,74 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   async attach(): Promise<void> {
     this.assertServiceAlive()
     await this.ensureAttached()
+  }
+
+  // A zero-turn ACP session may not exist in the harness's load store.
+  // Stage session/new on a separate connection so a failed launch, option
+  // replay or binding CAS leaves the original blank session usable.
+  async refreshBlankSession(): Promise<void> {
+    await this.serialized(async () => {
+      this.assertAcceptingWork()
+      if (!this.pristine || this.sessionState !== 'idle' || this.children.size > 0) {
+        throw this.invalidState('only a new, idle session can be replaced')
+      }
+      this.refreshing = true
+      try {
+        await this.replaceBlankNative()
+      } finally {
+        this.refreshing = false
+      }
+    })
+  }
+
+  private async replaceBlankNative(): Promise<void> {
+    const options = this.advertisedConfigOptions
+    const connection = await this.runtime.connect(this.definition, this.deps.host)
+    let lost = false
+    const unsubscribe = connection.onClosed((failure) => {
+      lost = true
+      if (this.connection === connection) this.handleConnectionClosed(failure)
+    })
+    let publish: EndpointPublish | undefined
+    let native: AgentSessionPort | undefined
+    try {
+      this.assertInstructionsNegotiated(connection.capabilities)
+      publish = await this.prepareEndpointForAttach(connection.capabilities)
+      if (publish.handle === undefined) throw unsupported('tools.exposure', 'no compatible tool endpoint')
+      native = await connection.createSession({
+        cwd: this.binding.cwd,
+        toolEndpoints: publish.endpoints,
+        ...(this.instructions !== undefined ? { instructions: this.instructions } : {}),
+        sink: this.connectionSink(connection),
+      })
+      let current = native.configOptions
+      for (const option of options) {
+        if (current.find((item) => item.id === option.id)?.currentValue !== option.currentValue) {
+          current = await native.setConfigOption(option.id, option.currentValue)
+        }
+      }
+      if (lost) throw this.lostAttachError()
+      this.assertAcceptingWork()
+      await this.persistBinding({
+        externalSessionId: native.externalSessionId,
+        resumeStrategy: connection.resumeStrategy,
+      })
+    } catch (error) {
+      unsubscribe()
+      await native?.close().catch(() => {})
+      await connection.close().catch(() => {})
+      await this.closeLeakedEndpoint(publish?.handle)
+      throw error
+    }
+    await this.teardownConnection({ closeNative: true })
+    this.connection = connection
+    this.unsubscribeClosed = unsubscribe
+    this.adoptSession(native, publish)
+    if (lost) {
+      this.handleConnectionClosed(undefined)
+      throw this.lostAttachError()
+    }
+    this.setState('idle')
   }
 
   async detach(): Promise<void> {
@@ -941,7 +1020,9 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       // when the prompt itself failed.
       this.setExecution(outcome.kind === 'failed' ? 'unknown' : 'confirmed')
     }
-    this.settleAllPermissions({ kind: 'cancelled' })
+    // Child permission requests survive their parent turn's end (ADR-0016):
+    // they settle with the child itself, or with the whole session.
+    this.settleNonChildPermissions({ kind: 'cancelled' })
     this.emitEvent({
       type: 'turn.ended',
       turnId: turn.turnId,
@@ -1025,6 +1106,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         resolve,
         signal,
         onAbort: () => this.settlePermission(id, { kind: 'cancelled' }),
+        ...(request.childSessionId === undefined ? {} : { childSessionId: request.childSessionId as string }),
       }
       this.pendingPermissions.set(id, entry)
       signal.addEventListener('abort', entry.onAbort, { once: true })
@@ -1048,6 +1130,53 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     }
   }
 
+  private settleNonChildPermissions(outcome: PermissionOutcome): void {
+    for (const [id, entry] of [...this.pendingPermissions.entries()]) {
+      if (entry.childSessionId === undefined) this.settlePermission(id, outcome)
+    }
+  }
+
+  private settleChildPermissions(childSessionId: string, outcome: PermissionOutcome): void {
+    for (const [id, entry] of [...this.pendingPermissions.entries()]) {
+      if (entry.childSessionId === childSessionId) this.settlePermission(id, outcome)
+    }
+  }
+
+  /**
+   * ADR-0016: cancel one harness-owned child. Answers the child's pending
+   * permission requests `cancelled` immediately — the protocol has the child
+   * confirm cancellation itself, but the client owns its outstanding requests.
+   */
+  async cancelChildSession(childId: ExternalSessionId): Promise<void> {
+    this.assertUsable()
+    const key = childId as string
+    const child = this.children.get(key)
+    if (child === undefined) {
+      throw new RuntimeError('NOT_FOUND', `unknown child session: ${key}`, {
+        details: { childId: key },
+      })
+    }
+    const native = this.nativeSession
+    const capability = native?.capabilities.session.childSessions
+    if (
+      native === undefined ||
+      !isAttachedState(this.sessionState) ||
+      capability === undefined ||
+      !capability.supported ||
+      native.cancelChildSession === undefined
+    ) {
+      throw unsupported(
+        'session.cancelChildSession',
+        capability?.supported === false ? capability.reason : 'the harness cannot cancel child sessions',
+      )
+    }
+    if (!child.cancellable) {
+      throw unsupported('session.cancelChildSession', 'the child session did not advertise cancel')
+    }
+    this.settleChildPermissions(key, { kind: 'cancelled' })
+    await native.cancelChildSession(childId)
+  }
+
   // ------------------------------------------------------------------
   // Events, state, persistence, misc
   // ------------------------------------------------------------------
@@ -1066,6 +1195,19 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   }
 
   private emitEvent(event: RuntimeEvent, replay = false): void {
+    if (event.type === 'child-session.updated') {
+      const child = event.child
+      const key = child.id as string
+      // Replayed history never authorizes cancellation: the child may have
+      // restarted since, and only a live advertisement is evidence.
+      this.children.set(key, { cancellable: replay ? false : child.cancellable })
+      // A live idle+cancelled report settles that child's outstanding
+      // permission requests (ADR-0016). Replayed history must not: the child
+      // may have restarted since.
+      if (!replay && child.activity === 'idle' && child.stopReason === 'cancelled') {
+        this.settleChildPermissions(key, { kind: 'cancelled' })
+      }
+    }
     const envelope: RuntimeEventEnvelope = {
       sessionId: this.id,
       seq: this.seq++,
@@ -1141,6 +1283,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     this.endpointRec = undefined
     this.advertisedConfigOptions = []
     this.unsubscribeClosed = undefined
+    this.children.clear()
     try {
       unsubscribe?.()
     } catch (error) {

@@ -12,8 +12,15 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
-import { ExternalModeSelect, ExternalRuntimeDock, ExternalSessionBadge } from '../src/client/surfaces.tsx'
+import {
+  NativeSubagentsOption,
+  ExternalModeSelect,
+  ExternalRuntimeDock,
+  ExternalSessionBadge,
+  HarnessChildBadge,
+} from '../src/client/surfaces.tsx'
 import type {
+  NativeSubagentsOptionProps,
   ExternalModeSelectProps,
   ExternalRuntimeDockProps,
   ExternalSessionBadgeProps,
@@ -128,18 +135,24 @@ interface ClientMock {
   readonly client: ExternalAgentRuntimeClient
   readonly calls: {
     setConfigOption: { sessionId: string; optionId: string; value: string }[]
+    setNativeSubagents: { sessionId: string; enabled: boolean }[]
   }
-  readonly fail: { setConfig?: Error; listRuntimes?: Error }
+  readonly fail: { setConfig?: Error; listRuntimes?: Error; setNativeSubagents?: Error }
 }
 
 function clientMock(fail: ClientMock['fail'] = {}): ClientMock {
-  const calls: ClientMock['calls'] = { setConfigOption: [] }
+  const calls: ClientMock['calls'] = { setConfigOption: [], setNativeSubagents: [] }
   const client = {
     acknowledgePromotion: vi.fn(async () => {}),
     setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
       calls.setConfigOption.push({ sessionId, optionId, value })
       if (fail.setConfig !== undefined) throw fail.setConfig
       return [modelOption]
+    }),
+    setNativeSubagents: vi.fn(async (sessionId: string, enabled: boolean) => {
+      calls.setNativeSubagents.push({ sessionId, enabled })
+      if (fail.setNativeSubagents !== undefined) throw fail.setNativeSubagents
+      return { enabled, exposure: enabled ? 'pending' : 'detached' }
     }),
     listRuntimes: vi.fn(async () => {
       if (fail.listRuntimes !== undefined) throw fail.listRuntimes
@@ -226,6 +239,81 @@ describe('ExternalSessionBadge config modal', () => {
     await screen.findByRole('alert')
     expect(screen.getByRole('alert').textContent).toContain('harness refused')
   })
+
+  it('the delegation switch row is reachable even when the harness reports no options', async () => {
+    const { props } = badgeProps({
+      useProjection: projectionProp(externalProjection({ configOptions: [] })),
+    })
+    render(<ExternalSessionBadge {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
+    expect(await screen.findByText(zh['config.empty'])).toBeDefined()
+    expect(screen.getByText(zh['config.nativeSubagents'])).toBeDefined()
+  })
+
+  it('toggling the switch enables delegation through the client', async () => {
+    const mock = clientMock()
+    const { props } = badgeProps({
+      client: mock.client,
+      useProjection: projectionProp(externalProjection({ nativeSubagents: { enabled: false } })),
+    })
+    render(<ExternalSessionBadge {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
+    const toggle = await screen.findByLabelText(zh['config.nativeSubagentsToggle'])
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: true }])
+    })
+  })
+
+  it('an enabled projection toggles delegation off', async () => {
+    const mock = clientMock()
+    const { props } = badgeProps({
+      client: mock.client,
+      useProjection: projectionProp(externalProjection({ nativeSubagents: { enabled: true } })),
+    })
+    render(<ExternalSessionBadge {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
+    fireEvent.click(await screen.findByLabelText(zh['config.nativeSubagentsToggle']))
+    await waitFor(() => {
+      expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: false }])
+    })
+  })
+
+  it('a refusal surfaces as the modal error and does not flip the switch', async () => {
+    const mock = clientMock({ setNativeSubagents: new Error('session is busy; wait for it to idle') })
+    const { props } = badgeProps({
+      client: mock.client,
+      useProjection: projectionProp(externalProjection({ nativeSubagents: { enabled: false } })),
+    })
+    render(<ExternalSessionBadge {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
+    const toggle = await screen.findByLabelText(zh['config.nativeSubagentsToggle'])
+    fireEvent.click(toggle)
+    await screen.findByRole('alert')
+    expect(screen.getByRole('alert').textContent).toContain('session is busy')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  })
+})
+
+it('shows the model menu switch only on external sessions and follows persisted access', async () => {
+  const mock = clientMock()
+  const props = {
+    sessionId: sid('s-1'),
+    client: mock.client,
+    t,
+    locked: false,
+    useProjection: projectionProp({ isExternal: false }),
+    reportFailure: vi.fn(),
+  } as unknown as NativeSubagentsOptionProps
+  const { rerender } = render(<NativeSubagentsOption {...props} />)
+  expect(screen.queryByRole('switch')).toBeNull()
+  const external = (enabled: boolean) => projectionProp(externalProjection({ nativeSubagents: { enabled } }))
+  rerender(<NativeSubagentsOption {...props} useProjection={external(false)} />)
+  fireEvent.click(screen.getByRole('switch', { name: zh['config.nativeSubagents'] }))
+  await waitFor(() => expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: true }]))
+  rerender(<NativeSubagentsOption {...props} useProjection={external(true)} locked />)
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true)
 })
 
 describe('ExternalModeSelect interactions', () => {
@@ -310,9 +398,52 @@ describe('ExternalRuntimeDock promotion redirect', () => {
     await waitFor(() => {
       expect(workspace.openSession).toHaveBeenCalledWith('external-1')
     })
-    expect(props.client.acknowledgePromotion).toHaveBeenCalledWith('native-1', 'external-1')
-    expect(workspace.archiveSession).toHaveBeenCalledWith('native-1')
     expect(initialize).toHaveBeenCalledWith(binding, { prompt: 'unsent', whenDraftExists: 'keep' })
+    // The acknowledgement is due only once the source view has actually left:
+    // navigation alone settles nothing, and archiving follows the ack.
+    expect(props.client.acknowledgePromotion).not.toHaveBeenCalled()
+    expect(workspace.archiveSession).not.toHaveBeenCalled()
+    view.unmount()
+    await waitFor(() => {
+      expect(props.client.acknowledgePromotion).toHaveBeenCalledWith('native-1', 'external-1')
+    })
+    await waitFor(() => {
+      expect(workspace.archiveSession).toHaveBeenCalledWith('native-1')
+    })
+  })
+
+  it('acknowledges without navigating when primed on an already-promoted source', async () => {
+    vi.mocked(workspace.openSession).mockClear()
+    const { props } = dockProps({ isExternal: false, promotedSessionId: 'external-1' })
+    render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
+    await waitFor(() => {
+      expect(props.client.acknowledgePromotion).toHaveBeenCalledWith('native-1', 'external-1')
+    })
+    expect(workspace.openSession).not.toHaveBeenCalled()
+  })
+
+  it('neither drops nor sends the ack when a dependency re-runs the effect', async () => {
+    vi.mocked(workspace.openSession).mockClear()
+    const { props } = dockProps({ isExternal: false, promotedSessionId: 'external-1' })
+    const view = render(
+      <ExternalRuntimeDock
+        {...(dockProps({ isExternal: false }).props as unknown as ExternalRuntimeDockProps)}
+      />,
+    )
+    view.rerender(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
+    await waitFor(() => {
+      expect(workspace.openSession).toHaveBeenCalledWith('external-1')
+    })
+    // A locale swap re-runs the redirect effect without the view leaving.
+    const otherT = ((key: string) => `other:${key}`) as unknown as typeof t
+    view.rerender(
+      <ExternalRuntimeDock {...({ ...props, t: otherT } as unknown as ExternalRuntimeDockProps)} />,
+    )
+    expect(props.client.acknowledgePromotion).not.toHaveBeenCalled()
+    view.unmount()
+    await waitFor(() => {
+      expect(props.client.acknowledgePromotion).toHaveBeenCalledWith('native-1', 'external-1')
+    })
   })
 
   it('keeps the source session when its draft carries scoped data', async () => {
@@ -518,5 +649,107 @@ describe('ExternalRuntimeDock handoff redirect', () => {
     const noWorkspace = dockProps(externalProjection({ handoffSessionId: 'session-2' }), true)
     render(<ExternalRuntimeDock {...(noWorkspace.props as unknown as ExternalRuntimeDockProps)} />)
     expect(workspace.openSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('HarnessChildBadge (ADR-0016)', () => {
+  const childProjection = (
+    over: Partial<NonNullable<ExternalAgentRuntimeProjection['harnessChild']>> = {},
+  ): ExternalAgentRuntimeProjection =>
+    ({
+      isExternal: false,
+      agentDefinitionId: 'def-1',
+      runtimeState: 'running',
+      configOptions: [],
+      commands: [],
+      pendingPermissions: [],
+      pendingApprovals: [],
+      harnessChild: {
+        externalSessionId: 'ext-c1',
+        agentDefinitionId: 'def-1',
+        activity: 'running',
+        cancellable: true,
+        ...over,
+      },
+    }) as ExternalAgentRuntimeProjection
+
+  function badgeProps(projection: unknown, client: ExternalAgentRuntimeClient): ExternalSessionBadgeProps {
+    return {
+      sessionId: sid('harness-child-abc'),
+      useProjection: projectionProp(projection),
+      client,
+      t,
+    } as ExternalSessionBadgeProps
+  }
+
+  it('renders harness name, read-only source label, and activity for a harness child', async () => {
+    const { client } = clientMock()
+    render(<HarnessChildBadge {...badgeProps(childProjection({ title: 'searcher' }), client)} />)
+    await waitFor(() => expect(screen.queryByText('Devin')).not.toBeNull())
+    expect(document.querySelector('[data-harness-child-source]')?.textContent).toContain(t('child.source'))
+    expect(document.querySelector('[data-harness-child-source]')?.textContent).toContain(t('child.readonly'))
+    expect(document.querySelector('[data-harness-child-source]')?.textContent).toContain('searcher')
+    expect(document.querySelector('[data-harness-child-activity]')?.textContent).toBe(
+      t('child.activity.running'),
+    )
+  })
+
+  it('returns null for sessions without the harnessChild marker', () => {
+    const { client } = clientMock()
+    const { container } = render(<HarnessChildBadge {...badgeProps(externalProjection(), client)} />)
+    expect(container.innerHTML).toBe('')
+  })
+
+  it('shows the Stop button only while cancellable and not disconnected', async () => {
+    const { client } = clientMock()
+    const { unmount } = render(<HarnessChildBadge {...badgeProps(childProjection(), client)} />)
+    expect(document.querySelector('[data-harness-child-stop]')).not.toBeNull()
+    unmount()
+    render(<HarnessChildBadge {...badgeProps(childProjection({ cancellable: false }), client)} />)
+    expect(document.querySelector('[data-harness-child-stop]')).toBeNull()
+    cleanup()
+    render(<HarnessChildBadge {...badgeProps(childProjection({ activity: 'disconnected' }), client)} />)
+    expect(document.querySelector('[data-harness-child-stop]')).toBeNull()
+  })
+
+  it('Stop calls cancelChildSession with the DSH child session id', async () => {
+    const cancelChildSession = vi.fn(async () => {})
+    const { client } = clientMock()
+    Object.assign(client, { cancelChildSession })
+    render(<HarnessChildBadge {...badgeProps(childProjection(), client)} />)
+    fireEvent.click(document.querySelector('[data-harness-child-stop]') as Element)
+    await waitFor(() => expect(cancelChildSession).toHaveBeenCalledWith(sid('harness-child-abc')))
+  })
+
+  it('a cancel refusal surfaces inline', async () => {
+    const cancelChildSession = vi.fn(async () => {
+      throw new Error('the child session did not advertise cancel')
+    })
+    const { client } = clientMock()
+    Object.assign(client, { cancelChildSession })
+    render(<HarnessChildBadge {...badgeProps(childProjection(), client)} />)
+    fireEvent.click(document.querySelector('[data-harness-child-stop]') as Element)
+    await waitFor(() => expect(document.querySelector('[data-harness-child-stop-error]')).not.toBeNull())
+    expect(document.querySelector('[data-harness-child-stop-error]')?.textContent).toContain(
+      'did not advertise cancel',
+    )
+  })
+
+  it('renders the child error inline when reported', () => {
+    const { client } = clientMock()
+    render(
+      <HarnessChildBadge
+        {...badgeProps(childProjection({ error: { message: 'child exploded', code: 'E' } }), client)}
+      />,
+    )
+    expect(document.querySelector('[data-harness-child-error]')?.textContent).toContain('child exploded')
+  })
+
+  it('labels disconnected activity', () => {
+    const { client } = clientMock()
+    render(<HarnessChildBadge {...badgeProps(childProjection({ activity: 'disconnected' }), client)} />)
+    expect(document.querySelector('[data-harness-child-activity]')?.textContent).toBe(
+      t('child.activity.disconnected'),
+    )
   })
 })

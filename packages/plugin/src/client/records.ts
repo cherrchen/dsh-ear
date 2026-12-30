@@ -306,3 +306,70 @@ export function foldSessionState(event: SessionEventLike): ExternalStatusState |
     ...(failure === undefined ? {} : { failure: failure as RuntimeFailure }),
   }
 }
+
+/* ------------------------------------------------------------------------ */
+/* Inter-session messages (session.message, ADR-0016).                        */
+/* ------------------------------------------------------------------------ */
+
+/** Folded state of one inter-session message. */
+export interface ExternalSessionMessageState {
+  readonly firstSeq: number
+  readonly lastSeq: number
+  readonly time: number
+  readonly messageId: string
+  readonly senderId?: string
+  readonly recipientId?: string
+  /** Concatenated plain-text content in arrival order. */
+  readonly text: string
+}
+
+type SessionMessageEvent = Extract<RuntimeEvent, { readonly type: 'session.message' }>
+
+function sessionMessageOf(
+  event: SessionEventLike,
+): { readonly record: PluginRecordView; readonly message: SessionMessageEvent } | undefined {
+  const record = externalRecordOf(event)
+  if (record?.kind !== 'output' || record.event?.type !== 'session.message') return undefined
+  return { record, message: record.event as SessionMessageEvent }
+}
+
+/** Identity key grouping one inter-session message's upsert+chunks. */
+export function sessionMessageContextId(event: SessionEventLike): string | undefined {
+  const parts = sessionMessageOf(event)
+  if (parts === undefined || parts.message.messageId === '') return undefined
+  return `sesmsg:${parts.message.messageId}`
+}
+
+/** Fold one session.message record into the running state. */
+export function foldSessionMessage(
+  state: ExternalSessionMessageState | undefined,
+  event: SessionEventLike,
+): ExternalSessionMessageState | undefined {
+  const parts = sessionMessageOf(event)
+  if (parts === undefined) return state
+  const { record, message } = parts
+  const text = message.content
+    .map((block) => outputText(block))
+    .filter((fragment): fragment is string => fragment !== undefined)
+    .join('')
+  if (state === undefined) {
+    return {
+      firstSeq: record.seq,
+      lastSeq: record.seq,
+      time: record.time,
+      messageId: message.messageId,
+      ...(message.senderId === undefined ? {} : { senderId: message.senderId }),
+      ...(message.recipientId === undefined ? {} : { recipientId: message.recipientId }),
+      text,
+    }
+  }
+  // `replace` carries the whole message; `append` continues it. Attribution
+  // fields arrive on the upsert and persist across chunks.
+  return {
+    ...state,
+    lastSeq: record.seq,
+    ...(message.senderId === undefined ? {} : { senderId: message.senderId }),
+    ...(message.recipientId === undefined ? {} : { recipientId: message.recipientId }),
+    text: message.update === 'replace' ? text : state.text + text,
+  }
+}

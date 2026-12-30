@@ -28,6 +28,7 @@
 - [host 集成车道重启抖动：跨 boot 存活的进程级 fail-loud 处理器](./host-restart-flake-fail-loud-handlers.md) — Linux CI 上 restart 用例偶发失败的完整因果链与测试支撑层修复。
 - [桌面端启用插件失败：ENOENT lstat `profiles/*/node_modules/.pnpm/...`](./desktop-plugin-enable-enoent-pnpm-path.md) — `link:` 安装让 workspace 的 pnpm 虚拟存储路径泄漏进桌面 profile；改用 packed tarball 安装。
 - [新建会话失败：`dsh-scope: scope key is already bound to a parent`](./new-session-fails-scope-key-already-bound.md) — blank 外部会话被原生 New Session 当候选复用，preset-free 拒绝以裸 scope 错误逃逸；用 `agent-preset/locked` 转译修复。
+- [插件重载后新建会话报错 `domain 'dsh_ear' is closed`](./new-session-closed-domain.md) — 旧的空白会话复用守卫仍在访问已关闭的绑定存储。
 
 ## 推荐命名
 
