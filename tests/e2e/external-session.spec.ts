@@ -518,15 +518,13 @@ test('config modal round-trips a runtime option to the harness', async ({ page }
   await shot(page, 'e2e-06-config-applied')
   await page.keyboard.press('Escape')
 
-  // Native model picker on an external session: it now carries the virtual
-  // `<runtime>/<model>` route the session was promoted with (Phase B), so the
-  // user's native selection and the runtime's authority are visible together.
-  await page
-    .getByRole('button', { name: /select model/i })
-    .first()
-    .click()
-  const currentRoute = page.locator('[data-provider-id="e2e-main"][data-model-id="fast"]')
-  await expect(currentRoute.first()).toBeVisible({ timeout: 10_000 })
+  // Verify the selected route on the trigger itself. An unselected model
+  // can also be visible once the native picker is open.
+  const picker = page.getByRole('button', { name: /select model/i }).first()
+  await expect(picker.locator('[data-provider-id="e2e-main"][data-model-id="smart"]')).toBeVisible({
+    timeout: 10_000,
+  })
+  await picker.click()
   await shot(page, 'e2e-07-native-picker-virtual-model')
   await page.keyboard.press('Escape')
 })

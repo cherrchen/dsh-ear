@@ -37,7 +37,7 @@
   任意非终态 ──close()──► closing ──► closed（终态，binding → closed）
 ```
 
-- `resumeSession(id, { attach: 'lazy' })` 校验 binding 后返回 `detached` 状态的句柄，不启动进程；首次 `submit` 或主动调用 `handle.attach()` 触发重新附着。后者允许宿主在提交输入前检查新连接的配置。
+- `resumeSession(id, { attach: 'lazy' })` 校验 binding 后返回 `detached` 状态的句柄，不启动进程；首次 `submit` 或主动调用 `handle.attach(signal?)` 触发重新附着。宿主可在提交前检查新连接的配置。取消尚未完成的连接请求会释放本次资源并保留可重试的绑定。
 - 同一会话的并发恢复共享句柄，要求立即连接的调用方等待附着完成。DSH 适配层对同一 id 只执行一次在途恢复事务，避免重复发布 Agent。
 - 连接意外关闭：运行中的 Turn 以 `failed`（`RUNTIME_EXITED`）结束；未决权限请求以 `cancelled` 结算；状态转为 `detached`；binding 保持 `active`；队列保留。之后的 `submit` 触发重新附着并继续排空队列。
 - 连接丢失或取消超时时，`turn.ended` 订阅者同步提交的输入也会触发重新附着。若没有新提交，原先排队的输入会保留，等待下次提交。
@@ -69,6 +69,7 @@
 - 每个会话的 envelope `seq` 从 0 开始稠密递增；`at` 为接收时间；Harness 回放历史标记 `replay`。
 - core 自身产生 `session.state`、`turn.started`、`turn.ended`、`permission.requested` / `permission.resolved`、`config.updated`（设置成功后）；其余事件由 Adapter 观察产生。
 - `createSession` 的可选同步钩子 `prepareEvents(subscribe)` 在临时会话登记后、`prepareTools` 和首次附着前调用。调用方通过 `subscribe(listener)` 提前监听事件，负责在交接或创建失败时调用返回的取消订阅函数。钩子本身抛错会中止创建。此时 `getSession` 仍看不到临时句柄，普通订阅仍从订阅时刻开始。
+- 替换空白会话时，候选连接的事件按到达顺序暂存，最多 1,024 条。切换连接后按原顺序和 `replay` 标记交付，随后直接转发新事件。候选连接的权限请求按 `cancelled` 回答。提交绑定前若缓冲溢出、原会话出现子会话或配置回读不符，放弃替换并丢弃候选事件。
 - 订阅者抛错被隔离并记录日志，不影响其他订阅者与会话。
 
 ## 7. 关闭与资源释放

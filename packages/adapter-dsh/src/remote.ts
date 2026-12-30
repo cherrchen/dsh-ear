@@ -196,7 +196,9 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
   ): Promise<readonly ConfigOption[]> {
     signal.throwIfAborted()
     try {
-      return await this.runtimeHandle(request.sessionId).setConfigOption(request.optionId, request.value)
+      const live = this.hostCtx.externalAgentDsh.liveAgents().get(SessionId(request.sessionId))
+      const target = live?.agent ?? this.runtimeHandle(request.sessionId)
+      return await target.setConfigOption(request.optionId, request.value)
     } catch (error: unknown) {
       throw toRemoteError(error)
     }

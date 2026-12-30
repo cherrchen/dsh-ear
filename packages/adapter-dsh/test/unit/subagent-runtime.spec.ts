@@ -69,6 +69,22 @@ describe('DSH subagent virtual runtime', () => {
     expect(handle.closed).toBe(1)
   })
 
+  it('blocks a follow-up if a detached child loses its model control', async () => {
+    const { run, handle } = fixture()
+    handle.configOptionsValue = [
+      { id: 'model', name: 'Model', currentValue: 'fast', values: [{ value: 'fast', name: 'Fast' }] },
+    ]
+    const first = run()
+    await flush()
+    turnEndedEnvelope(handle, 'rt-turn-1')
+    await first
+    await handle.detach()
+    handle.configOptionsValue = []
+    await expect(run()).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    expect(handle.submits).toHaveLength(1)
+    expect(handle.closed).toBe(1)
+  })
+
   it('stops waiting for model configuration on abort without submitting', async () => {
     const { run, handle, children } = fixture()
     handle.configOptionsValue = [

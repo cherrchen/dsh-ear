@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { collectEvents, makeAcpFixture, waitFor } from '../support.ts'
@@ -68,6 +68,35 @@ describe('crash and resume', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   }, 30_000)
+
+  it.each(['load', 'resume'])(
+    'aborts a stalled %s and can retry the same binding',
+    async (strategy) => {
+      const dir = tempDir()
+      const store = join(dir, 'sessions.json')
+      const fixture = makeAcpFixture({
+        scenario: strategy + ',gate-resume',
+        agentEnv: { FIXTURE_SESSION_STORE: store },
+      })
+      try {
+        const session = await fixture.service.createSession({ agentId: fixture.agent.id, cwd: CWD })
+        await session.detach()
+        const abort = new AbortController()
+        const pending = fixture.service.resumeSession(session.id, { signal: abort.signal })
+        await waitFor(() => existsSync(store + '.waiting'))
+        abort.abort()
+        await expect(pending).rejects.toThrow()
+        expect(session.snapshot()).toMatchObject({ state: 'detached', binding: { status: 'active' } })
+        writeFileSync(store + '.release', '1')
+        await session.attach()
+        expect(session.snapshot().state).toBe('idle')
+      } finally {
+        await fixture.service.dispose()
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+    15_000,
+  )
 
   it('detach then eager resumeSession re-attaches without replay', async () => {
     const dir = tempDir()

@@ -257,8 +257,8 @@ function DelegationRow({
   const rows = Array.isArray(result?.tasks) ? result.tasks.map(taskObject) : [result]
   const running = call?.status === 'pending' || call?.status === 'in-progress'
   const tasks = rows.map((row) => {
-    const state: TaskState =
-      call?.status === 'failed' ? 'failed' : (taskState(row?.state) ?? (running ? 'running' : 'completed'))
+    const state: TaskState | 'unknown' =
+      call?.status === 'failed' ? 'failed' : (taskState(row?.state) ?? (running ? 'running' : 'unknown'))
     const label =
       taskText(row?.label) ??
       taskText(input?.description) ??

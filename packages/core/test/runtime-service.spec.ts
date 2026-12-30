@@ -923,6 +923,85 @@ describe('session instructions', () => {
 })
 
 describe('prepareTools composition', () => {
+  it('publishes staged child events in order only after committing the replacement', async () => {
+    const { service, runtime } = makeService()
+    const session = await service.createSession(createRequest())
+    const gate = deferred()
+    runtime.onConnect = (connection) => {
+      connection.createGate = gate.promise
+    }
+    const seen: string[] = []
+    session.subscribe(({ event, replay }) => {
+      if (event.type === 'child-session.updated') seen.push(event.child.id + (replay ? ':replay' : ''))
+    })
+    const replacement = session.refreshBlankSession({ allowEmpty: true })
+    await waitFor(() => runtime.connections[1]?.createCalls === 1)
+    const sink = runtime.connections[1]!.createRequests[0]!.sink
+    sink.emit(childSnapshot('one'), { replay: true })
+    sink.emit(childSnapshot('two'))
+    expect(seen).toEqual([])
+    gate.resolve()
+    await replacement
+    sink.emit(childSnapshot('three'))
+    expect(seen).toEqual(['one:replay', 'two', 'three'])
+    expect(session.snapshot().canRefreshBlankSession).toBe(false)
+    expect(runtime.liveConnections).toBe(1)
+    await service.dispose()
+  })
+
+  it.each(['abort', 'overflow', 'conflict', 'old-child'])(
+    'discards replacement events and preserves the original binding on %s',
+    async (mode) => {
+      const { service, runtime, bindings } = makeService()
+      const session = await service.createSession(createRequest())
+      const original = session.snapshot().binding
+      const gate = deferred()
+      runtime.onConnect = (connection) => {
+        connection.createGate = gate.promise
+      }
+      const controller = new AbortController()
+      const replacement = session.refreshBlankSession({ allowEmpty: true, signal: controller.signal })
+      await waitFor(() => runtime.connections[1]?.createCalls === 1)
+      const request = runtime.connections[1]!.createRequests[0]!
+      expect(request.signal).toBe(controller.signal)
+      const seen: string[] = []
+      session.subscribe(({ event }) => {
+        if (event.type === 'child-session.updated') seen.push(event.child.id)
+      })
+      request.sink.emit(childSnapshot('staged'))
+      if (mode === 'abort') controller.abort()
+      if (mode === 'overflow') {
+        for (let i = 0; i < 1024; i++) request.sink.emit(childSnapshot('overflow'))
+      }
+      if (mode === 'conflict') bindings.putError = new RuntimeError('CONFLICT', 'revision changed')
+      if (mode === 'old-child') runtime.connections[0]!.createRequests[0]!.sink.emit(childSnapshot('old'))
+      gate.resolve()
+      await expect(replacement).rejects.toThrow()
+      expect(seen).toEqual(mode === 'old-child' ? ['old'] : [])
+      expect(session.snapshot().binding).toEqual(original)
+      expect(runtime.liveConnections).toBe(1)
+      await service.dispose()
+    },
+  )
+
+  it('refuses a replacement that silently ignores a config write', async () => {
+    const { service, runtime } = makeService()
+    const create = runtime.newSession.bind(runtime)
+    let currentValue = 'smart'
+    runtime.newSession = () =>
+      Object.assign(create(), {
+        configOptions: [{ id: 'model', name: 'Model', currentValue, values: [] }],
+      })
+    const session = await service.createSession(createRequest())
+    currentValue = 'fast'
+    await expect(session.refreshBlankSession({ allowEmpty: true })).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+    })
+    expect(session.configOptions()[0]?.currentValue).toBe('smart')
+    expect(runtime.liveConnections).toBe(1)
+    await service.dispose()
+  })
+
   it('keeps the original connection usable if blank replacement cannot expose tools', async () => {
     const { service, runtime } = makeService()
     const session = await service.createSession(createRequest())

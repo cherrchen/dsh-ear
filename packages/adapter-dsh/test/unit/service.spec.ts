@@ -1001,7 +1001,7 @@ describe('DshIntegrationService.setNativeSubagents (ADR-0015 decision 3)', () =>
       expect(refresh).not.toHaveBeenCalled()
       live.agent.followup(textMessage('first'))
       await flush()
-      expect(refresh).toHaveBeenCalledExactlyOnceWith({ allowEmpty: true })
+      expect(refresh).toHaveBeenCalledExactlyOnceWith({ allowEmpty: true, signal: expect.any(AbortSignal) })
       turnEndedEnvelope(env.runtimeHandle, 'rt-turn-1')
     },
   )

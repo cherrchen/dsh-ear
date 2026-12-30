@@ -38,7 +38,7 @@ import { ChildSessionRegistry, projectChildUpdate } from './child-sessions.ts'
 /** What the session needs from its owning connection. */
 export interface AcpSessionHost {
   /** Send an agent-side request; rejects with a classified RuntimeError. */
-  request<T>(method: string, params: unknown, operation: string): Promise<T>
+  request<T>(method: string, params: unknown, operation: string, signal?: AbortSignal): Promise<T>
   /** Send an agent-side notification (fire-and-forget safe). */
   notify(method: string, params: unknown): Promise<void>
   /** Whether the owning connection already closed. */
@@ -311,7 +311,11 @@ export class AcpSession implements AgentSessionPort {
   }
 
   /** Set one runtime-owned config option. */
-  async setConfigOption(optionId: string, value: string): Promise<readonly ConfigOption[]> {
+  async setConfigOption(
+    optionId: string,
+    value: string,
+    signal?: AbortSignal,
+  ): Promise<readonly ConfigOption[]> {
     if (this.closed || this.host.isClosed) {
       throw new RuntimeError('INVALID_STATE', 'session is closed')
     }
@@ -323,7 +327,7 @@ export class AcpSession implements AgentSessionPort {
         sessionId: this.externalSessionId as string,
         modeId: value,
       }
-      await this.host.request(methods.agent.session.setMode, params, 'session/set_mode')
+      await this.host.request(methods.agent.session.setMode, params, 'session/set_mode', signal)
       this.projection.applyModeUpdate(value)
       this.currentConfig = this.projection.currentConfigOptions()
       return this.currentConfig
@@ -352,6 +356,7 @@ export class AcpSession implements AgentSessionPort {
       methods.agent.session.setConfigOption,
       params,
       'session/set_config_option',
+      signal,
     )
     this.projection.setConfigOptions(response.configOptions)
     this.currentConfig = this.projection.currentConfigOptions()

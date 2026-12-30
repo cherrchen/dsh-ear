@@ -407,10 +407,12 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
           {
             sessionId,
             cwd: request.cwd,
-            ...(mcpServers.length > 0 ? { mcpServers } : {}),
+            // Omission may keep the harness's previous servers after revocation.
+            mcpServers,
             ...systemPromptParam(request.instructions, request.clearInstructions),
           },
           'session/resume',
+          request.signal,
         )
         return this.registerSession(sessionId, request.sink, {
           modes: response.modes ?? null,
@@ -436,6 +438,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
             ...systemPromptParam(request.instructions, request.clearInstructions),
           },
           'session/load',
+          request.signal,
         )
         const negotiated = this.negotiatedFor(response ?? {})
         session.applySessionResponse({

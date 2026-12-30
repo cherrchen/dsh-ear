@@ -8,7 +8,7 @@ import type {
   TurnId,
 } from '@dsh-ear/contracts'
 import { brandId } from '@dsh-ear/contracts'
-import { applyHarnessSelection } from '../agent/harness-selection.ts'
+import { applyHarnessSelection, HarnessSelectionSupport } from '../agent/harness-selection.ts'
 
 // DSH also uses the user role for runtime context, skills and time reminders.
 // Only relay task messages, browser input and source-free request input.
@@ -37,7 +37,7 @@ function taskPrompt(messages: GenerateOptions['messages']): string {
 export class SubagentRuntime {
   private readonly handles = new Map<
     string,
-    { provider: string; cwd: string; handle: Promise<RuntimeSessionHandle> }
+    { provider: string; cwd: string; handle: Promise<RuntimeSessionHandle>; support: HarnessSelectionSupport }
   >()
 
   async release(id: string): Promise<void> {
@@ -51,7 +51,7 @@ export class SubagentRuntime {
   }
 
   async *run(
-    api: ExternalAgentRuntimeApi,
+    api: Pick<ExternalAgentRuntimeApi, 'createSession'>,
     id: string,
     cwd: string,
     options: GenerateOptions,
@@ -69,6 +69,7 @@ export class SubagentRuntime {
       entry = {
         provider,
         cwd,
+        support: new HarnessSelectionSupport(),
         handle: api.createSession({
           agentId: brandId<AgentDefinitionId>(provider),
           cwd,
@@ -89,6 +90,10 @@ export class SubagentRuntime {
       // acknowledging the preceding cancellation. Don't reconfigure it yet.
       await Promise.race([runtime.whenIdle(), aborted.promise])
       signal?.throwIfAborted()
+      if (runtime.snapshot().state === 'detached') {
+        await Promise.race([runtime.attach(signal), aborted.promise])
+        signal?.throwIfAborted()
+      }
       await Promise.race([
         applyHarnessSelection(
           runtime,
@@ -97,11 +102,13 @@ export class SubagentRuntime {
             model: options.model,
             ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
           },
-          signal ? { signal } : {},
+          { support: entry.support, ...(signal ? { signal } : {}) },
         ),
         aborted.promise,
       ])
       signal?.throwIfAborted()
+      if (runtime.snapshot().state !== 'idle')
+        throw new Error('External subagent disconnected before submission')
     } catch (error) {
       // Evict synchronously so a retry never inherits a cancelled launch.
       // A non-cooperative adapter can still return a handle after the abort.

@@ -106,6 +106,7 @@ export type ExternalAgentKey =
   | 'task.cancel'
   | 'task.raw'
   | 'task.starting'
+  | 'task.unknown'
   | 'task.running'
   | 'task.completed'
   | 'task.failed'
@@ -295,6 +296,7 @@ export const zh: Record<ExternalAgentKey, string> = {
   'task.cancel': '停止子智能体',
   'task.raw': '原始详情',
   'task.starting': '启动中',
+  'task.unknown': '状态未知',
   'task.running': '运行中',
   'task.completed': '已完成',
   'task.failed': '失败',
@@ -476,6 +478,7 @@ export const en: Record<ExternalAgentKey, string> = {
   'task.cancel': 'Stop subagent',
   'task.raw': 'Raw details',
   'task.starting': 'Starting',
+  'task.unknown': 'Status unknown',
   'task.running': 'Running',
   'task.completed': 'Completed',
   'task.failed': 'Failed',

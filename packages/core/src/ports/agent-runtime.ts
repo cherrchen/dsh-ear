@@ -95,7 +95,7 @@ export interface AgentSessionPort {
    */
   steer?(turnId: TurnId, item: InputItem): Promise<void>
   /** @throws RuntimeError `UNSUPPORTED` or `INVALID_INPUT`. */
-  setConfigOption(optionId: string, value: string): Promise<readonly ConfigOption[]>
+  setConfigOption(optionId: string, value: string, signal?: AbortSignal): Promise<readonly ConfigOption[]>
   /**
    * Replace the host tool endpoints of the live native session. Present only
    * when the harness supports live injection.

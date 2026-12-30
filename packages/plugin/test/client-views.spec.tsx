@@ -540,3 +540,17 @@ describe('DSH delegation rows', () => {
       expect(echo(patch)).not.toContain('data-subagent-task')
   })
 })
+
+it('does not report task completion on a successful start RPC without task state', () => {
+  const call = toolCall({
+    title: 'MCP dsh-ear_native-subagents__dsh_subagent_start',
+    kind: 'other',
+    status: 'completed',
+    rawInput: { description: 'Check files' },
+    content: [{ type: 'content', content: { type: 'text', text: 'Task accepted' } }],
+  })
+  const html = render(ExternalToolView, viewProps({ call, time: 1 }))
+  expect(html).toContain('data-task-state="unknown"')
+  expect(html).toContain(zh['task.unknown'])
+  expect(html).not.toContain(zh['task.completed'])
+})

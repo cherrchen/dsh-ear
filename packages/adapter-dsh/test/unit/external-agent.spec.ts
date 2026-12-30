@@ -1078,6 +1078,19 @@ describe('ExternalAgent model routing (Phase B)', () => {
     await flush(6)
   })
 
+  it('does not submit the first turn if the initial selection is still unconfirmed', async () => {
+    const { agent, runtime, appended } = modelHarness({
+      modelSelection: { provider: 'def-1', model: 'smart' },
+    })
+    runtime.setConfigOption = async () => runtime.configOptions()
+    agent.followup(textMessage('go'))
+    await agent.whenIdle()
+    expect(runtime.submits).toHaveLength(0)
+    expect(turnEnds(appended)).toMatchObject([
+      { reason: { kind: 'error', error: { code: 'INVALID_STATE' } } },
+    ])
+  })
+
   it('a rejected deferred pick fails the submit turn closed exactly once', async () => {
     const { appended, runtime, agent } = modelHarness({ configOptions: [] })
     agent.model.select({ provider: 'def-1', model: 'smart' })
@@ -1145,18 +1158,74 @@ describe('ExternalAgent model routing (Phase B)', () => {
     expect(() => agent.model.select({ provider: 'def-1', model: 'smart' })).toThrow(/disposed/)
   })
 
+  it('records the settings dialog model and effort and ignores unrelated options', async () => {
+    const { agent, runtime, appended } = modelHarness({
+      configOptions: [...MODEL_CONFIG, ...EFFORT_CONFIG, { id: 'mode', currentValue: 'normal', values: [] }],
+    })
+    await Promise.all([
+      agent.setConfigOption('model', 'smart'),
+      agent.setConfigOption('thought_level', 'high'),
+    ])
+    await agent.setConfigOption('mode', 'plan')
+    const expected = { provider: 'def-1', model: 'smart', reasoningEffort: 'high' }
+    expect(agent.model.current()).toEqual(expected)
+    expect(appended.filter(([type]) => type === 'model/selection').map((entry) => entry[1])).toEqual([
+      { ...expected, reasoningEffort: 'low' },
+      expected,
+    ])
+    runtime.configOptionsValue = [...MODEL_CONFIG, ...EFFORT_CONFIG]
+    await runtime.detach()
+    agent.followup(textMessage('go'))
+    await flush(6)
+    expect(runtime.configSet.slice(-2)).toEqual([
+      { optionId: 'model', value: 'smart' },
+      { optionId: 'thought_level', value: 'high' },
+    ])
+    expect(runtime.submits).toHaveLength(1)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await agent.whenIdle()
+  })
+
+  it('never lets a late settings reply overwrite the newer picker change', async () => {
+    const { agent, runtime } = modelHarness()
+    const settings = agent.setConfigOption('model', 'smart')
+    agent.model.select({ provider: 'def-1', model: 'fast' })
+    await settings
+    await flush()
+    expect(agent.model.current()?.model).toBe('fast')
+    expect(runtime.configOptions()[0]?.currentValue).toBe('fast')
+  })
+
+  it('rejects an ignored settings write without poisoning the next one', async () => {
+    const { agent, runtime } = modelHarness()
+    const write = runtime.setConfigOption
+    runtime.setConfigOption = async () => runtime.configOptions()
+    await expect(agent.setConfigOption('model', 'smart')).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    expect(agent.model.current()).toBeUndefined()
+    runtime.setConfigOption = write
+    await agent.setConfigOption('model', 'smart')
+    expect(agent.model.current()?.model).toBe('smart')
+  })
+
+  it('does not invent a model on effort-only harnesses', async () => {
+    const { agent } = modelHarness({ configOptions: EFFORT_CONFIG })
+    await agent.setConfigOption('thought_level', 'high')
+    expect(agent.model.current()).toBeUndefined()
+  })
+
   it('serializes config writes and holds the submit until the pending write lands', async () => {
     const { runtime, agent } = modelHarness({ configOptions: [...MODEL_CONFIG, ...EFFORT_CONFIG] })
     const order: string[] = []
+    const write = runtime.setConfigOption.bind(runtime)
     let releaseModel: (() => void) | undefined
     runtime.setConfigOption = (async (optionId: string, value: string) => {
       order.push(`write:${optionId}=${value}`)
       if (optionId === 'model') {
         await new Promise<void>((resolve) => (releaseModel = resolve))
       }
-      runtime.configSet.push({ optionId, value })
+      const refreshed = await write(optionId, value)
       order.push(`written:${optionId}=${value}`)
-      return runtime.configOptionsValue
+      return refreshed
     }) as never
 
     agent.model.select({ provider: 'def-1', model: 'smart', reasoningEffort: 'high' as never })
@@ -1204,13 +1273,18 @@ describe('ExternalAgent model routing (Phase B)', () => {
     agent.followup(textMessage('go'))
     await flush()
     agent.cancel({ kind: 'user' })
-    release?.()
+    // Stop must close the host turn even when the unrelated picker write
+    // has not replied. Its eventual reply must never submit the stopped input.
+    try {
+      await flush(8)
+      expect(turnEnds(appended).at(-1)?.reason).toEqual({ kind: 'aborted', reason: { kind: 'user' } })
+      expect(agent.status).toBe('idle')
+    } finally {
+      release?.()
+    }
     await flush(8)
-
-    // The prompt never left the runtime queue; the turn closed aborted.
+    expect(turnEnds(appended)).toHaveLength(1)
     expect(runtime.submits).toHaveLength(0)
-    const ends = turnEnds(appended)
-    expect(ends.at(-1)?.reason).toEqual({ kind: 'aborted', reason: { kind: 'user' } })
   })
 
   it('a failed config write rolls back inside the submit wait', async () => {

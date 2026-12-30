@@ -27,11 +27,12 @@ import type {
 } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEventInput, TurnEndCancelCause, TurnEndReason } from '@deepseek-ai/dsh-session'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
 import type { Scope, ScopeKey } from '@deepseek-ai/dsh-scope'
 import { isRuntimeError, RuntimeError, unsupported } from '@dsh-ear/contracts'
 import type {
+  ConfigOption,
   InputContent,
   RuntimeEventEnvelope,
   RuntimeSessionHandle,
@@ -44,7 +45,12 @@ import { ExternalAgentApprovals } from './approvals.ts'
 import { ExternalInbox } from './inbox.ts'
 import type { InboxProjectionState } from './inbox.ts'
 import { createExternalModel, EXTERNAL_MODEL_PROVIDER } from './model.ts'
-import { applyHarnessSelection, effortOptionOf, modelOptionOf } from './harness-selection.ts'
+import {
+  applyHarnessSelection,
+  effortOptionOf,
+  HarnessSelectionSupport,
+  modelOptionOf,
+} from './harness-selection.ts'
 import { userMessageToInput } from './content.ts'
 import { cancelCauseFor, turnEndReasonFor } from './outcomes.ts'
 
@@ -70,6 +76,7 @@ export interface ExternalAgentDeps {
    * announced; exposed here so `model.current()` is correct immediately.
    */
   readonly modelSelection?: ModelSelection
+  readonly selectionSupport?: HarnessSelectionSupport
   /**
    * Declared virtual model ids for this session's runtime, when the runtime
    * configuration declares any. `undefined` means "no declaration"; the
@@ -143,7 +150,8 @@ export class ExternalAgent implements Agent {
   private phase: 'idle' | 'running' = 'idle'
   private nextTurnNumber: number
   private driver: Promise<void> | undefined
-  private pendingToolSetup: (() => Promise<void>) | undefined
+  private pendingToolSetup: ((signal: AbortSignal) => Promise<void>) | undefined
+  private preparing: AbortController | undefined
   private maintenance:
     | { readonly promise: Promise<unknown>; readonly settled: Promise<void>; readonly abort: AbortController }
     | undefined
@@ -157,10 +165,8 @@ export class ExternalAgent implements Agent {
    * attach has advertised them.
    */
   private selectionApplyPending = false
-  // A fixed-model harness may never expose options. Losing a previously
-  // advertised option on reconnect, however, leaves the selection unconfirmed.
-  private modelWasConfigurable: boolean
-  private effortWasConfigurable: boolean
+  private readonly selectionSupport: HarnessSelectionSupport
+  private pickerRevision = 0
   /**
    * The last selection the harness actually accepted (durable starting point:
    * `deps.modelSelection`). Rollbacks restore this, never the pick a chained
@@ -204,11 +210,15 @@ export class ExternalAgent implements Agent {
       provider: EXTERNAL_MODEL_PROVIDER,
       model: deps.agentDefinitionId,
     })
-    const options = deps.runtime.configOptions()
-    this.modelWasConfigurable = modelOptionOf(options) !== undefined
-    this.effortWasConfigurable = effortOptionOf(options) !== undefined
+    this.selectionSupport = deps.selectionSupport ?? new HarnessSelectionSupport()
+    const advertised = deps.runtime.configOptions()
+    this.selectionSupport.observe(advertised)
     this.selection = deps.modelSelection
-    this.appliedSelection = deps.modelSelection
+    // Creation can publish a session even when the initial write failed.
+    // Require confirmation before sending the first prompt in that case.
+    this.selectionApplyPending =
+      !!this.selection && !this.selectionSupport.matches(advertised, this.selection)
+    this.appliedSelection = this.selectionApplyPending ? undefined : this.selection
     this.model = createExternalModel({
       providerId: deps.agentDefinitionId,
       current: () => this.selection,
@@ -375,6 +385,7 @@ export class ExternalAgent implements Agent {
     // this cause.
     if (this.activeTurn !== undefined && this.pendingCancelCause === undefined) {
       this.pendingCancelCause = cancelCauseFor(cause)
+      this.preparing?.abort()
     }
     const state = this.deps.runtime.snapshot().state
     if (state === 'running' || state === 'starting') {
@@ -392,7 +403,7 @@ export class ExternalAgent implements Agent {
   }
 
   /** Replace or cancel the setup reserved for the next actual submission. */
-  deferToolSetup(setup: (() => Promise<void>) | undefined): void {
+  deferToolSetup(setup: ((signal: AbortSignal) => Promise<void>) | undefined): void {
     this.pendingToolSetup = setup
   }
 
@@ -483,6 +494,48 @@ export class ExternalAgent implements Agent {
     if (failure) throw new RuntimeError(failure.code, failure.message)
   }
 
+  /** Serialize explicit settings writes with picker changes. Attach snapshots
+   * alone must never overwrite a user's pick with the harness default. */
+  setConfigOption(optionId: string, value: string): Promise<readonly ConfigOption[]> {
+    const revision = this.pickerRevision
+    const write = this.configWrites.then(async () => {
+      this.assertAlive()
+      const runtime = this.deps.runtime
+      const before = runtime.configOptions()
+      const changesSelection =
+        modelOptionOf(before)?.id === optionId || effortOptionOf(before)?.id === optionId
+      const options = await runtime.setConfigOption(optionId, value)
+      if (!changesSelection) return options
+      const model = modelOptionOf(options)?.currentValue ?? this.selection?.model
+      const effort = effortOptionOf(options)?.currentValue
+      if (options.find((option) => option.id === optionId)?.currentValue !== value)
+        throw new RuntimeError('INVALID_STATE', 'Harness did not confirm the requested setting')
+      // A fixed-model harness may expose only an effort control.
+      if (!model) return options
+      const selection: ModelSelection = {
+        provider: this.deps.agentDefinitionId,
+        model,
+        ...(effort ? { reasoningEffort: ReasoningEffortId(effort) } : {}),
+      }
+      this.selectionSupport.confirm(options, selection)
+      // A newer picker change is already in the log. Keep the acknowledged
+      // value as its rollback target without overwriting the newer pick.
+      this.appliedSelection = selection
+      if (revision === this.pickerRevision) {
+        this.session.append([['model/selection', selection]])
+        this.selection = selection
+        this.selectionApplyPending = false
+        this.configUncertain = false
+      }
+      return options
+    })
+    this.configWrites = write.then(
+      () => {},
+      () => {},
+    )
+    return write
+  }
+
   /**
    * Record a same-runtime model switch: append the durable `model/selection`
    * (the native picker's projection reads it), then apply the harness config
@@ -503,6 +556,7 @@ export class ExternalAgent implements Agent {
       return
     }
     this.session.append([['model/selection', selection]])
+    this.pickerRevision++
     this.selection = selection
     this.selectionApplyPending = false
     // The apply plus its outcome handling live INSIDE the awaited tail: a
@@ -689,6 +743,8 @@ export class ExternalAgent implements Agent {
     this.session.append([['turn/start', { turn }]])
     const claimed = this.inboxImpl.claim('next-turn', turn)
     this.activeTurn = turn
+    this.preparing = new AbortController()
+    const { signal } = this.preparing
     this.pendingCancelCause = undefined
     let stepOpen = false
     const returnClaimsBeforeStepClose = (): void => {
@@ -723,7 +779,15 @@ export class ExternalAgent implements Agent {
       try {
         // A same-harness config write in flight must land before the prompt:
         // the tail is already settled-or-swallowed so this never throws.
-        await this.configWrites
+        // The user's configuration write outlives this turn. Stop only
+        // releases this waiter. Future turns still join the same write tail.
+        if (!signal.aborted) {
+          const stopped = Promise.withResolvers<void>()
+          const stop = () => stopped.resolve()
+          signal.addEventListener('abort', stop, { once: true })
+          await Promise.race([this.configWrites, stopped.promise])
+          signal.removeEventListener('abort', stop)
+        }
         // A cancel that landed while the tail was pending never reaches the
         // harness: close the claimed host turn as aborted with its cause.
         if (this.pendingCancelCause !== undefined) {
@@ -760,7 +824,7 @@ export class ExternalAgent implements Agent {
         // this turn once, without requeueing or silently omitting tools.
         const setup = this.pendingToolSetup
         if (setup !== undefined) {
-          await setup()
+          await setup(signal)
           if (this.pendingToolSetup === setup) this.pendingToolSetup = undefined
           if (this.pendingCancelCause !== undefined || this.disposing) {
             await close({ kind: 'aborted', reason: this.takeCancelCause() ?? { kind: 'user' } })
@@ -772,11 +836,11 @@ export class ExternalAgent implements Agent {
         // A queued receipt during lazy attach is not a running turn, so Stop
         // with keepInbox would otherwise leave this very prompt in the queue.
         if (runtime.snapshot().state === 'detached') {
-          await runtime.attach()
+          await runtime.attach(signal)
           this.selectionApplyPending = this.selection !== undefined
         }
         if (this.selectionApplyPending && !this.pendingCancelCause && !this.disposing) {
-          await this.applyPendingSelection()
+          await this.applyPendingSelection(signal)
         }
         if (this.pendingCancelCause !== undefined || this.disposing) {
           await close({ kind: 'aborted', reason: this.takeCancelCause() ?? { kind: 'user' } })
@@ -786,6 +850,7 @@ export class ExternalAgent implements Agent {
           throw new RuntimeError('INVALID_STATE', 'Runtime model selection is unconfirmed')
         if (runtime.snapshot().state !== 'idle')
           throw new RuntimeError('INVALID_STATE', 'Runtime disconnected before submission')
+        this.preparing = undefined
         const receipt = await runtime.submit(input, { mode: 'queue' })
         receiptTurnId = receipt.turnId
         // A cancel can race the submit receipt. A repeated cancel of an
@@ -799,7 +864,8 @@ export class ExternalAgent implements Agent {
         }
       } catch (error: unknown) {
         returnClaimsBeforeStepClose()
-        await close(errorToReason(error))
+        const cause = this.takeCancelCause()
+        await close(cause ? { kind: 'aborted', reason: cause } : errorToReason(error))
         return
       }
       const outcome = await this.awaitRuntimeTurnEnd(receiptTurnId)
@@ -817,6 +883,7 @@ export class ExternalAgent implements Agent {
       }
       throw error
     } finally {
+      this.preparing = undefined
       this.activeTurn = undefined
     }
   }
@@ -826,28 +893,22 @@ export class ExternalAgent implements Agent {
    * The attach performed for this submit has advertised its options by now;
    * a harness that still advertises none leaves the flag set for the next try.
    */
-  private async applyPendingSelection(): Promise<void> {
+  private async applyPendingSelection(signal: AbortSignal): Promise<void> {
     const selection = this.selection
     if (selection === undefined) return
     try {
-      const match = await applyHarnessSelection(this.deps.runtime, selection, { waitMs: 2_000 })
-      const options = this.deps.runtime.configOptions()
-      const model = modelOptionOf(options)
-      const effort = effortOptionOf(options)
-      if (
-        ((this.modelWasConfigurable || model) && model?.currentValue !== selection.model) ||
-        (selection.reasoningEffort !== undefined &&
-          (this.effortWasConfigurable || effort) &&
-          effort?.currentValue !== selection.reasoningEffort)
-      ) {
-        throw new RuntimeError('INVALID_STATE', 'Harness did not confirm the restored model or effort')
-      }
+      const match = await applyHarnessSelection(this.deps.runtime, selection, {
+        waitMs: 2_000,
+        signal,
+        support: this.selectionSupport,
+      })
       if (match !== 'unavailable') {
         this.selectionApplyPending = false
         this.appliedSelection = selection
         this.configUncertain = false
       }
     } catch (error: unknown) {
+      signal.throwIfAborted()
       this.deps.hostCtx.logger.warn(
         `external agent "${this.id}": applying the pending model selection failed: ${String(error)}`,
       )
@@ -955,8 +1016,7 @@ export class ExternalAgent implements Agent {
     const event = envelope.event
     if (envelope.replay !== true) {
       if (event.type === 'config.updated') {
-        this.modelWasConfigurable ||= modelOptionOf(event.options) !== undefined
-        this.effortWasConfigurable ||= effortOptionOf(event.options) !== undefined
+        this.selectionSupport.observe(event.options)
       }
       if (event.type === 'permission.requested') this.approvals.offer(event.request)
       else if (event.type === 'permission.resolved') this.approvals.onResolved(event.requestId)

@@ -97,6 +97,7 @@ export class DshIntegrationService extends Service {
   private readonly live = new Map<SessionId, LiveExternalAgent>()
   // A revoked connection can still carry delegation instructions until refreshed.
   private readonly pendingDelegationRemoval = new WeakSet<LiveExternalAgent>()
+  private readonly delegationWrites = new WeakMap<LiveExternalAgent, Promise<unknown>>()
   private readonly resuming = new Map<SessionId, Promise<LiveExternalAgent>>()
   private readonly creating = new Set<Promise<LiveExternalAgent>>()
   private readonly workspaceAttachAttempted = new Set<SessionId>()
@@ -472,6 +473,27 @@ export class DshIntegrationService extends Service {
         details: { sessionId },
       })
     }
+    // Start the first operation synchronously to reserve maintenance or
+    // revoke immediately. Later requests must see the preceding ledger write,
+    // even when that operation failed or the caller did not await it.
+    const previous = this.delegationWrites.get(live)
+    const apply = () => this.updateDelegation(live, delegation, enabled)
+    const write = previous ? previous.then(apply, apply) : apply()
+    this.delegationWrites.set(live, write)
+    try {
+      return await write
+    } finally {
+      if (this.delegationWrites.get(live) === write) this.delegationWrites.delete(live)
+    }
+  }
+
+  private async updateDelegation(
+    live: LiveExternalAgent,
+    delegation: NativeSubagentDelegation,
+    enabled: boolean,
+  ): Promise<{ enabled: boolean; exposure: string }> {
+    const sessionId = live.session.id
+    if (this.live.get(sessionId) !== live) throw new RuntimeError('NOT_FOUND', 'Session is no longer live')
     const runtimeSessionId = sessionId as unknown as RuntimeSessionId
     if (!enabled) {
       // Repeated off requests must preserve a pending connection refresh.
@@ -483,8 +505,8 @@ export class DshIntegrationService extends Service {
       // the negotiated connection before the next submission.
       live.agent.deferToolSetup(
         this.pendingDelegationRemoval.has(live)
-          ? async () => {
-              await this.refreshDelegation(live, blank, false)
+          ? async (signal) => {
+              await this.refreshDelegation(live, blank, false, signal)
               this.pendingDelegationRemoval.delete(live)
             }
           : undefined,
@@ -520,7 +542,7 @@ export class DshIntegrationService extends Service {
       transaction = live.agent.runMaintenance(async () => {
         if (history === 'blank') {
           await delegation.writeAccessRecord(live.session, true)
-          live.agent.deferToolSetup(async () => {
+          live.agent.deferToolSetup(async (signal) => {
             if (!delegation.ledgerFor(live.session).enabled) return
             await delegation.attachAndGrant(runtimeSessionId)
             try {
@@ -529,7 +551,7 @@ export class DshIntegrationService extends Service {
                 await delegation.revokeAndDetach(runtimeSessionId)
                 return
               }
-              await this.refreshDelegation(live, true, true)
+              await this.refreshDelegation(live, true, true, signal)
               this.pendingDelegationRemoval.delete(live)
             } catch (error) {
               await delegation.revokeAndDetach(runtimeSessionId).catch(() => {})
@@ -563,11 +585,17 @@ export class DshIntegrationService extends Service {
 
   // An ACP child can be announced before session/new completes. Such a
   // parent has no DSH turns yet but its native identity must be preserved.
-  private async refreshDelegation(live: LiveExternalAgent, blank: boolean, enabled: boolean): Promise<void> {
+  private async refreshDelegation(
+    live: LiveExternalAgent,
+    blank: boolean,
+    enabled: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
+    signal.throwIfAborted()
     const snapshot = live.runtime.snapshot()
     if (snapshot.state === 'detached') return
     if (blank && snapshot.canRefreshBlankSession) {
-      await live.runtime.refreshBlankSession(enabled ? undefined : { allowEmpty: true })
+      await live.runtime.refreshBlankSession({ signal, allowEmpty: !enabled })
     } else if (snapshot.binding.resumeStrategy !== 'none') {
       await live.runtime.detach()
     } else if (enabled) {

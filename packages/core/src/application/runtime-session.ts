@@ -336,7 +336,11 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     return turn
   }
 
-  async setConfigOption(optionId: string, value: string): Promise<readonly ConfigOption[]> {
+  async setConfigOption(
+    optionId: string,
+    value: string,
+    signal?: AbortSignal,
+  ): Promise<readonly ConfigOption[]> {
     this.assertUsable()
     const native = this.nativeSession
     if (native === undefined || !isAttachedState(this.sessionState)) {
@@ -347,7 +351,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     if (capability.supported === false) {
       throw unsupported('session.setConfigOption', capability.reason)
     }
-    const options = await native.setConfigOption(optionId, value)
+    signal?.throwIfAborted()
+    const options = await native.setConfigOption(optionId, value, signal)
     if (this.nativeSession !== native || !isAttachedState(this.sessionState)) {
       throw this.invalidState('session detached while updating configuration')
     }
@@ -372,9 +377,10 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   // ------------------------------------------------------------------
 
   /** Attach now (used by eager `resumeSession`); resolves once `idle` or throws. */
-  async attach(): Promise<void> {
+  async attach(signal?: AbortSignal): Promise<void> {
     this.assertServiceAlive()
-    await this.ensureAttached()
+    signal?.throwIfAborted()
+    await this.ensureAttached(signal)
   }
 
   private canRefreshBlankSession(): boolean {
@@ -384,7 +390,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   // A zero-turn ACP session may not exist in the harness's load store.
   // Stage session/new on a separate connection so a failed launch, option
   // replay or binding CAS leaves the original blank session usable.
-  async refreshBlankSession(options?: { allowEmpty?: boolean }): Promise<void> {
+  async refreshBlankSession(options?: { allowEmpty?: boolean; signal?: AbortSignal }): Promise<void> {
     await this.serialized(async () => {
       this.assertAcceptingWork()
       if (!this.canRefreshBlankSession()) {
@@ -392,16 +398,17 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       }
       this.refreshing = true
       try {
-        await this.replaceBlankNative(options?.allowEmpty === true)
+        await this.replaceBlankNative(options?.allowEmpty === true, options?.signal)
       } finally {
         this.refreshing = false
       }
     })
   }
 
-  private async replaceBlankNative(allowEmpty: boolean): Promise<void> {
+  private async replaceBlankNative(allowEmpty: boolean, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
     const options = this.advertisedConfigOptions
-    const connection = await this.runtime.connect(this.definition, this.deps.host)
+    const connection = await this.runtime.connect(this.definition, this.deps.host, signal)
     let lost = false
     const unsubscribe = connection.onClosed((failure) => {
       lost = true
@@ -409,6 +416,12 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     })
     let publish: EndpointPublish | undefined
     let native: AgentSessionPort | undefined
+    // session/new can publish children before it returns. Preserve their
+    // ordering and replay flags, but never publish a rolled-back session.
+    const sink = this.connectionSink(connection)
+    const staged: Parameters<SessionEventSink['emit']>[] = []
+    let staging = true
+    let overflow = false
     try {
       this.assertInstructionsNegotiated(connection.capabilities)
       publish = await this.prepareEndpointForAttach(connection.capabilities)
@@ -422,15 +435,32 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         cwd: this.binding.cwd,
         toolEndpoints: publish.endpoints,
         ...prompt,
-        sink: this.connectionSink(connection),
+        ...(signal ? { signal } : {}),
+        sink: {
+          ...sink,
+          emit: (...args) => {
+            if (!staging) sink.emit(...args)
+            else if (staged.length < 1024) staged.push(args)
+            else overflow = true
+          },
+        },
       })
       let current = native.configOptions
       for (const option of options) {
         if (current.find((item) => item.id === option.id)?.currentValue !== option.currentValue) {
-          current = await native.setConfigOption(option.id, option.currentValue)
+          current = await native.setConfigOption(option.id, option.currentValue, signal)
         }
       }
+      signal?.throwIfAborted()
       if (lost) throw this.lostAttachError()
+      if (overflow) throw new RuntimeError('RUNTIME_FAILED', 'session event buffer overflow during refresh')
+      if (this.children.size) throw this.invalidState('a child was announced during session refresh')
+      if (
+        options.some(
+          (option) => current.find((item) => item.id === option.id)?.currentValue !== option.currentValue,
+        )
+      )
+        throw this.invalidState('replacement session did not confirm its configuration')
       this.assertAcceptingWork()
       await this.persistBinding({
         externalSessionId: native.externalSessionId,
@@ -447,11 +477,15 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     await this.teardownConnection({ closeNative: true })
     this.connection = connection
     this.unsubscribeClosed = unsubscribe
-    this.adoptSession(native, publish)
-    if (lost) {
+    staging = false
+    if (lost || overflow) {
+      this.adoptSession(native, publish)
       this.handleConnectionClosed(undefined)
       throw this.lostAttachError()
     }
+    for (const args of staged) sink.emit(...args)
+    staged.length = 0
+    this.adoptSession(native, publish)
     this.setState('idle')
   }
 
@@ -611,12 +645,12 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   // Attach paths
   // ------------------------------------------------------------------
 
-  private ensureAttached(): Promise<void> {
+  private ensureAttached(signal?: AbortSignal): Promise<void> {
     this.assertAcceptingWork()
     if (!this.detaching && isAttachedState(this.sessionState)) return Promise.resolve()
     this.assertServiceAlive()
     if (this.attachPromise !== undefined) return this.attachPromise
-    const promise = this.serialized(() => this.attachGuarded())
+    const promise = this.serialized(() => this.attachGuarded(signal))
     this.attachPromise = promise
     const clear = (): void => {
       if (this.attachPromise === promise) this.attachPromise = undefined
@@ -625,7 +659,8 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     return promise
   }
 
-  private async attachGuarded(): Promise<void> {
+  private async attachGuarded(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
     this.assertAcceptingWork()
     this.assertUsable()
     if (isAttachedState(this.sessionState)) return
@@ -656,7 +691,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       this.setState('failed', this.failure)
       throw error
     }
-    await this.resumeNative()
+    await this.resumeNative(signal)
   }
 
   private async createNative(request: CreateSessionRequest): Promise<void> {
@@ -721,11 +756,11 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     }
   }
 
-  private async resumeNative(): Promise<void> {
+  private async resumeNative(signal?: AbortSignal): Promise<void> {
     this.setState('starting')
     let publish: EndpointPublish | undefined
     try {
-      const connection = await this.runtime.connect(this.definition, this.deps.host)
+      const connection = await this.runtime.connect(this.definition, this.deps.host, signal)
       this.connection = connection
       this.unsubscribeClosed = connection.onClosed((failure) => {
         if (this.connection === connection) this.handleConnectionClosed(failure)
@@ -756,6 +791,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         toolEndpoints: publish.endpoints,
         ...prompt,
         ...(clear ? { clearInstructions: true } : {}),
+        ...(signal ? { signal } : {}),
         sink: this.connectionSink(connection),
       })
       if (this.connection !== connection) await this.rejectLostAttach(native)

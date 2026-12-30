@@ -17,7 +17,11 @@
  *   grandchild     – spawns a detached-ish child that also ignores SIGTERM
  *   auth           – session/new fails with auth_required (-32000)
  *   resume         – advertises + implements session/resume
- *   gate-resume    – pause session/resume until the test releases it
+ *   retain-servers – record the saved server count when resume omits mcpServers
+ *   ignore-write   – acknowledge config writes with the original values
+ *   defaults-on-resume – resume without advertising the former config options
+ *   second-child   – announce a child only on the second session/new
+ *   gate-resume    – pause session/resume or session/load until the test releases it
  *   load           – advertises loadSession + implements session/load w/ replay
  *   legacy         – neither resume nor load (resumeStrategy 'none')
  *   not-found      – resume/load always answer session-not-found (-32002)
@@ -337,8 +341,7 @@ async function disconnectMcpSession(sessionId) {
 /**
  * (Re)connect the session's MCP servers. `servers === undefined` means the
  * session call carried no mcpServers field at all — the previously connected
- * set is kept (ACP omits the field rather than sending an empty list on
- * resume). An explicit array — even empty — replaces the set.
+ * set is kept. An explicit array — even empty — replaces the set.
  */
 async function syncMcpServers(sessionId, servers) {
   if (!has('mcp')) return
@@ -421,7 +424,7 @@ app
     sessions.set(sessionId, { history: [], mcpServers: params.mcpServers, ...sessionConfig() })
     rememberInstructions(sessionId, params)
     await syncMcpServers(sessionId, params.mcpServers)
-    if (has('early-child')) {
+    if (has('early-child') || (has('second-child') && sessionCounter > 1)) {
       await client.notify(methods.client.session.update, {
         sessionId,
         update: {
@@ -458,6 +461,10 @@ app
     if (has('not-found') || !sessions.has(params.sessionId)) {
       throw RequestError.sessionNotFound(params.sessionId)
     }
+    if (has('retain-servers')) {
+      const kept = params.mcpServers ?? sessions.get(params.sessionId).mcpServers ?? []
+      mcpLog('retained-servers', { count: kept.length, omitted: params.mcpServers == null })
+    }
     rememberInstructions(params.sessionId, params)
     if (has('early-update')) {
       await client.notify(methods.client.session.update, {
@@ -469,9 +476,11 @@ app
       })
     }
     await syncMcpServers(params.sessionId, params.mcpServers)
+    if (has('defaults-on-resume')) return {}
     return sessionConfig()
   })
   .onRequest(methods.agent.session.load, async ({ params, client }) => {
+    if (has('gate-resume')) await waitForRelease('session/load')
     requireInstructions(params)
     if (has('instructions')) mcpLog('instructions', { sessionId: params.sessionId, method: 'load' })
     const record = sessions.get(params.sessionId)
@@ -526,7 +535,8 @@ app
     if (record?.configOptions) {
       for (const option of record.configOptions) {
         if (option.id === params.configId) {
-          option.currentValue = params.value
+          if (has('ignore-write')) mcpLog('ignored-write', { optionId: option.id, value: params.value })
+          else option.currentValue = params.value
         }
       }
       persist()
