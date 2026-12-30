@@ -10,8 +10,8 @@
  *    values stay on the Host; the Remote face only exposes env KEY names.
  * 2. **Virtual model routes** — every enabled runtime with declared models is
  *    registered through `ctx.llm.registerAdapter`, so the NATIVE model picker
- *    lists `<runtime-id>/<model>`. The adapter never streams (fail closed):
- *    the virtual provider is a routing label, not an inference endpoint.
+ *    lists `<runtime-id>/<model>`. Only live DSH spawn children can stream
+ *    through the adapter.
  * 3. **Session promotion** — when a native blank Session records a virtual
  *    `model/selection`, this service creates an ExternalAgent session in the
  *    same cwd/workspace and marks the native Session with a durable promotion
@@ -174,12 +174,22 @@ export class ExternalAgentNativeService extends Service {
       !session.header.parentSession
     )
       return
-    if (
-      this.hostCtx.agents.get(session.id)?.session !== session ||
-      !session.ownEvents().some((event) => String(event.type) === 'subagent/descriptor')
+    if (this.hostCtx.agents.get(session.id)?.session !== session) return
+    const events = session.ownEvents()
+    if (!events.some((event) => String(event.type) === 'subagent/descriptor')) return
+    // A failed previous step may have no assistant response to delimit it.
+    // Match the current input IDs against the model-facing projection.
+    const step = events.findLastIndex((event) => event.type === 'step/start')
+    const inputs = new Set(
+      events.slice(step + 1).flatMap((event) => (event.type === 'user/message' ? [event.data.id] : [])),
     )
-      return
-    return this.children.run(this.hostCtx.externalAgentDsh.runtime, session.id, session.header.cwd, options)
+    const messages = options.messages.filter(
+      (message) => message.role === 'user' && (message.id === undefined || inputs.has(message.id)),
+    )
+    return this.children.run(this.hostCtx.externalAgentDsh.runtime, session.id, session.header.cwd, {
+      ...options,
+      messages,
+    })
   })
   /** Construction-time context; `this.ctx` inside a remotely called method can be the caller's shadow. */
   private readonly hostCtx: Context

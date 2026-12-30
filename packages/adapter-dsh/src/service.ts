@@ -95,6 +95,8 @@ export class DshIntegrationService extends Service {
   private inboxHandle: ProjectionHandle<InboxProjectionState> | undefined
   private externalRuntimeHandle: ProjectionHandle<ExternalAgentRuntimeProjection> | undefined
   private readonly live = new Map<SessionId, LiveExternalAgent>()
+  // A revoked connection can still carry delegation instructions until refreshed.
+  private readonly pendingDelegationRemoval = new WeakSet<LiveExternalAgent>()
   private readonly resuming = new Map<SessionId, Promise<LiveExternalAgent>>()
   private readonly creating = new Set<Promise<LiveExternalAgent>>()
   private readonly workspaceAttachAttempted = new Set<SessionId>()
@@ -475,16 +477,18 @@ export class DshIntegrationService extends Service {
       // Repeated off requests must preserve a pending connection refresh.
       if (!delegation.ledgerFor(live.session).enabled && !delegation.hasGrants(runtimeSessionId))
         return { enabled: false, exposure: 'detached' }
-      const exposed = delegation.hasGrants(runtimeSessionId)
+      if (delegation.hasGrants(runtimeSessionId)) this.pendingDelegationRemoval.add(live)
       const blank = this.turnHistory(live.session) === 'blank'
       // Revocation cannot edit an ACP prompt already in flight. Rebuild
       // the negotiated connection before the next submission.
       live.agent.deferToolSetup(
-        exposed
+        this.pendingDelegationRemoval.has(live)
           ? async () => {
-              if (live.runtime.snapshot().state === 'detached') return
-              if (blank) await live.runtime.refreshBlankSession({ allowEmpty: true })
-              else if (live.binding.resumeStrategy !== 'none') await live.runtime.detach()
+              if (live.runtime.snapshot().state !== 'detached') {
+                if (blank) await live.runtime.refreshBlankSession({ allowEmpty: true })
+                else if (live.binding.resumeStrategy !== 'none') await live.runtime.detach()
+              }
+              this.pendingDelegationRemoval.delete(live)
             }
           : undefined,
       )
@@ -525,6 +529,7 @@ export class DshIntegrationService extends Service {
                 return
               }
               await live.runtime.refreshBlankSession()
+              this.pendingDelegationRemoval.delete(live)
             } catch (error) {
               await delegation.revokeAndDetach(runtimeSessionId).catch(() => {})
               throw error
@@ -536,6 +541,7 @@ export class DshIntegrationService extends Service {
         try {
           await delegation.writeAccessRecord(live.session, true)
           await live.runtime.detach()
+          this.pendingDelegationRemoval.delete(live)
         } catch (error: unknown) {
           // Half-enabled is never a valid end state: the grant dies with the
           // transaction so ledger, grants and attachment never disagree.

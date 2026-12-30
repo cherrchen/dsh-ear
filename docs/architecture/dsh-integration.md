@@ -116,6 +116,8 @@
 
 原生和外部父会话共用 DSH spawn。原生子模型由宿主执行，显式选择虚拟模型时由 `native/subagent-runtime.ts` 在同一个 DSH 子会话下执行文本任务。该路径不做主会话跳转。
 
+虚拟子会话按最近一次 `step/start` 后的消息 ID 选取当前步骤输入，按顺序转交父会话的委派消息（`agent-message`）和用户追问（`user`）。运行时上下文、技能目录和时间提醒也使用 `user` 角色，因此必须根据消息来源区分。启动或配置模型时取消会立即停止等待，迟到的句柄会单独关闭，不影响后续重试。协议层行为见 [ACP 适配器](./acp-adapter.md#4-会话session)。
+
 设计与取舍见 [ADR-0015](../decisions/ADR-0015-native-subagent-delegation.md) 与 [ADR-0016](../decisions/ADR-0016-harness-owned-child-sessions.md)。
 
 ```text
@@ -138,7 +140,9 @@ Harness ─ACP 标准公告或已识别的委派工具─▶ adapter-acp ─▶ 
 
 创建时通过 [`prepareEvents`](./session-lifecycle.md#6-事件) 提前订阅。DSH 适配器按到达顺序暂存 `child-session.*` 与 `session.state`，父会话发布完成后同步交给投影器并切换到实时订阅。冷恢复从取得惰性句柄起暂存，等子会话崩溃修复结束再交接。每次发布最多暂存 1,024 条，超限会使本次发布失败并回滚，避免仅导入部分事件。
 
-**首条消息前启用委派**是 [ADR-0015 决策 3](../decisions/ADR-0015-native-subagent-delegation.md) 的补充。旧实现要求先完成一轮，因为部分 Harness 无法加载空会话。现在 `setNativeSubagents` 在 Agent 空闲维护期间检查回合记录。空白会话点击开关只写入委派选择，维护结束不唤醒驱动，避免误报 `running` 使 Hero 退出。首条有效输入进入 `step/start` 后、提交给 Harness 前才挂载并授权工具。此前关闭开关会取消待执行的准备工作。`refreshBlankSession` 用独立连接执行带 MCP 端点的 `session/new`，恢复当前配置，按修订号更新持久绑定，再释放旧连接。DSH 会话 ID 不变。准备失败时保留原连接并撤销授权，本轮报错且不自动重发，下一次提交可重试。已有回合的会话仍须成功完成至少一轮并支持恢复，不能用新会话覆盖历史。
+**首条消息前启用委派**是 [ADR-0015 决策 3](../decisions/ADR-0015-native-subagent-delegation.md) 的补充。部分 Harness 无法加载空会话，因此 `setNativeSubagents` 在 Agent 空闲维护期间检查回合记录。空白会话点击开关只写入委派选择，维护结束不唤醒驱动，避免误报 `running` 使 Hero 退出。首条有效输入进入 `step/start` 后、提交给 Harness 前才执行待处理的工具配置。
+
+如果创建时已启用委派，关闭开关会立即撤权，同时保留刷新连接的要求。首条消息前反复切换时，以最终选择决定是否挂载委派工具。即使授权已撤销，仍须刷新带有旧工具和提示词的连接。`refreshBlankSession` 用独立连接执行 `session/new`，恢复当前配置，按修订号更新持久绑定，再释放旧连接。DSH 会话 ID 不变。准备失败时保留原连接并撤销授权，本轮报错且不自动重发，下一次提交可重试。已有回合的会话仍须成功完成至少一轮并支持恢复才能启用委派，不能用新会话覆盖历史。
 
 父会话仅断开传输时保留委派账本。最终释放时，先清理原生子任务并停止 Agent，再撤销剩余授权、等待已排队的账本写入并释放内存。迟到的任务结果不能重建已释放的账本。
 

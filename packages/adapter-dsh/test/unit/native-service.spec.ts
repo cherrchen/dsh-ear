@@ -17,6 +17,7 @@ import {
   createFakeCordisContext,
   createFakeRuntimeHandle,
   createFakeSession,
+  textMessage,
   turnEndedEnvelope,
   flush,
 } from '../support/fakes.ts'
@@ -1167,13 +1168,15 @@ it('routes only a live, unseeded DSH child with a descriptor and releases its ru
   const createSession = vi.fn(async () => handle)
   Object.assign(h.external.runtime, { createSession })
   const { session } = fakeSession('child', { cwd: '/work' })
+  const earlier = textMessage('previous unsuccessful task')
+  const current = textMessage('new task')
   const request = () =>
     Array.fromAsync(
       adapter.stream({
         sessionId: session.id,
         provider: 'devin',
         model: 'swe-2',
-        messages: [{ role: 'user', content: [{ type: 'text', text: 'task' }] }],
+        messages: [earlier, current],
       }),
     )
   h.sessions.set(session.id, session)
@@ -1182,12 +1185,18 @@ it('routes only a live, unseeded DSH child with a descriptor and releases its ru
   Object.assign(session.header, { origin: 'subagent', parentSession: SessionId('parent') })
   await expect(request()).rejects.toMatchObject({ code: 'UNSUPPORTED' })
   session.inject('subagent/descriptor', {})
+  session.inject('step/start', { turn: 1, step: 1 })
+  session.inject('user/message', earlier)
+  session.inject('step/end', { turn: 1, step: 1 })
+  session.inject('step/start', { turn: 2, step: 1 })
+  session.inject('user/message', current)
   Object.assign(session.header, { isSeeded: true })
   await expect(request()).rejects.toMatchObject({ code: 'UNSUPPORTED' })
   expect(createSession).not.toHaveBeenCalled()
   Object.assign(session.header, { isSeeded: false })
   const result = request()
   await flush()
+  expect(handle.submits[0]?.content).toEqual([{ type: 'text', text: 'new task' }])
   turnEndedEnvelope(handle, 'rt-turn-1')
   expect((await result).at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
   for (const listener of h.host.listeners.get('session/disposed') ?? []) listener(session)

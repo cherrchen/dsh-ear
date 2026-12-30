@@ -40,6 +40,7 @@
 ## 4. 会话（`session/`）
 
 - 每个根 ACP `sessionId` 一个 `AgentSessionPort`（`AcpSession`）。
+- 创建期间，`initialize` 和 `session/new` 都将取消信号传给 SDK。取消时 SDK 发送 `$/cancel_request` 并停止等待响应，创建失败路径负责释放连接和进程。
 - `prompt(turn)` → `session/prompt`；`InputContent` → ACP ContentBlock（`protocol/content.ts`）。`turn.signal` abort → `session/cancel` 通知，然后等 agent 的 stopReason。
 - stopReason 映射：`end_turn`→completed、`cancelled`→cancelled、`refusal`→refused、`max_tokens`→max-tokens、`max_turn_requests`→max-turn-requests；JSON-RPC error → `{kind:'failed'}`（`PROTOCOL_ERROR`/`RUNTIME_FAILED`，auth → `AUTH_REQUIRED`）。
 - `setConfigOption` → `session/set_config_option`；agent 只提供 legacy `modes` 时暴露**一个**合成选项 `{id:'acp.mode', category:'mode'}`，底层走 `session/set_mode`（语义相同，见 `projection/config-options.ts`）。

@@ -194,10 +194,19 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
   readonly exitedFailure: Promise<RuntimeFailure>
   isClosed = false
 
-  async request<T>(method: string, params: unknown, operation: string): Promise<T> {
+  async request<T>(method: string, params: unknown, operation: string, signal?: AbortSignal): Promise<T> {
     const context: ErrorContext = { operation, authMethods: this.authMethods }
     try {
-      return (await this.ctx.request(method, params)) as T
+      return (await this.ctx.request(
+        method,
+        params,
+        signal === undefined
+          ? undefined
+          : {
+              cancellationSignal: signal,
+              stopWaitingOnCancel: true,
+            },
+      )) as T
     } catch (error) {
       throw await this.mapRequestError(error, context)
     }
@@ -371,6 +380,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
         methods.agent.session.new,
         { cwd: request.cwd, mcpServers, ...systemPromptParam(request.instructions) },
         'session/new',
+        request.signal,
       )
 
       return this.registerSession(response.sessionId, request.sink, {

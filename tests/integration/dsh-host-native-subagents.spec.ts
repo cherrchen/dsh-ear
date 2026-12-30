@@ -136,7 +136,7 @@ function agentYaml(id: string, tag: string, nativeSubagents: boolean): string {
     '        args:',
     `          - ${JSON.stringify(fixtureAgent)}`,
     '        env:',
-    '          FIXTURE_SCENARIO: "mcp,resume"',
+    '          FIXTURE_SCENARIO: "mcp,resume,log-prompt"',
     `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, `${tag}.sessions.json`))}`,
     `          FIXTURE_PIDFILE: ${JSON.stringify(join(home, `${tag}.pid`))}`,
     `          FIXTURE_MCP_LOG: ${JSON.stringify(mcpLogPath)}`,
@@ -627,7 +627,7 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
         ctx,
         state.onSession!,
         'virtual-start',
-        `mcp-call ${tools.start} {"description":"virtual child","prompt":"status please"}`,
+        `mcp-call ${tools.start} {"description":"virtual child","prompt":"inspect external task"}`,
       )
       const child = lastToolResult('dsh_subagent_start').json.id
       expect(child).toBeTruthy()
@@ -641,6 +641,7 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
         state: 'completed',
         output: expect.stringContaining('mcp-tools:none'),
       })
+      expect(mcpEvents('mcp-prompt').some(({ text }) => text?.endsWith('\ninspect external task'))).toBe(true)
     } finally {
       route.mockRestore()
     }
@@ -657,13 +658,18 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
       provider: 'spawn',
       label: 'external worker',
       parent,
-      prompt: [{ type: 'text', text: 'status please' }],
+      prompt: [{ type: 'text', text: 'inspect native task' }],
       signal: AbortSignal.timeout(30000),
       delivery: 'caller',
       agentOptions: { provider, model: 'plain' },
     })
     try {
       const result = await activation.result
+      if (provider === AGENT_OFF) {
+        const prompt = mcpEvents('mcp-prompt').at(-1)?.text
+        expect(prompt).toContain('inspect native task')
+        expect(prompt).not.toContain('<system-reminder>')
+      }
       expect(result.output, JSON.stringify(result)).toEqual(
         expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(expected) })]),
       )
@@ -701,15 +707,17 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     expect(mcpEvents('mcp-connect')).toHaveLength(before)
   }, 240_000)
 
-  it('removes the creation-time endpoint before first use even after repeated disable', async () => {
-    const ctx = hosts[0]!.ctx
-    const remote = externalRemote(ctx)
-    const { sessionId } = await remote.createExternalSession({ agentId: AGENT_ON, cwd: workdir }, sig())
-    await remote.setNativeSubagents({ sessionId, enabled: false }, sig())
-    await remote.setNativeSubagents({ sessionId, enabled: false }, sig())
-    const events = await promptAndWait(ctx, sessionId, 'blank-revoke', 'status please')
-    expect(outputText(events)).toContain('mcp-tools:none')
-  })
+  it.each([{ toggles: [false, false] }, { toggles: [false, true, false] }])(
+    'removes the creation-time endpoint before first use after $toggles',
+    async ({ toggles }) => {
+      const ctx = hosts[0]!.ctx
+      const remote = externalRemote(ctx)
+      const { sessionId } = await remote.createExternalSession({ agentId: AGENT_ON, cwd: workdir }, sig())
+      for (const enabled of toggles) await remote.setNativeSubagents({ sessionId, enabled }, sig())
+      const events = await promptAndWait(ctx, sessionId, 'blank-revoke', 'status please')
+      expect(outputText(events)).toContain('mcp-tools:none')
+    },
+  )
 
   it('enables delegation before the first message on a default-off session', async () => {
     const ctx = hosts[0]!.ctx

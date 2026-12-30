@@ -67,9 +67,11 @@ async function waitForOption(
   runtime: HarnessConfigRuntime,
   pick: (options: readonly ConfigOption[]) => ConfigOption | undefined,
   waitMs: number,
+  signal?: AbortSignal,
 ): Promise<ConfigOption | undefined> {
   const deadline = Date.now() + waitMs
   for (;;) {
+    signal?.throwIfAborted()
     const found = populatedOption(runtime.configOptions(), pick)
     if (found !== undefined) return found
     if (Date.now() >= deadline) return undefined
@@ -98,12 +100,13 @@ export type HarnessSelectionMatch =
 export async function applyHarnessSelection(
   runtime: HarnessConfigRuntime,
   selection: ModelSelection,
-  options: { readonly waitMs?: number } = {},
+  options: { readonly waitMs?: number; readonly signal?: AbortSignal } = {},
 ): Promise<HarnessSelectionMatch> {
   const waitMs = options.waitMs ?? DEFAULT_OPTION_WAIT_MS
   if (runtime.configOptions().length === 0) return 'unavailable'
   let applied = false
-  const modelOption = await waitForOption(runtime, modelOptionOf, waitMs)
+  const modelOption = await waitForOption(runtime, modelOptionOf, waitMs, options.signal)
+  options.signal?.throwIfAborted()
   if (modelOption !== undefined) {
     const refreshed = runtime.configOptions().find((option) => option.id === modelOption.id) ?? modelOption
     if (refreshed.currentValue !== selection.model) {
@@ -113,7 +116,8 @@ export async function applyHarnessSelection(
   }
   const effort = selection.reasoningEffort
   if (effort !== undefined) {
-    const effortOption = await waitForOption(runtime, effortOptionOf, waitMs)
+    const effortOption = await waitForOption(runtime, effortOptionOf, waitMs, options.signal)
+    options.signal?.throwIfAborted()
     if (effortOption !== undefined) {
       const wanted = String(effort)
       const refreshed =

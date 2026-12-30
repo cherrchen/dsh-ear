@@ -889,6 +889,7 @@ app
     if (has('mcp')) {
       cancelled.delete(sessionId)
       const text = promptText(params.prompt)
+      if (has('log-prompt')) mcpLog('mcp-prompt', { sessionId, text })
       const callMatch = /mcp-call\s+([A-Za-z0-9_-]+)(?:\s+(\{[\s\S]*\}))?/.exec(text)
       if (callMatch === null) {
         const names = (mcpSessions.get(sessionId) ?? []).flatMap((entry) => entry.tools)

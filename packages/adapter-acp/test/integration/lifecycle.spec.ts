@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { collectEvents, fixtureDefinition, makeAcpFixture, waitFor } from '../support.ts'
@@ -43,6 +43,34 @@ describe('authentication', () => {
 })
 
 describe('process shutdown', () => {
+  it('cancels a blocked session/new before the harness replies', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ear-acp-create-'))
+    const store = join(dir, 'sessions')
+    const fixture = makeAcpFixture({ scenario: 'gate-create', agentEnv: { FIXTURE_SESSION_STORE: store } })
+    const controller = new AbortController()
+    const creating = fixture.service.createSession({
+      agentId: fixture.agent.id,
+      cwd: CWD,
+      signal: controller.signal,
+    })
+    let rejected = false
+    void creating.catch(() => {
+      rejected = true
+    })
+    try {
+      await waitFor(() => existsSync(store + '.waiting'))
+      controller.abort()
+      await waitFor(() => rejected, 3000)
+      await expect(creating).rejects.toMatchObject({ code: 'CANCELLED' })
+      expect(await fixture.service.listBindings()).toHaveLength(0)
+    } finally {
+      writeFileSync(store + '.release', '1')
+      await creating.catch(() => {})
+      await fixture.service.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('SIGKILLs a SIGTERM-ignoring harness and its grandchild after the grace period', async () => {
     if (process.platform === 'win32') return
     const dir = mkdtempSync(join(tmpdir(), 'ear-acp-kill-'))

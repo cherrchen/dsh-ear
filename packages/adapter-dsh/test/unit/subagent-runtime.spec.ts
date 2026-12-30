@@ -1,8 +1,8 @@
-import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { brandId, type ExternalAgentRuntimeApi, type PermissionRequestId } from '@dsh-ear/contracts'
 import { describe, expect, it, vi } from 'vitest'
 import { SubagentRuntime } from '../../src/native/subagent-runtime.ts'
-import { createFakeRuntimeHandle, flush, turnEndedEnvelope } from '../support/fakes.ts'
+import { createFakeRuntimeHandle, flush, textMessage, turnEndedEnvelope } from '../support/fakes.ts'
 
 function fixture() {
   const children = new SubagentRuntime()
@@ -24,6 +24,73 @@ function fixture() {
 }
 
 describe('DSH subagent virtual runtime', () => {
+  it('keeps all task inputs in order and ignores host reminders by source', async () => {
+    const { run, handle } = fixture()
+    const message = (kind: string, text: string) =>
+      ({ ...textMessage(text), source: { kind } }) as ReturnType<typeof textMessage>
+    const result = run({
+      messages: [
+        message('agent-message', 'inspect'),
+        message('runtime-context', 'context'),
+        textMessage('also check tests'),
+        message('time-context', 'clock'),
+      ],
+    })
+    await flush()
+    turnEndedEnvelope(handle, 'rt-turn-1')
+    await result
+    expect(handle.submits[0]?.content).toEqual([{ type: 'text', text: 'inspect\nalso check tests' }])
+    await expect(run({ messages: [message('skill-catalog', 'skills')] })).rejects.toThrow(
+      'Missing subagent task',
+    )
+  })
+
+  it('aborts a pending launch, closes its late handle and leaves the retry alone', async () => {
+    const { run, createSession, handle, children } = fixture()
+    const launch = Promise.withResolvers<typeof handle>()
+    createSession.mockReturnValueOnce(launch.promise)
+    const controller = new AbortController()
+    const result = run({ signal: controller.signal })
+    await flush()
+    controller.abort()
+    await expect(result).rejects.toBe(controller.signal.reason)
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }))
+    const retry = run()
+    await flush()
+    const late = createFakeRuntimeHandle('late')
+    launch.resolve(late)
+    await flush()
+    expect(late.closed).toBe(1)
+    expect(late.submits).toHaveLength(0)
+    expect(handle.submits).toHaveLength(1)
+    turnEndedEnvelope(handle, 'rt-turn-1')
+    await retry
+    await children.dispose()
+    expect(handle.closed).toBe(1)
+  })
+
+  it('stops waiting for model configuration on abort without submitting', async () => {
+    const { run, handle, children } = fixture()
+    handle.configOptionsValue = [
+      { id: 'model', name: 'Model', currentValue: 'slow', values: [{ value: 'fast', name: 'Fast' }] },
+      { id: 'thought_level', name: 'Effort', currentValue: 'low', values: [{ value: 'high', name: 'High' }] },
+    ]
+    const write = Promise.withResolvers<typeof handle.configOptionsValue>()
+    const configure = vi.spyOn(handle, 'setConfigOption').mockReturnValueOnce(write.promise)
+    const controller = new AbortController()
+    const result = run({ signal: controller.signal, reasoningEffort: ReasoningEffortId('high') })
+    await flush()
+    expect(configure).toHaveBeenCalledOnce()
+    controller.abort()
+    await expect(result).rejects.toBe(controller.signal.reason)
+    write.resolve([])
+    await flush()
+    expect(configure).toHaveBeenCalledOnce()
+    await children.dispose()
+    expect(handle.closed).toBe(1)
+    expect(handle.submits).toHaveLength(0)
+  })
+
   it('forwards only new assistant text, rejects permission escalation and reuses the live child', async () => {
     const { run, handle, children, createSession } = fixture()
     const respond = vi.spyOn(handle, 'respondToPermission')
