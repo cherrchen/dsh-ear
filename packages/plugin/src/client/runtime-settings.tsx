@@ -45,6 +45,7 @@ import type {
 } from './wire.ts'
 import type { ExternalAgentInjected } from './surfaces.tsx'
 import { describeError } from './surface-utils.ts'
+import { SubagentToggle } from './subagent-toggle.tsx'
 import css from './surfaces.module.css'
 
 export type RuntimeSettingsSectionProps = PropsRuntime<'settings.section'> &
@@ -715,19 +716,12 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
               </div>
               <div className={css.runtimeField}>
                 <span className={css.runtimeFieldLabel}>{t('runtimes.fieldNativeSubagents')}</span>
-                <div className={css.subagentOption}>
-                  <span>{t('config.nativeSubagents')}</span>
-                  <Switch
-                    label={t('runtimes.fieldNativeSubagents')}
-                    checked={!current.nativeSubagents}
-                    disabled={busy}
-                    onChange={() =>
-                      editDraft((previous) => ({ ...previous, nativeSubagents: !previous.nativeSubagents }))
-                    }
-                  />
-                  <span>{t('config.externalSubagents')}</span>
-                </div>
-                <span className={css.hint}>{t('runtimes.nativeSubagentsHint')}</span>
+                <SubagentToggle
+                  t={t}
+                  enabled={current.nativeSubagents}
+                  disabled={busy}
+                  onChange={(next) => editDraft((previous) => ({ ...previous, nativeSubagents: next }))}
+                />
               </div>
               <div className={css.runtimeField}>
                 <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-pass-env`}>

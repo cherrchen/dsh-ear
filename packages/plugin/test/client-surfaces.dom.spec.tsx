@@ -260,7 +260,7 @@ describe('ExternalSessionBadge config modal', () => {
     })
     render(<ExternalSessionBadge {...props} />)
     fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
-    const toggle = await screen.findByLabelText(zh['config.nativeSubagentsToggle'])
+    const toggle = await screen.findByLabelText(zh['config.nativeSubagents'])
     fireEvent.click(toggle)
     await waitFor(() => {
       expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: true }])
@@ -275,7 +275,7 @@ describe('ExternalSessionBadge config modal', () => {
     })
     render(<ExternalSessionBadge {...props} />)
     fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
-    fireEvent.click(await screen.findByLabelText(zh['config.nativeSubagentsToggle']))
+    fireEvent.click(await screen.findByLabelText(zh['config.nativeSubagents']))
     await waitFor(() => {
       expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: false }])
     })
@@ -289,11 +289,11 @@ describe('ExternalSessionBadge config modal', () => {
     })
     render(<ExternalSessionBadge {...props} />)
     fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
-    const toggle = await screen.findByLabelText(zh['config.nativeSubagentsToggle'])
+    const toggle = await screen.findByLabelText(zh['config.nativeSubagents'])
     fireEvent.click(toggle)
     await screen.findByRole('alert')
     expect(screen.getByRole('alert').textContent).toContain('session is busy')
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
   })
 })
 

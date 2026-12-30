@@ -12,7 +12,7 @@
  * @module dsh-ear/client/views
  */
 
-import { memo, useMemo } from 'react'
+import { memo, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import type {
   PropsLocale,
@@ -23,6 +23,7 @@ import type {
 import {
   DiffBlock,
   DisclosureRow,
+  IconAgentsOutlineRegular,
   IconApiOutlineRegular,
   IconBranchOutlineRegular,
   IconCheckCircleFillRegular,
@@ -238,7 +239,7 @@ function delegationAction(call: ObservedToolCall) {
   return undefined
 }
 
-function TaskCard({
+function DelegationRow({
   t,
   action,
   call,
@@ -249,59 +250,82 @@ function TaskCard({
   action: 'start' | 'status' | 'cancel' | 'result'
   call?: ObservedToolCall
   result: Record<string, unknown> | undefined
-  raw: string
+  raw?: string
 }) {
+  const [open, setOpen] = useState(false)
   const input = taskObject(call?.rawInput)
   const rows = Array.isArray(result?.tasks) ? result.tasks.map(taskObject) : [result]
+  const running = call?.status === 'pending' || call?.status === 'in-progress'
+  const tasks = rows.map((row) => {
+    const state: TaskState =
+      call?.status === 'failed' ? 'failed' : (taskState(row?.state) ?? (running ? 'running' : 'completed'))
+    const label =
+      taskText(row?.label) ??
+      taskText(input?.description) ??
+      taskText(row?.name) ??
+      taskText(row?.id) ??
+      taskText(input?.id)
+    const output =
+      taskText(row?.error) ??
+      taskText(row?.diagnostic) ??
+      taskText(row?.output) ??
+      (state === 'failed' && call ? toolOutputText(call) : undefined)
+    const messages = Array.isArray(row?.messages)
+      ? row.messages.map((message) => {
+          const item = taskObject(message)
+          return [taskText(item?.text), item?.truncated === true ? t('task.truncated') : undefined]
+            .filter(Boolean)
+            .join(' · ')
+        })
+      : []
+    return {
+      state,
+      summary: [label, t(`task.${state}`)].filter(Boolean).join(' · '),
+      body: [output, row?.truncated === true ? t('task.truncated') : undefined, ...messages]
+        .filter(Boolean)
+        .join('\n'),
+    }
+  })
+  const first = tasks[0]
+  const summary =
+    first === undefined
+      ? t('task.empty')
+      : tasks.length === 1
+        ? first.summary
+        : `${first.summary} +${tasks.length - 1}`
   return (
-    <section className={css.taskCard} data-subagent-task={action}>
-      <div className={css.taskHeading}>
-        <IconApiOutlineRegular size={15} />
-        {t('config.nativeSubagents')} · {t(`task.${action}`)}
-      </div>
-      {rows.length === 0 && <span>{t('task.empty')}</span>}
-      {rows.map((row, i) => {
-        const state: TaskState =
-          call?.status === 'failed'
-            ? 'failed'
-            : (taskState(row?.state) ?? (call?.status === 'completed' ? 'completed' : 'running'))
-        const label =
-          taskText(row?.label) ??
-          taskText(input?.description) ??
-          taskText(row?.name) ??
-          taskText(row?.id) ??
-          taskText(input?.id)
-        const detail =
-          taskText(row?.error) ??
-          taskText(row?.diagnostic) ??
-          taskText(row?.output) ??
-          (state === 'failed' && call ? toolOutputText(call) : taskText(input?.prompt))
-        return (
-          <div className={css.taskRow} key={i}>
-            <div className={css.taskTitle}>
-              <strong>{label}</strong>
-              <span data-task-state={state}>{t(`task.${state}`)}</span>
+    <div className={css.node} data-subagent-task={action} data-task-state={first?.state}>
+      <DisclosureRow
+        {...WRAPPING_ROW_PROPS}
+        icon={<IconAgentsOutlineRegular size={14} />}
+        title={t(`task.${action}`)}
+        running={running}
+        open={open}
+        expandable
+        expandOnRowClick
+        keepContentWhenOpen
+        onToggle={() => setOpen((current) => !current)}
+        collapsedContent={<RowSummary summary={summary} error={first?.state === 'failed'} />}
+      >
+        {open && (
+          <div className={css.inputOutputCard}>
+            <div className={css.inputOutputSection}>
+              <span className={css.inputOutputLabel}>{t('task.raw')}</span>
+              <code className={css.inputOutputText}>{raw ?? JSON.stringify(call, null, 2)}</code>
             </div>
-            {detail && <div className={css.taskText}>{detail}</div>}
-            {Array.isArray(row?.messages) &&
-              row.messages.map((message, index) => {
-                const item = taskObject(message)
-                return (
-                  <div className={css.taskText} key={index}>
-                    {taskText(item?.text)}
-                    {item?.truncated === true && <small> · {t('task.truncated')}</small>}
-                  </div>
-                )
-              })}
-            {row?.truncated === true && <small>{t('task.truncated')}</small>}
           </div>
-        )
-      })}
-      <details>
-        <summary>{t('task.raw')}</summary>
-        <pre>{raw}</pre>
-      </details>
-    </section>
+        )}
+      </DisclosureRow>
+      {tasks.map(
+        (task, index) =>
+          (task.body || tasks.length > 1) && (
+            <div key={index} className={css.taskOutput}>
+              {tasks.length > 1 && <div className={css.hint}>{task.summary}</div>}
+              {task.body}
+            </div>
+          ),
+      )}
+    </div>
   )
 }
 
@@ -322,7 +346,7 @@ export const ExternalMessageView = memo(function ExternalMessageView({ node, t }
   const data: ExternalMessageChatData = node.data
   const labels = useMarkdownLabels(t)
   const echo = data.role === 'assistant' && !data.streaming ? delegationEcho(data.text) : undefined
-  if (echo) return <TaskCard t={t} action="result" result={echo} raw={data.text} />
+  if (echo) return <DelegationRow t={t} action="result" result={echo} raw={data.text} />
   return <MarkdownText text={data.text} streaming={data.streaming} labels={labels} />
 })
 
@@ -506,7 +530,7 @@ export const ExternalToolView = memo(function ExternalToolView({
       (output?.state || output?.tasks || output?.error
         ? output
         : (taskObject(toolOutputText(call)) ?? output))
-    return <TaskCard t={t} action={action} call={call} result={result} raw={JSON.stringify(call, null, 2)} />
+    return <DelegationRow t={t} action={action} call={call} result={result} />
   }
   const terminal = call.kind === 'execute' ? terminalExecutionOf(call) : undefined
   const commandFirstLine = terminal?.command.split('\n', 1)[0]

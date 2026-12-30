@@ -536,9 +536,9 @@ describe('native-subagent delegation field (ADR-0015)', () => {
     expandAdvanced()
 
     // A create defaults to opted out.
-    const checkbox = screen.getByRole('switch', { name: zh['runtimes.fieldNativeSubagents'] })
-    expect(screen.getByText(zh['config.externalSubagents'])).toBeDefined()
-    expect(checkbox.getAttribute('aria-checked')).toBe('true')
+    const checkbox = screen.getByRole('switch', { name: zh['config.nativeSubagents'] })
+    expect(screen.getByText(zh['config.nativeDelegation'])).toBeDefined()
+    expect(checkbox.getAttribute('aria-checked')).toBe('false')
     fireEvent.change(screen.getByLabelText(zh['runtimes.fieldId']), { target: { value: 'delegator' } })
     fireEvent.change(screen.getByLabelText(zh['runtimes.fieldDisplayName']), {
       target: { value: 'Delegator' },
@@ -559,8 +559,8 @@ describe('native-subagent delegation field (ADR-0015)', () => {
     await screen.findByText('Local')
     fireEvent.click(screen.getByText(zh['runtimes.edit']))
     expandAdvanced()
-    const checkbox = screen.getByRole('switch', { name: zh['runtimes.fieldNativeSubagents'] })
-    expect(checkbox.getAttribute('aria-checked')).toBe('false')
+    const checkbox = screen.getByRole('switch', { name: zh['config.nativeSubagents'] })
+    expect(checkbox.getAttribute('aria-checked')).toBe('true')
     fireEvent.click(checkbox)
     fireEvent.click(screen.getByText(zh['runtimes.save']))
     await waitFor(() => {

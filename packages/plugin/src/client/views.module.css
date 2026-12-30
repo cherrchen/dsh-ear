@@ -313,58 +313,13 @@
   flex: none;
 }
 
-.taskCard {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  padding: 14px 16px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 12px;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.taskHeading,
-.taskTitle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.taskHeading,
-.taskCard summary {
+.taskOutput {
+  margin-inline-start: 22px;
   color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-}
-.taskRow {
-  display: grid;
-  gap: 4px;
-}
-.taskTitle {
-  justify-content: space-between;
-}
-.taskTitle strong {
-  font-size: 14px;
-  font-weight: 600;
-}
-.taskTitle span {
-  font-size: 12px;
-  flex: none;
-  padding: 2px 8px;
-  border-radius: 12px;
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-.taskTitle [data-task-state='failed'] {
-  color: var(--dsw-alias-label-error, #b33);
-}
-.taskText,
-.taskCard pre {
-  max-height: 180px;
-  overflow: auto;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.taskCard summary {
-  cursor: pointer;
-}
-.taskCard pre {
-  font-size: 12px;
+  max-height: 180px;
+  overflow: auto;
 }

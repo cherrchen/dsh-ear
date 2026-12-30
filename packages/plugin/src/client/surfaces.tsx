@@ -47,13 +47,13 @@ import {
   Menu,
   Modal,
   StateDot,
-  Switch,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ExternalAgentRuntimeClient } from './rpc.ts'
 import type { ConfigOption, ExternalAgentRuntimeProjection } from './wire.ts'
 import { externalProjectionOf, runtimeStateKey } from './projection.ts'
 import { describeError, groupConfigOptions, modeConfigOptions, stateDot } from './surface-utils.ts'
+import { SubagentToggle } from './subagent-toggle.tsx'
 import css from './surfaces.module.css'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
@@ -254,18 +254,12 @@ function ExternalConfigModal({
           ))}
         </section>
       ))}
-      <div className={css.configRow} data-native-subagents-row>
-        <span>{t('config.nativeSubagents')}</span>
-        <Switch
-          checked={!nativeSubagentsEnabled}
-          disabled={subagentsBusy || pendingId !== undefined}
-          label={t('config.nativeSubagentsToggle')}
-          onChange={() => {
-            void toggleSubagents()
-          }}
-        />
-        <span>{t('config.externalSubagents')}</span>
-      </div>
+      <SubagentToggle
+        t={t}
+        enabled={nativeSubagentsEnabled}
+        disabled={subagentsBusy || pendingId !== undefined}
+        onChange={() => void toggleSubagents()}
+      />
       {error !== undefined && (
         <p className={css.error} role="alert">
           {error}
@@ -333,21 +327,13 @@ export function NativeSubagentsPane({
     }
   }
   return (
-    <div className={css.subagentPane}>
-      <div className={css.configRow}>
-        <span>{t('config.nativeSubagents')}</span>
-        <Switch
-          checked={enabled}
-          disabled={locked || busy}
-          label={t('config.nativeSubagents')}
-          autoFocus
-          onChange={() => void toggle()}
-        />
-      </div>
-      <span className={css.configHint}>
-        {t(enabled ? 'config.dshDelegation' : 'config.nativeDelegation')}
-      </span>
-    </div>
+    <SubagentToggle
+      t={t}
+      enabled={enabled}
+      disabled={locked || busy}
+      autoFocus
+      onChange={() => void toggle()}
+    />
   )
 }
 

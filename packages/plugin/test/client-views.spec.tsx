@@ -459,7 +459,7 @@ describe('tool content session reference (ADR-0016)', () => {
   })
 })
 
-describe('DSH delegation cards', () => {
+describe('DSH delegation rows', () => {
   function card(patch: Partial<ObservedToolCall>) {
     return render(
       ExternalToolView,
@@ -479,12 +479,11 @@ describe('DSH delegation cards', () => {
       rawOutput: { id: 'session-a', state: 'running' },
     })
     expect(html).toContain('data-subagent-task="start"')
-    expect(html).toContain('<strong>Audit</strong>')
-    expect(html).toContain('check &lt;input&gt;')
+    expect(html).toContain('Audit')
+    expect(html).not.toContain('check &lt;input&gt;')
     expect(html).toContain('data-task-state="running"')
-    expect(html).toContain('<details>')
-    expect(html.split('<details>')[0]).not.toContain('session-a')
-    expect(html).toContain('session-a')
+    expect(html).toContain('data-stub="DisclosureRow"')
+    expect(html).not.toContain('session-a')
     expect(card({ status: 'pending' })).toContain('data-task-state="running"')
     expect(
       card({ status: 'failed', content: [{ type: 'content', content: { type: 'text', text: 'denied' } }] }),
@@ -510,7 +509,7 @@ describe('DSH delegation cards', () => {
         },
       },
     })
-    const visible = html.split('<details>')[0]
+    const visible = html
     for (const value of ['all clear', 'Update', 'offline', 'launch failed', zh['task.truncated']])
       expect(visible).toContain(value)
     expect(card({ title, rawOutput: { tasks: [] } })).toContain(zh['task.empty'])

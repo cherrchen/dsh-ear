@@ -612,60 +612,33 @@ textarea.runtimeInput {
   }
 }
 
-.subagentOption {
-  box-sizing: border-box;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  gap: 8px;
-  text-align: center;
-  text-wrap: balance;
-  width: 100%;
-  min-height: 40px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--dsw-radius-md);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.subagentOption:has(:enabled):hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-.subagentOption:has(:disabled) {
-  cursor: default;
-}
-
-.subagentOption:has([aria-checked='false']) > span:last-child,
-.subagentOption:has([aria-checked='true']) > span:first-child,
-.configRow[data-native-subagents-row]:has([aria-checked='false']) > span:last-child,
-.configRow[data-native-subagents-row]:has([aria-checked='true']) > span:first-child {
-  color: var(--dsw-alias-label-secondary);
-}
-
 .subagentSummary {
   display: flex;
   align-items: center;
   width: 100%;
-  min-height: 34px;
+  height: 34px;
+  box-sizing: border-box;
+  line-height: 20px;
   padding: 0 8px;
   gap: 6px;
   border: 0;
   border-radius: var(--dsw-radius-md);
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   font: inherit;
   font-size: 13px;
   cursor: pointer;
 }
 .subagentSummary > span:first-child {
-  margin-right: auto;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: start;
   color: var(--dsw-alias-label-primary);
 }
+.subagentSummary:focus-visible,
 .subagentSummary:enabled:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
@@ -673,10 +646,41 @@ textarea.runtimeInput {
   opacity: 0.55;
   cursor: default;
 }
+
 .subagentPane {
-  display: grid;
-  gap: 8px;
-  padding: 10px;
+  min-width: 0;
+}
+.subagentRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 34px;
+  padding: 0 8px;
+  gap: 16px;
+  color: var(--dsw-alias-label-primary);
   font-size: 13px;
-  max-width: 260px;
+  line-height: 20px;
+  border-radius: var(--dsw-radius-md);
+}
+.subagentRow .subagentSwitch {
+  flex: none;
+  position: static;
+}
+.subagentSwitch::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--dsw-radius-md);
+}
+.subagentRow:has(.subagentSwitch:enabled):hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.subagentPane p {
+  margin: 0;
+  padding: 4px 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
 }
