@@ -98,6 +98,22 @@ export type ExternalAgentKey =
   | 'config.category.mode'
   | 'config.category.effort'
   | 'config.category.other'
+  | 'config.subagents'
+  | 'config.dshDelegation'
+  | 'config.nativeDelegation'
+  | 'task.start'
+  | 'task.status'
+  | 'task.cancel'
+  | 'task.raw'
+  | 'task.starting'
+  | 'task.running'
+  | 'task.completed'
+  | 'task.failed'
+  | 'task.cancelled'
+  | 'task.interrupted'
+  | 'task.empty'
+  | 'task.truncated'
+  | 'task.result'
   | 'config.nativeSubagents'
   | 'config.externalSubagents'
   | 'config.nativeSubagentsToggle'
@@ -273,6 +289,22 @@ export const zh: Record<ExternalAgentKey, string> = {
   'config.category.mode': '模式',
   'config.category.effort': '推理强度',
   'config.category.other': '其他',
+  'config.subagents': '子智能体',
+  'config.dshDelegation': '通过 DSH 委派任务，在子智能体面板中查看进度。',
+  'config.nativeDelegation': '使用外部框架自带的子智能体。',
+  'task.start': '委派任务',
+  'task.status': '查询任务',
+  'task.cancel': '取消任务',
+  'task.raw': '原始详情',
+  'task.starting': '启动中',
+  'task.running': '运行中',
+  'task.completed': '已完成',
+  'task.failed': '失败',
+  'task.cancelled': '已取消',
+  'task.interrupted': '已中断',
+  'task.empty': '暂无任务',
+  'task.truncated': '结果已截断',
+  'task.result': '任务快照',
   'config.nativeSubagents': 'DSH 子智能体',
   'config.externalSubagents': '外部子智能体',
   'config.nativeSubagentsToggle': '使用外部子智能体',
@@ -440,6 +472,22 @@ export const en: Record<ExternalAgentKey, string> = {
   'config.category.mode': 'Mode',
   'config.category.effort': 'Reasoning effort',
   'config.category.other': 'Other',
+  'config.subagents': 'Subagents',
+  'config.dshDelegation': 'Delegate through DSH and track tasks in the Subagents panel.',
+  'config.nativeDelegation': 'Use the external harness’s built-in subagents.',
+  'task.start': 'Delegate task',
+  'task.status': 'Task status',
+  'task.cancel': 'Cancel task',
+  'task.raw': 'Raw details',
+  'task.starting': 'Starting',
+  'task.running': 'Running',
+  'task.completed': 'Completed',
+  'task.failed': 'Failed',
+  'task.cancelled': 'Cancelled',
+  'task.interrupted': 'Interrupted',
+  'task.empty': 'No tasks',
+  'task.truncated': 'Result truncated',
+  'task.result': 'Task snapshot',
   'config.nativeSubagents': 'DSH Subagent',
   'config.externalSubagents': 'Native Subagent',
   'config.nativeSubagentsToggle': 'Use native harness subagents',

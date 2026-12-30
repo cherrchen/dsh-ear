@@ -206,12 +206,123 @@ const WRAPPING_ROW_PROPS = {
 /* external-message                                                          */
 /* ------------------------------------------------------------------------ */
 
+const taskStates = ['starting', 'running', 'completed', 'failed', 'cancelled', 'interrupted'] as const
+type TaskState = (typeof taskStates)[number]
+
+function taskObject(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return undefined
+    }
+  }
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+function taskText(value: unknown) {
+  return typeof value === 'string' && value.trim() ? value : undefined
+}
+
+function taskState(value: unknown) {
+  return taskStates.find((state) => state === value)
+}
+
+function delegationAction(call: ObservedToolCall) {
+  for (const title of [call.contributedToolId, call.title]) {
+    const match = title?.match(/(?:^|[\s/:._-])dsh_subagent_(start|status|cancel)(?:#\d+)?$/)
+    if (match) return match[1] as 'start' | 'status' | 'cancel'
+  }
+  return undefined
+}
+
+function TaskCard({
+  t,
+  action,
+  call,
+  result,
+  raw,
+}: {
+  t: T
+  action: 'start' | 'status' | 'cancel' | 'result'
+  call?: ObservedToolCall
+  result: Record<string, unknown> | undefined
+  raw: string
+}) {
+  const input = taskObject(call?.rawInput)
+  const rows = Array.isArray(result?.tasks) ? result.tasks.map(taskObject) : [result]
+  return (
+    <section className={css.taskCard} data-subagent-task={action}>
+      <div className={css.taskHeading}>
+        <IconApiOutlineRegular size={15} />
+        {t('config.nativeSubagents')} · {t(`task.${action}`)}
+      </div>
+      {rows.length === 0 && <span>{t('task.empty')}</span>}
+      {rows.map((row, i) => {
+        const state: TaskState =
+          call?.status === 'failed'
+            ? 'failed'
+            : (taskState(row?.state) ?? (call?.status === 'completed' ? 'completed' : 'running'))
+        const label =
+          taskText(row?.label) ??
+          taskText(input?.description) ??
+          taskText(row?.name) ??
+          taskText(row?.id) ??
+          taskText(input?.id)
+        const detail =
+          taskText(row?.error) ??
+          taskText(row?.diagnostic) ??
+          taskText(row?.output) ??
+          (state === 'failed' && call ? toolOutputText(call) : taskText(input?.prompt))
+        return (
+          <div className={css.taskRow} key={i}>
+            <div className={css.taskTitle}>
+              <strong>{label}</strong>
+              <span data-task-state={state}>{t(`task.${state}`)}</span>
+            </div>
+            {detail && <div className={css.taskText}>{detail}</div>}
+            {Array.isArray(row?.messages) &&
+              row.messages.map((message, index) => {
+                const item = taskObject(message)
+                return (
+                  <div className={css.taskText} key={index}>
+                    {taskText(item?.text)}
+                    {item?.truncated === true && <small> · {t('task.truncated')}</small>}
+                  </div>
+                )
+              })}
+            {row?.truncated === true && <small>{t('task.truncated')}</small>}
+          </div>
+        )
+      })}
+      <details>
+        <summary>{t('task.raw')}</summary>
+        <pre>{raw}</pre>
+      </details>
+    </section>
+  )
+}
+
+// Some harnesses echo the MCP result as a separate final assistant message.
+// Require the entire envelope and DSH child identifiers to match.
+function delegationEcho(text: string) {
+  if (!text.startsWith('mcp-result:')) return
+  const value = taskObject(text.slice('mcp-result:'.length))
+  const rows = Array.isArray(value?.tasks) ? value.tasks.map(taskObject) : [value]
+  if (rows.length && rows.every((row) => taskText(row?.id)?.startsWith('session-') && taskState(row?.state)))
+    return value
+}
+
 export type ExternalMessageViewProps = NodeProps<'external-message'>
 
 /** Streamed external assistant/user text as ordinary Markdown. */
 export const ExternalMessageView = memo(function ExternalMessageView({ node, t }: ExternalMessageViewProps) {
   const data: ExternalMessageChatData = node.data
   const labels = useMarkdownLabels(t)
+  const echo = data.role === 'assistant' && !data.streaming ? delegationEcho(data.text) : undefined
+  if (echo) return <TaskCard t={t} action="result" result={echo} raw={data.text} />
   return <MarkdownText text={data.text} streaming={data.streaming} labels={labels} />
 })
 
@@ -387,6 +498,16 @@ export const ExternalToolView = memo(function ExternalToolView({
   const diffLabels = useDiffLabels(t)
   const terminalLabels = useTerminalLabels(t)
   const { expanded, toggle } = useDisclosure()
+  const action = delegationAction(call)
+  if (action) {
+    const output = taskObject(call.rawOutput)
+    const result =
+      taskObject(output?.structuredContent) ??
+      (output?.state || output?.tasks || output?.error
+        ? output
+        : (taskObject(toolOutputText(call)) ?? output))
+    return <TaskCard t={t} action={action} call={call} result={result} raw={JSON.stringify(call, null, 2)} />
+  }
   const terminal = call.kind === 'execute' ? terminalExecutionOf(call) : undefined
   const commandFirstLine = terminal?.command.split('\n', 1)[0]
   const summary = commandFirstLine !== undefined && commandFirstLine !== '' ? commandFirstLine : call.title

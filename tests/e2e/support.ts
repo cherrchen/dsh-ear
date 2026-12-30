@@ -299,3 +299,26 @@ export function readJsonArtifact<T>(name: string): T | undefined {
 }
 
 export { randomUUID }
+
+/**
+ * Expand the folded disclosures so member nodes become visible. Two
+ * nested layers exist: the `turn-process` seat button (mounts only once
+ * the Turn is closed) and each `[data-step-process]` group header, whose
+ * body carries `hidden` while collapsed.
+ */
+export async function expandTurnProcess(page: Page): Promise<void> {
+  const button = page.locator('[data-chat-flow-kind="turn-process"] button').first()
+  await button.waitFor({ state: 'visible', timeout: 20_000 }).catch(() => {})
+  if (await button.isVisible().catch(() => false)) {
+    if ((await button.getAttribute('data-open')) === null) {
+      await button.click()
+      await page.waitForTimeout(600)
+    }
+  }
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const collapsed = page.locator('[data-step-process] button[aria-expanded="false"]').first()
+    if ((await collapsed.count()) === 0) return
+    await collapsed.click().catch(() => {})
+    await page.waitForTimeout(500)
+  }
+}

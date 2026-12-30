@@ -458,3 +458,86 @@ describe('tool content session reference (ADR-0016)', () => {
     expect(html).not.toContain('<a')
   })
 })
+
+describe('DSH delegation cards', () => {
+  function card(patch: Partial<ObservedToolCall>) {
+    return render(
+      ExternalToolView,
+      viewProps({
+        call: toolCall({
+          title: 'MCP dsh-ear_native-subagents__dsh_subagent_start',
+          kind: 'other',
+          ...patch,
+        }),
+        time: 1,
+      }),
+    )
+  }
+  it('keeps the full call behind a disclosure and separates acceptance from task completion', () => {
+    const html = card({
+      rawInput: { description: 'Audit', prompt: 'check <input>' },
+      rawOutput: { id: 'session-a', state: 'running' },
+    })
+    expect(html).toContain('data-subagent-task="start"')
+    expect(html).toContain('<strong>Audit</strong>')
+    expect(html).toContain('check &lt;input&gt;')
+    expect(html).toContain('data-task-state="running"')
+    expect(html).toContain('<details>')
+    expect(html.split('<details>')[0]).not.toContain('session-a')
+    expect(html).toContain('session-a')
+    expect(card({ status: 'pending' })).toContain('data-task-state="running"')
+    expect(
+      card({ status: 'failed', content: [{ type: 'content', content: { type: 'text', text: 'denied' } }] }),
+    ).toContain('denied')
+  })
+  it('renders status lists, messages, errors, cancellation and the empty state', () => {
+    const title = 'dsh_subagent_status'
+    const html = card({
+      title,
+      rawOutput: {
+        structuredContent: {
+          tasks: [
+            {
+              label: 'Completed',
+              state: 'completed',
+              output: 'all clear',
+              truncated: true,
+              messages: [{ text: 'Update', truncated: true }],
+            },
+            { name: 'Interrupted', state: 'interrupted', diagnostic: 'offline' },
+            { id: 'session-x', state: 'failed', error: 'launch failed' },
+          ],
+        },
+      },
+    })
+    const visible = html.split('<details>')[0]
+    for (const value of ['all clear', 'Update', 'offline', 'launch failed', zh['task.truncated']])
+      expect(visible).toContain(value)
+    expect(card({ title, rawOutput: { tasks: [] } })).toContain(zh['task.empty'])
+    expect(
+      card({
+        title: 'Cancel',
+        contributedToolId: 'dsh-ear.native-subagents/dsh_subagent_cancel#3',
+        rawInput: { id: 'session-a' },
+        rawOutput: '{"state":"cancelled"}',
+      }),
+    ).toContain(zh['task.cancelled'])
+    expect(card({ title: 'dsh_subagent_start_extra' })).not.toContain('data-subagent-task')
+  })
+  it('recognizes only complete assistant echoes for DSH child sessions', () => {
+    const text = 'mcp-result:{"id":"session-1","state":"running","name":"worker"}'
+    const echo = (patch: Partial<ExternalMessageChatData>) =>
+      render(ExternalMessageView, viewProps(messageData({ text, ...patch })))
+    expect(echo({})).toContain('data-subagent-task="result"')
+    expect(echo({ text: 'mcp-result:{"tasks":[{"id":"session-a","state":"completed"}]}' })).toContain(
+      zh['task.completed'],
+    )
+    for (const patch of [
+      { streaming: true },
+      { role: 'user' as const },
+      { text: 'mcp-result:broken' },
+      { text: 'mcp-result:{"id":"other","state":"running"}' },
+    ])
+      expect(echo(patch)).not.toContain('data-subagent-task')
+  })
+})

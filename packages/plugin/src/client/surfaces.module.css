@@ -646,3 +646,37 @@ textarea.runtimeInput {
 .configRow[data-native-subagents-row]:has([aria-checked='true']) > span:first-child {
   color: var(--dsw-alias-label-secondary);
 }
+
+.subagentSummary {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.subagentSummary > span:first-child {
+  margin-right: auto;
+  color: var(--dsw-alias-label-primary);
+}
+.subagentSummary:enabled:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.subagentSummary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.subagentPane {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  font-size: 13px;
+  max-width: 260px;
+}

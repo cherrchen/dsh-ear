@@ -30,6 +30,7 @@ import {
   createWorkspace,
   dismissBlockingDialogs,
   dismissFirstRun,
+  expandTurnProcess,
   dshRuntimeLib,
   E2E_OVERLAY_TAIL,
   FIXTURE_REL,
@@ -160,8 +161,14 @@ test('delegate to a native subagent and open it from the parent UI', async () =>
   await page.waitForTimeout(1_000)
 
   await trigger.click()
-  await expect(page.getByText('Native Subagent', { exact: true })).toBeVisible({ timeout: 5000 })
+  const summary = page.locator('[data-model-menu-pane="external-native-subagents"]')
+  await expect(summary).toContainText('DSH Subagent')
   await page.screenshot({ path: join(artifactDir(), 'mode-picker.png'), animations: 'disabled' })
+  await summary.click()
+  const paneSwitch = page.getByRole('switch', { name: 'DSH Subagent', exact: true })
+  await expect(paneSwitch).toBeChecked()
+  await page.screenshot({ path: join(artifactDir(), 'mode-pane.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
 
   // --- delegate: the fixture is a real MCP client of the endpoint -----
@@ -227,7 +234,24 @@ test('delegate to a native subagent and open it from the parent UI', async () =>
     .click()
   await page.waitForTimeout(1_000)
   await expect(page.getByRole('button', { name: /e2e child/i }).first()).toBeVisible({ timeout: 15_000 })
+  const card = page.locator('[data-subagent-task="result"]')
+  await expect(card).toContainText('Running')
+  await expandTurnProcess(page)
+  const invocation = page.locator('[data-subagent-task="start"]')
+  await expect(invocation).toContainText('e2e child')
   await shot(page, 'native-subagents-parent-after')
+  await card.locator('summary').click()
+  await expect(card.locator('pre')).toContainText(childId)
+  await page.screenshot({ path: join(artifactDir(), 'task-details.png'), animations: 'disabled' })
+  await card.locator('summary').click()
+
+  const statusTool = readMcpLog()
+    .find((line) => line.event === 'mcp-connect')
+    ?.tools?.find((name) => name.endsWith('dsh_subagent_status'))
+  expect(statusTool).toBeTruthy()
+  await sendPrompt(`mcp-call ${statusTool} {"id":"${childId}","wait_seconds":15}`)
+  await expect(card.last()).toContainText(CHILD_RESULT, { timeout: 30000 })
+  await page.screenshot({ path: join(artifactDir(), 'task-result.png'), animations: 'disabled' })
 
   await page.getByRole('button', { name: 'Open external harness settings' }).first().click()
   const rowSettings = page.locator('[data-native-subagents-row]')
@@ -240,4 +264,8 @@ test('delegate to a native subagent and open it from the parent UI', async () =>
   await expect(mode).toHaveAttribute('aria-checked', 'true')
   await expect(mode).toBeEnabled()
   await page.screenshot({ path: join(artifactDir(), 'mode-native.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await trigger.click()
+  await expect(summary).toContainText('Native Subagent')
+  await page.screenshot({ path: join(artifactDir(), 'mode-picker-native.png'), animations: 'disabled' })
 })
