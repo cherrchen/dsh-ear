@@ -27,7 +27,7 @@ import type {
 } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEventInput, TurnEndCancelCause, TurnEndReason } from '@deepseek-ai/dsh-session'
-import { ReasoningEffortId, type UserMessage } from '@deepseek-ai/dsh-llm'
+import type { ReasoningEffortId, UserMessage } from '@deepseek-ai/dsh-llm'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
 import type { Scope, ScopeKey } from '@deepseek-ai/dsh-scope'
 import { isRuntimeError, RuntimeError, unsupported } from '@dsh-ear/contracts'
@@ -515,7 +515,8 @@ export class ExternalAgent implements Agent {
       const selection: ModelSelection = {
         provider: this.deps.agentDefinitionId,
         model,
-        ...(effort ? { reasoningEffort: ReasoningEffortId(effort) } : {}),
+        // The id was read back from the harness's own effort control.
+        ...(effort ? { reasoningEffort: effort as ReasoningEffortId } : {}),
       }
       this.selectionSupport.confirm(options, selection)
       // A newer picker change is already in the log. Keep the acknowledged

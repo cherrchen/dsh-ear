@@ -181,6 +181,7 @@ Phase B 让用户完全走原生入口创建外部会话：原生「新建聊天
 ### 10.1 虚拟模型路由
 
 - 每个启用且声明了模型的 Runtime（`agents[]` 配置或 GUI 注册表）都注册为一个虚拟 LLM provider（provider id = agent definition id）。`VirtualModelAdapter` 的 `listModels`/`resolveModel` 只报告声明/发现结果，`stream()` 默认拒绝推理，只有 [ADR-0017](../decisions/ADR-0017-subagent-routing.md) 限定的 DSH 子会话可调用外部 Runtime。
+- 首次注册虚拟路由时才动态加载可选依赖 `@deepseek-ai/dsh-llm`，加载错误保留原始诊断。没有虚拟路由的组合无需加载适配器基类。兼容性检查按运行时实际解析到的副本核对版本，见 [ADR-0001](../decisions/ADR-0001-dsh-compat-contract.md)。
 - 虚拟子会话复用句柄时，先等待前一轮结束，必要时重新附着，再按模型、推理等级的顺序写入配置。父子会话共用配置回读校验。曾经提供的选项消失或写入后值不符时，本次任务失败，任务文本不会提交给 Harness。
 - 原生 `modelCatalog` 因此把 `<runtime>/<model>` 作为普通 provider 组展示；选择它先写原生 `model/selection`，随后由提升逻辑接管。
 - 推理等级来自 Harness 的 ACP `thought_level`：发现结果随 GUI 注册表持久化（或由 `agents[]` 的 `reasoning` 声明），`resolveModel` 以 `LlmResolvedModelInfo.reasoning` 暴露给原生 catalog，picker 的 Effort 行与 `resolveCallConfig` 校验共用同一份列表；Harness 未报告时（如 OpenCode 1.18.32）Effort 行隐藏。

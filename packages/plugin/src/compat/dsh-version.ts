@@ -111,10 +111,9 @@ export const OPTIONAL_CORE_PACKAGES = [
  * private copy inside this package's own tree genuinely loads, and a version
  * that disagrees with the host is a real mixed installation, not a phantom.
  *
- * The scaffold loads none of them today. If your plugin dynamically imports an
- * optional peer, list it here instead of in {@link HOST_SERVICE_PACKAGES}.
+ * Virtual routes load the host's adapter base on their first registration.
  */
-export const RUNTIME_OPTIONAL_PACKAGES = [] as const
+export const RUNTIME_OPTIONAL_PACKAGES = ['@deepseek-ai/dsh-llm'] as const
 
 /**
  * The optional packages this plugin consumes only as mounted host services or
@@ -143,7 +142,6 @@ export const HOST_SERVICE_PACKAGES = [
   '@deepseek-ai/dsh-client-ui-slots',
   '@deepseek-ai/dsh-client-ui-workspace',
   '@deepseek-ai/dsh-commands',
-  '@deepseek-ai/dsh-llm',
   '@deepseek-ai/dsh-session-persistence',
   '@deepseek-ai/dsh-storage',
   '@deepseek-ai/dsh-util-values',

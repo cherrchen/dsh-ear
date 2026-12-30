@@ -299,7 +299,8 @@ async function harness(
     ...(options.knownHarnesses === undefined ? {} : { knownHarnesses: options.knownHarnesses }),
     onDefinitionsChanged: (next) => definitions.calls.push([...next]),
   })
-  await flush(12)
+  // Initial route registration may load the optional LLM module.
+  await vi.waitFor(() => expect(host.effects.length).toBeGreaterThan(0), { interval: 5 })
   return {
     native,
     host,

@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { isRuntimeError } from '@dsh-ear/contracts'
-import { VirtualModelAdapter } from '../../src/native/virtual-models.ts'
+import { createVirtualModelAdapter } from '../../src/native/virtual-models.ts'
 
 const ROUTES = [
   { providerId: 'devin', displayName: 'Devin', models: ['swe-2', 'swe-1.6'] },
@@ -14,7 +14,7 @@ const ROUTES = [
 
 describe('VirtualModelAdapter', () => {
   it('reports provider metadata, models, and exact model resolution', async () => {
-    const adapter = new VirtualModelAdapter(ROUTES)
+    const adapter = await createVirtualModelAdapter(ROUTES)
     expect(adapter.providerInfo('devin')).toEqual({ id: 'devin', name: 'Devin' })
     expect(await adapter.listModels('devin')).toEqual([
       { provider: 'devin', id: 'swe-2', name: 'swe-2' },
@@ -28,7 +28,7 @@ describe('VirtualModelAdapter', () => {
   })
 
   it('exposes discovered reasoning levels on exact model resolution', async () => {
-    const adapter = new VirtualModelAdapter([
+    const adapter = await createVirtualModelAdapter([
       {
         providerId: 'agy',
         displayName: 'Antigravity',
@@ -47,11 +47,12 @@ describe('VirtualModelAdapter', () => {
     expect(resolved.reasoning?.efforts[1]).toMatchObject({ name: 'High', description: 'More thinking' })
     expect(resolved.reasoning?.defaultEffort).toBe('high')
     // A route without discovery keeps the Effort row hidden.
-    expect((await new VirtualModelAdapter(ROUTES).resolveModel('devin', 'swe-2')).reasoning).toBeUndefined()
+    const plain = await createVirtualModelAdapter(ROUTES)
+    expect((await plain.resolveModel('devin', 'swe-2')).reasoning).toBeUndefined()
   })
 
   it('returns empty listings for unknown providers and refuses unknown routes/models', async () => {
-    const adapter = new VirtualModelAdapter(ROUTES)
+    const adapter = await createVirtualModelAdapter(ROUTES)
     expect(await adapter.listModels('nope')).toEqual([])
     expect(() => adapter.providerInfo('nope')).toThrow(/unknown virtual provider/)
     await expect(adapter.resolveModel('devin', 'nope')).rejects.toThrow(/not declared/)
@@ -59,15 +60,15 @@ describe('VirtualModelAdapter', () => {
   })
 
   it('streams nothing and fails closed — never proxies the harness', async () => {
-    const adapter = new VirtualModelAdapter(ROUTES)
+    const adapter = await createVirtualModelAdapter(ROUTES)
     const stream = adapter.stream({} as never)
     await expect(stream[Symbol.asyncIterator]().next()).rejects.toSatisfy((error: unknown) =>
       isRuntimeError(error, 'UNSUPPORTED'),
     )
   })
 
-  it('replaces routes atomically through setRoutes', () => {
-    const adapter = new VirtualModelAdapter(ROUTES)
+  it('replaces routes atomically through setRoutes', async () => {
+    const adapter = await createVirtualModelAdapter(ROUTES)
     adapter.setRoutes([{ providerId: 'devin', displayName: 'Devin 2', models: ['swe-3'] }])
     expect(adapter.getRoutes()).toEqual([{ providerId: 'devin', displayName: 'Devin 2', models: ['swe-3'] }])
     expect(adapter.routeOf('devin')?.models).toEqual(['swe-3'])

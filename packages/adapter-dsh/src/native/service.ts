@@ -50,8 +50,8 @@ import { definitionOf } from './runtime-config.ts'
 import { detectKnownHarnesses } from './harness-detection.ts'
 import type { DetectedHarness, KnownHarnessDefinition } from './harness-detection.ts'
 import { installDefaultModelGuard } from './default-model-guard.ts'
-import { VirtualModelAdapter } from './virtual-models.ts'
-import type { VirtualModelRoute, VirtualModelRoutes } from './virtual-models.ts'
+import { createVirtualModelAdapter } from './virtual-models.ts'
+import type { VirtualModelAdapter, VirtualModelRoute, VirtualModelRoutes } from './virtual-models.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -164,7 +164,8 @@ export class ExternalAgentNativeService extends Service {
   ]
 
   private readonly children = new SubagentRuntime()
-  private readonly adapter = new VirtualModelAdapter([], (options) => {
+  private adapter: VirtualModelAdapter | undefined
+  private readonly childStream = (options: GenerateOptions) => {
     if (!options.sessionId) return
     const session = this.hostCtx.sessions.get(SessionId(options.sessionId))
     if (session?.header.origin !== 'subagent' || session.header.isSeeded || !session.header.parentSession)
@@ -183,7 +184,7 @@ export class ExternalAgentNativeService extends Service {
       (message) => message.role === 'user' && (message.id === undefined || inputs.has(message.id)),
     )
     return this.runChild(agent, { ...options, messages })
-  })
+  }
 
   private async *runChild(agent: Agent, options: GenerateOptions): AsyncGenerator<StreamChunk> {
     // Spawn copies the parent's header. Only the working-directory service
@@ -550,13 +551,20 @@ export class ExternalAgentNativeService extends Service {
     }
     routes.sort((left, right) => left.providerId.localeCompare(right.providerId))
     this.routes = routes
-    this.adapter.setRoutes(routes)
     const providers = routes.map((route) => route.providerId)
     if (providers.length === 0) {
+      this.adapter?.setRoutes([])
       this.registration?.()
       this.registration = undefined
       return
     }
+    if (!this.adapter) {
+      const adapter = await createVirtualModelAdapter(routes, this.childStream)
+      // A newer refresh may have removed the last provider during import.
+      if (this.routes !== routes) return
+      this.adapter = adapter
+    }
+    this.adapter.setRoutes(routes)
     if (this.registration === undefined) {
       this.registration = this.hostCtx.llm.registerAdapter(providers, this.adapter)
       return
