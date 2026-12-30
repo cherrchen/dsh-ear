@@ -714,19 +714,19 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
                 <span className={css.hint}>{t('runtimes.envPolicyHint')}</span>
               </div>
               <div className={css.runtimeField}>
-                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-native-subagents`}>
-                  {t('runtimes.fieldNativeSubagents')}
-                </label>
-                <input
-                  id={`${fieldId}-native-subagents`}
-                  type="checkbox"
-                  checked={current.nativeSubagents}
-                  disabled={busy}
-                  data-native-subagents-checkbox
-                  onChange={(event) => {
-                    editDraft((previous) => ({ ...previous, nativeSubagents: event.target.checked }))
-                  }}
-                />
+                <span className={css.runtimeFieldLabel}>{t('runtimes.fieldNativeSubagents')}</span>
+                <div className={css.subagentOption}>
+                  <span>{t('config.nativeSubagents')}</span>
+                  <Switch
+                    label={t('runtimes.fieldNativeSubagents')}
+                    checked={!current.nativeSubagents}
+                    disabled={busy}
+                    onChange={() =>
+                      editDraft((previous) => ({ ...previous, nativeSubagents: !previous.nativeSubagents }))
+                    }
+                  />
+                  <span>{t('config.externalSubagents')}</span>
+                </div>
                 <span className={css.hint}>{t('runtimes.nativeSubagentsHint')}</span>
               </div>
               <div className={css.runtimeField}>

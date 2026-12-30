@@ -40,6 +40,8 @@ dispose        detach               revoke / expire / exhaust
 
 ## 4. 暴露（MCP Bridge）
 
+贡献工具可通过 `sessionInstructions` 提供附加说明。只在建立端点且 Harness 支持 `systemPromptAppend` 时，按工具顺序去重并追加到原始会话指令之后。每次连接均从原始指令构造，不回写历史，也不把上次生成的说明当成新的前缀。MCP 服务名由会话 ID 的摘要生成，重连时保持稳定，端点地址、凭据与代次重新生成。MCP 传递当前工具集合，撤销时会移除相应工具，无法承诺 Harness 内部缓存命中。
+
 - 会话没有任何已注入工具时，不向 Harness 传 MCP Server（零注入）。
 - 创建/恢复原生会话时，若已注入工具，ACP Adapter 在 `session/new` / `session/resume` / `session/load` 的 `mcpServers` 中附带该会话专属端点：
   - Harness 支持 HTTP MCP → 本地回环 Streamable HTTP 端点，不可猜测路径 + Bearer token；

@@ -114,6 +114,8 @@
 
 ### 8.5 子 Agent 的两个方向
 
+原生和外部父会话共用 DSH spawn。原生子模型由宿主执行，显式选择虚拟模型时由 `native/subagent-runtime.ts` 在同一个 DSH 子会话下执行文本任务。该路径不做主会话跳转。
+
 设计与取舍见 [ADR-0015](../decisions/ADR-0015-native-subagent-delegation.md) 与 [ADR-0016](../decisions/ADR-0016-harness-owned-child-sessions.md)。
 
 ```text
@@ -164,7 +166,7 @@ Phase B 让用户完全走原生入口创建外部会话：原生「新建聊天
 
 ### 10.1 虚拟模型路由
 
-- 每个启用且声明了模型的 Runtime（`agents[]` 配置或 GUI 注册表）都注册为一个虚拟 LLM provider（provider id = agent definition id）。`VirtualModelAdapter` 的 `listModels`/`resolveModel` 只报告声明/发现结果，`stream()` **恒失败关闭**（`UNSUPPORTED`），绝不代理 ACP。
+- 每个启用且声明了模型的 Runtime（`agents[]` 配置或 GUI 注册表）都注册为一个虚拟 LLM provider（provider id = agent definition id）。`VirtualModelAdapter` 的 `listModels`/`resolveModel` 只报告声明/发现结果，`stream()` 默认拒绝推理，只有 [ADR-0017](../decisions/ADR-0017-subagent-routing.md) 限定的 DSH 子会话可调用外部 Runtime。
 - 原生 `modelCatalog` 因此把 `<runtime>/<model>` 作为普通 provider 组展示；选择它先写原生 `model/selection`，随后由提升逻辑接管。
 - 推理等级来自 Harness 的 ACP `thought_level`：发现结果随 GUI 注册表持久化（或由 `agents[]` 的 `reasoning` 声明），`resolveModel` 以 `LlmResolvedModelInfo.reasoning` 暴露给原生 catalog，picker 的 Effort 行与 `resolveCallConfig` 校验共用同一份列表；Harness 未报告时（如 OpenCode 1.18.32）Effort 行隐藏。
 - 证据（B0 P1/P4）：虚拟 provider 进入 catalog；`selectModel` 在 blank 原生会话成功；`agent/pre-step` 能看到虚拟选择；`stream()` 失败使原生回合以 error 结束。

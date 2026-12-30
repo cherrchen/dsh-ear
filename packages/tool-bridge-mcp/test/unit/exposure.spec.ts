@@ -100,7 +100,22 @@ describe('createMcpToolExposure', () => {
     }
   })
 
-  it('mints a fresh generation and endpoint name per open', async () => {
+  it('keeps the MCP namespace stable while rotating endpoints for a session', async () => {
+    const exposure = port()
+    const { gateway } = stubGateway()
+    const request = { sessionId: SESSION, transports: ['http'] as const, gateway }
+    const first = await exposure.open(request)
+    const second = await exposure.open(request)
+    try {
+      expect(first.endpoint.name).toBe(second.endpoint.name)
+      expect(first.endpoint.url).not.toBe(second.endpoint.url)
+      expect(first.generation).not.toBe(second.generation)
+    } finally {
+      await Promise.all([first.close(), second.close()])
+    }
+  })
+
+  it('uses distinct endpoint names for different sessions', async () => {
     const exposure = port()
     const { gateway } = stubGateway()
     const first = await exposure.open({ sessionId: SESSION, transports: ['http'], gateway })

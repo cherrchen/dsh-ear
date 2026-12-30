@@ -472,7 +472,22 @@ export class DshIntegrationService extends Service {
     }
     const runtimeSessionId = sessionId as unknown as RuntimeSessionId
     if (!enabled) {
-      live.agent.deferToolSetup(undefined)
+      // Repeated off requests must preserve a pending connection refresh.
+      if (!delegation.ledgerFor(live.session).enabled && !delegation.hasGrants(runtimeSessionId))
+        return { enabled: false, exposure: 'detached' }
+      const exposed = delegation.hasGrants(runtimeSessionId)
+      const blank = this.turnHistory(live.session) === 'blank'
+      // Revocation cannot edit an ACP prompt already in flight. Rebuild
+      // the negotiated connection before the next submission.
+      live.agent.deferToolSetup(
+        exposed
+          ? async () => {
+              if (live.runtime.snapshot().state === 'detached') return
+              if (blank) await live.runtime.refreshBlankSession({ allowEmpty: true })
+              else if (live.binding.resumeStrategy !== 'none') await live.runtime.detach()
+            }
+          : undefined,
+      )
       await delegation.revokeAndDetach(runtimeSessionId)
       await delegation.writeAccessRecord(live.session, false)
       return { enabled: false, exposure: 'detached' }

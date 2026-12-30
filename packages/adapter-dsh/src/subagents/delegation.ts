@@ -55,6 +55,11 @@ export const DELEGATION_TOOL_NAMES = {
   cancel: 'dsh_subagent_cancel',
 } as const
 
+export const DELEGATION_INSTRUCTIONS =
+  'When delegating, use only dsh_subagent_start. Never use built-in harness subagents or spawn agents via shell. ' +
+  'Read results with dsh_subagent_status (use wait_seconds while running). Stop tasks with dsh_subagent_cancel. ' +
+  'If DSH delegation is unavailable, report it instead of falling back to another agent.'
+
 /** Upstream provider every delegation targets: the in-process continuable backend. */
 const SPAWN_PROVIDER = 'spawn'
 
@@ -166,8 +171,10 @@ export class NativeSubagentDelegation {
     const start = this.contributor.register(
       {
         name: brandId<ContributedToolName>(DELEGATION_TOOL_NAMES.start),
+        sessionInstructions: DELEGATION_INSTRUCTIONS,
         description:
-          "Delegate a task to a DSH-native subagent that runs under DSH's own model and permissions. " +
+          DELEGATION_INSTRUCTIONS +
+          ' ' +
           'Returns once the subagent accepted the task; fetch its result with dsh_subagent_status. ' +
           'The subagent works independently — do not poll in tight loops; wait with wait_seconds instead.',
         inputSchema: {
@@ -268,10 +275,14 @@ export class NativeSubagentDelegation {
     return this.ledgers.get(sessionId)
   }
 
+  hasGrants(id: RuntimeSessionId): boolean {
+    return this.toolIds.some((toolId) => this.grants.has(grantKey(id, toolId)))
+  }
+
   /** Final disposal only. A transport detach keeps its ledger and tool access. */
   async releaseSession(sessionId: SessionId): Promise<void> {
     const id = sessionId as unknown as RuntimeSessionId
-    if (this.toolIds.some((toolId) => this.grants.has(grantKey(id, toolId)))) {
+    if (this.hasGrants(id)) {
       await this.revokeAndDetach(id)
     }
     await this.writeTails.get(sessionId)
@@ -893,16 +904,15 @@ export class NativeSubagentDelegation {
 
   /**
    * The child model route: the user's subagent default route when set,
-   * otherwise the real deployment default INCLUDING its effort. A virtual
-   * external-runtime label can never serve inference — when either source
-   * yields one (or nothing), the start is a MODEL_UNAVAILABLE tool error.
+   * including explicit virtual routes. Only real deployment defaults
+   * are eligible for implicit fallback.
    */
   private resolveRoute():
     | { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
     | { readonly error: ToolExecutionResult } {
     const settings = this.deps.hostCtx.get('subagentModelSelection') as SubagentModelSelectionFace | undefined
     const subagentDefault = settings?.defaultRoute?.()
-    if (subagentDefault !== undefined && !this.deps.isVirtualProvider(subagentDefault.provider)) {
+    if (subagentDefault !== undefined) {
       return { provider: subagentDefault.provider, model: subagentDefault.model }
     }
     const defaults = this.deps.hostCtx.get('agentDefaultModel') as AgentDefaultModelFace | undefined

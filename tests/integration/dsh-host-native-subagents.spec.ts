@@ -28,7 +28,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   bootWebHost,
   dshRuntimeLib,
@@ -132,6 +132,7 @@ function agentYaml(id: string, tag: string, nativeSubagents: boolean): string {
     `      - id: ${JSON.stringify(id)}`,
     `        displayName: ${JSON.stringify(`Fixture ${id}`)}`,
     `        command: ${JSON.stringify(process.execPath)}`,
+    '        models: [plain]',
     '        args:',
     `          - ${JSON.stringify(fixtureAgent)}`,
     '        env:',
@@ -616,6 +617,64 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     }
   }, 120_000)
 
+  it('an external parent delegates to the configured virtual model through DSH', async () => {
+    const ctx = hosts[0]!.ctx
+    const selection = service<any>(ctx, 'subagentModelSelection')
+    const route = vi.spyOn(selection, 'defaultRoute').mockReturnValue({ provider: AGENT_OFF, model: 'plain' })
+    try {
+      const tools = exposedTools()
+      await promptAndWait(
+        ctx,
+        state.onSession!,
+        'virtual-start',
+        `mcp-call ${tools.start} {"description":"virtual child","prompt":"status please"}`,
+      )
+      const child = lastToolResult('dsh_subagent_start').json.id
+      expect(child).toBeTruthy()
+      await promptAndWait(
+        ctx,
+        state.onSession!,
+        'virtual-status',
+        `mcp-call ${tools.status} {"id":"${child}","wait_seconds":30}`,
+      )
+      expect(lastToolResult('dsh_subagent_status').json).toMatchObject({
+        state: 'completed',
+        output: expect.stringContaining('mcp-tools:none'),
+      })
+    } finally {
+      route.mockRestore()
+    }
+  })
+
+  it.each([
+    [AGENT_OFF, 'mcp-tools:none'],
+    ['scripted', 'scripted-final'],
+  ])('a native parent spawns %s in the DSH catalog', async (provider, expected) => {
+    const ctx = hosts[0]!.ctx
+    const { sessionId } = await sessionController(ctx).create({ cwd: workdir })
+    const parent = agents(ctx).get(sessionId)
+    const activation = await subagents(ctx).startActivation({
+      provider: 'spawn',
+      label: 'external worker',
+      parent,
+      prompt: [{ type: 'text', text: 'status please' }],
+      signal: AbortSignal.timeout(30000),
+      delivery: 'caller',
+      agentOptions: { provider, model: 'plain' },
+    })
+    try {
+      const result = await activation.result
+      expect(result.output, JSON.stringify(result)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(expected) })]),
+      )
+      expect(parent.session.ownEvents().some((event: WireEvent) => event.type === 'subagent/catalog')).toBe(
+        true,
+      )
+    } finally {
+      await activation.dispose()
+    }
+  })
+
   it('the per-session toggle exposes the tools on a warm idle session and disable denies', async () => {
     const ctx = hosts[0]!.ctx
     const remote = externalRemote(ctx)
@@ -636,22 +695,21 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
       enabled: boolean
     }
     expect(disabled.enabled).toBe(false)
-    const connect = mcpEvents('mcp-connect').at(-1)
-    const startTool = (connect?.tools ?? []).find((name) => name.endsWith('dsh_subagent_start')) as string
-    expect(startTool, 'stale endpoint still lists the tool until re-attach').toBeDefined()
-    await promptAndWait(
-      ctx,
-      sessionId,
-      'req-toggle-denied',
-      `mcp-call ${startTool} {"description":"denied","prompt":"task-plain denied"}`,
-    )
-    const denied = mcpEvents('mcp-call').at(-1)
-    expect(denied?.isError).toBe(true)
-    // Revoke+detach both take effect immediately: the gateway denies the
-    // call either because the grant is gone or because the tool is no
-    // longer attached at all — the exact surface is the bridge's business.
-    expect(denied?.text ?? '').toMatch(/grant-revoked|not-attached|denied/)
+    const before = mcpEvents('mcp-connect').length
+    const after = await promptAndWait(ctx, sessionId, 'req-toggle-denied', 'status please')
+    expect(outputText(after)).toContain('mcp-tools:none')
+    expect(mcpEvents('mcp-connect')).toHaveLength(before)
   }, 240_000)
+
+  it('removes the creation-time endpoint before first use even after repeated disable', async () => {
+    const ctx = hosts[0]!.ctx
+    const remote = externalRemote(ctx)
+    const { sessionId } = await remote.createExternalSession({ agentId: AGENT_ON, cwd: workdir }, sig())
+    await remote.setNativeSubagents({ sessionId, enabled: false }, sig())
+    await remote.setNativeSubagents({ sessionId, enabled: false }, sig())
+    const events = await promptAndWait(ctx, sessionId, 'blank-revoke', 'status please')
+    expect(outputText(events)).toContain('mcp-tools:none')
+  })
 
   it('enables delegation before the first message on a default-off session', async () => {
     const ctx = hosts[0]!.ctx

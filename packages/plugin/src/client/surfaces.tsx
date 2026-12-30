@@ -254,18 +254,16 @@ function ExternalConfigModal({
         </section>
       ))}
       <div className={css.configRow} data-native-subagents-row>
-        <span className={css.configName}>
-          <span>{t('config.nativeSubagents')}</span>
-          <span className={css.configHint}>{t('config.nativeSubagentsHint')}</span>
-        </span>
+        <span>{t('config.nativeSubagents')}</span>
         <Switch
-          checked={nativeSubagentsEnabled}
+          checked={!nativeSubagentsEnabled}
           disabled={subagentsBusy || pendingId !== undefined}
           label={t('config.nativeSubagentsToggle')}
           onChange={() => {
             void toggleSubagents()
           }}
         />
+        <span>{t('config.externalSubagents')}</span>
       </div>
       {error !== undefined && (
         <p className={css.error} role="alert">
@@ -308,13 +306,14 @@ export function NativeSubagentsOption({
   }
   return (
     <label className={css.subagentOption}>
-      {t('config.nativeSubagents')}
+      <span>{t('config.nativeSubagents')}</span>
       <Switch
-        checked={enabled}
+        checked={!enabled}
         disabled={locked || busy}
-        label={t('config.nativeSubagents')}
+        label={t('config.nativeSubagentsToggle')}
         onChange={() => void toggle()}
       />
+      <span>{t('config.externalSubagents')}</span>
     </label>
   )
 }

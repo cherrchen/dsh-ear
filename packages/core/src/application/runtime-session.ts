@@ -379,7 +379,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
   // A zero-turn ACP session may not exist in the harness's load store.
   // Stage session/new on a separate connection so a failed launch, option
   // replay or binding CAS leaves the original blank session usable.
-  async refreshBlankSession(): Promise<void> {
+  async refreshBlankSession(options?: { allowEmpty?: boolean }): Promise<void> {
     await this.serialized(async () => {
       this.assertAcceptingWork()
       if (!this.pristine || this.sessionState !== 'idle' || this.children.size > 0) {
@@ -387,14 +387,14 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       }
       this.refreshing = true
       try {
-        await this.replaceBlankNative()
+        await this.replaceBlankNative(options?.allowEmpty === true)
       } finally {
         this.refreshing = false
       }
     })
   }
 
-  private async replaceBlankNative(): Promise<void> {
+  private async replaceBlankNative(allowEmpty: boolean): Promise<void> {
     const options = this.advertisedConfigOptions
     const connection = await this.runtime.connect(this.definition, this.deps.host)
     let lost = false
@@ -407,11 +407,15 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     try {
       this.assertInstructionsNegotiated(connection.capabilities)
       publish = await this.prepareEndpointForAttach(connection.capabilities)
-      if (publish.handle === undefined) throw unsupported('tools.exposure', 'no compatible tool endpoint')
+      if (
+        publish.handle === undefined &&
+        (!allowEmpty || this.deps.toolAuthority.attachedTools(this.id).length > 0)
+      )
+        throw unsupported('tools.exposure', 'no compatible tool endpoint')
       native = await connection.createSession({
         cwd: this.binding.cwd,
         toolEndpoints: publish.endpoints,
-        ...(this.instructions !== undefined ? { instructions: this.instructions } : {}),
+        ...this.attachInstructions(publish, connection.capabilities),
         sink: this.connectionSink(connection),
       })
       let current = native.configOptions
@@ -669,7 +673,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       const native = await connection.createSession({
         cwd: request.cwd,
         toolEndpoints: publish.endpoints,
-        ...(this.instructions !== undefined ? { instructions: this.instructions } : {}),
+        ...this.attachInstructions(publish, connection.capabilities),
         sink: this.connectionSink(connection),
         ...(request.signal !== undefined ? { signal: request.signal } : {}),
       })
@@ -732,7 +736,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         strategy,
         cwd: this.binding.cwd,
         toolEndpoints: publish.endpoints,
-        ...(this.instructions !== undefined ? { instructions: this.instructions } : {}),
+        ...this.attachInstructions(publish, connection.capabilities),
         sink: this.connectionSink(connection),
       })
       if (this.connection !== connection) await this.rejectLostAttach(native)
@@ -746,6 +750,22 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       await this.closeLeakedEndpoint(publish?.handle)
       await this.handleAttachFailure(error)
       throw error
+    }
+  }
+
+  // Derive each attachment from the retained base, never from the last RPC.
+  private attachInstructions(
+    publish: EndpointPublish,
+    capabilities: AgentCapabilities,
+  ): { instructions?: SessionInstructions } {
+    const guidance = publish.content?.guidance
+    if (!guidance || !capabilities.session.systemPromptAppend?.supported)
+      return this.instructions ? { instructions: this.instructions } : {}
+    return {
+      instructions: {
+        version: this.instructions?.version ?? 'tools-v1',
+        text: [this.instructions?.text, guidance].filter(Boolean).join('\n'),
+      },
     }
   }
 

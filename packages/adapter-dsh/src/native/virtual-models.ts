@@ -3,13 +3,8 @@
  * models through the NATIVE model catalog (`ctx.llm.registerAdapter`), so the
  * native picker lists `<runtime-id>/<model>` exactly like a real provider.
  *
- * The virtual provider is a ROUTING LABEL, never an inference backend. Its
- * `stream()` fails closed with `NO_ADAPTER`: no HTTP request is made, no ACP
- * session is proxied, and no bytes of the external harness are turned into
- * assistant tokens. Actual scheduling happens through the promotion path (a
- * native blank Session that selects a virtual model is replaced by an
- * ExternalAgent session in the same workspace) and through the ExternalAgent's
- * own model face (same-runtime switches map onto the harness's model config).
+ * Ordinary sessions use promotion. Only a live DSH spawn child can
+ * resolve its virtual route through the injected child stream.
  */
 
 import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
@@ -40,7 +35,10 @@ export class VirtualModelAdapter extends LlmAdapter {
   /**
    * @param routes - initial route snapshot (may be empty until the first refresh).
    */
-  constructor(routes: VirtualModelRoutes = []) {
+  constructor(
+    routes: VirtualModelRoutes = [],
+    private readonly childStream?: (options: GenerateOptions) => AsyncIterable<StreamChunk> | undefined,
+  ) {
     super()
     this.routes = routes
   }
@@ -105,10 +103,17 @@ export class VirtualModelAdapter extends LlmAdapter {
   }
 
   /**
-   * A virtual model is never an inference endpoint: any attempt to run a model
-   * turn through it fails closed instead of proxying the external harness.
+   * Fail closed outside the scoped DSH subagent path.
    */
-  override stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
+  override stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    if (
+      options.sessionId &&
+      !options.purpose &&
+      this.routeOf(options.provider)?.models.includes(options.model)
+    ) {
+      const stream = this.childStream?.(options)
+      if (stream) return stream
+    }
     return {
       [Symbol.asyncIterator](): AsyncIterator<StreamChunk> {
         return {

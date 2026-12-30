@@ -113,7 +113,7 @@ export interface RuntimeSessionHandle {
   /** Resolve once no turn is running and nothing is queued. */
   whenIdle(): Promise<void>
   /** Replace a never-used native session with one advertising the current tools. */
-  refreshBlankSession(): Promise<void>
+  refreshBlankSession(options?: { allowEmpty?: boolean }): Promise<void>
   /**
    * Release the live connection, keeping the binding `active` for a later resume.
    * The native session stays intact.

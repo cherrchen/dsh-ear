@@ -291,7 +291,7 @@ describe('ExternalSessionBadge config modal', () => {
     fireEvent.click(toggle)
     await screen.findByRole('alert')
     expect(screen.getByRole('alert').textContent).toContain('session is busy')
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
   })
 })
 
@@ -309,10 +309,10 @@ it('shows the model menu switch only on external sessions and follows persisted 
   expect(screen.queryByRole('switch')).toBeNull()
   const external = (enabled: boolean) => projectionProp(externalProjection({ nativeSubagents: { enabled } }))
   rerender(<NativeSubagentsOption {...props} useProjection={external(false)} />)
-  fireEvent.click(screen.getByRole('switch', { name: zh['config.nativeSubagents'] }))
+  fireEvent.click(screen.getByRole('switch', { name: zh['config.nativeSubagentsToggle'] }))
   await waitFor(() => expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: true }]))
   rerender(<NativeSubagentsOption {...props} useProjection={external(true)} locked />)
-  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false')
   expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true)
 })
 

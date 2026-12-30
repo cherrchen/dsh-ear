@@ -447,7 +447,7 @@ describe('dsh_subagent_start', () => {
     })
   })
 
-  it('refuses when the resolved route is a virtual external runtime', async () => {
+  it('passes an explicit virtual route to DSH spawn', async () => {
     const harness = createHarness({
       subagentRoute: { provider: 'virtual-x', model: 'm' },
       virtualProviders: ['virtual-x'],
@@ -455,9 +455,10 @@ describe('dsh_subagent_start', () => {
     })
     await enable(harness)
     const result = await harness.invoke(DELEGATION_TOOL_NAMES.start, { description: 'd', prompt: 'p' })
-    expect(result.isError).toBe(true)
-    expect(textOf(result)).toMatch(/^MODEL_UNAVAILABLE:/)
-    expect(harness.subagents.starts).toHaveLength(0)
+    expect(result.isError).not.toBe(true)
+    expect(harness.subagents.starts[0]?.spec).toMatchObject({
+      agentOptions: { provider: 'virtual-x', model: 'm' },
+    })
   })
 
   it('refuses when no subagent service exists', async () => {

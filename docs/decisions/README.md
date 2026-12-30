@@ -39,6 +39,7 @@ Architecture Decision Records（ADR），用于记录重要架构与工程决策
 - [ADR-0014-model-selection-settlement.md](./ADR-0014-model-selection-settlement.md) — 模型选择的延迟结算与默认模型写入拦截（Proposed；修订 ADR-0009、ADR-0011）。
 - [ADR-0015-native-subagent-delegation.md](./ADR-0015-native-subagent-delegation.md) — 外部主 Agent 委派 DSH 原生子 Agent（Proposed；修订 ADR-0004 决策 4）。
 - [ADR-0016-harness-owned-child-sessions.md](./ADR-0016-harness-owned-child-sessions.md) — Harness 子会话的只读原生投影（Proposed）。
+- [ADR-0017](./ADR-0017-subagent-routing.md) — 子智能体委派与虚拟模型路由（Proposed）。
 
 不要提前创建空的 ADR 文件；仅在做出真实决策时新增。
 

@@ -36,6 +36,7 @@ import type { LlmProviderInfo } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm'
 import { RuntimeError, brandId } from '@dsh-ear/contracts'
 import type { AgentDefinition, AgentDefinitionId, AgentProbe } from '@dsh-ear/contracts'
+import { SubagentRuntime } from './subagent-runtime.ts'
 import { ExternalAgent } from '../agent/external-agent.ts'
 import type { LiveExternalAgent } from '../lifecycle/transactions.ts'
 import { markPromotedSession } from '../persistence/plugin-records.ts'
@@ -162,7 +163,24 @@ export class ExternalAgentNativeService extends Service {
     'externalAgentDsh',
   ]
 
-  private readonly adapter = new VirtualModelAdapter()
+  private readonly children = new SubagentRuntime()
+  private readonly adapter = new VirtualModelAdapter([], (options) => {
+    if (!options.sessionId) return
+    const session = this.hostCtx.sessions.get(SessionId(options.sessionId))
+    if (
+      !session?.header.cwd ||
+      session.header.origin !== 'subagent' ||
+      session.header.isSeeded ||
+      !session.header.parentSession
+    )
+      return
+    if (
+      this.hostCtx.agents.get(session.id)?.session !== session ||
+      !session.ownEvents().some((event) => String(event.type) === 'subagent/descriptor')
+    )
+      return
+    return this.children.run(this.hostCtx.externalAgentDsh.runtime, session.id, session.header.cwd, options)
+  })
   /** Construction-time context; `this.ctx` inside a remotely called method can be the caller's shadow. */
   private readonly hostCtx: Context
   private registration: { (): void; replace(providers: string[]): void } | undefined
@@ -198,6 +216,7 @@ export class ExternalAgentNativeService extends Service {
     const disposeDisposed = ctx.on('session/disposed', (session: Session) => {
       this.releaseAdmission(session.id)
       this.promoting.delete(session.id)
+      void this.children.release(session.id).catch((error) => ctx.logger.warn(String(error)))
     })
     // Recovery without a client: a native agent published for a session whose
     // promotion was never acknowledged settles the source the same way an
@@ -223,6 +242,7 @@ export class ExternalAgentNativeService extends Service {
     this.started = true
     return async () => {
       this.started = false
+      await this.children.dispose()
       for (const id of this.admission.keys()) this.releaseAdmission(id)
       disposeDefaultGuard()
       disposeCreated()
@@ -608,7 +628,7 @@ export class ExternalAgentNativeService extends Service {
   }
 
   private onSessionEvent(session: Session, event: SessionEvent): void {
-    if (!this.started || event.type !== 'model/selection') return
+    if (!this.started || event.type !== 'model/selection' || session.header.origin === 'subagent') return
     const selection = event.data as ModelSelection
     // The event lands durable before this listener runs; remembering the last
     // observed pick lets an in-flight promotion detect that a newer pick

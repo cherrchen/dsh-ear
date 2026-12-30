@@ -39,6 +39,7 @@ Architecture Decision Records (ADRs), capturing important architecture and engin
 - [ADR-0014-model-selection-settlement.md](./ADR-0014-model-selection-settlement.md) — Deferred settlement of model selections and refusing virtual defaults at the write (Proposed; amends ADR-0009 and ADR-0011). (Chinese only)
 - [ADR-0015-native-subagent-delegation.md](./ADR-0015-native-subagent-delegation.md) — External main agents delegating to native DSH subagents (Proposed; amends ADR-0004 decision 4). (Chinese only)
 - [ADR-0016-harness-owned-child-sessions.md](./ADR-0016-harness-owned-child-sessions.md) — Read-only native projection of harness child sessions (Proposed). (Chinese only)
+- [ADR-0017](./ADR-0017-subagent-routing.md) — Subagent delegation and virtual model routing (Proposed, Chinese only).
 
 Do not create empty ADR files in advance; add one only when a real decision is made.
 

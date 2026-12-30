@@ -131,6 +131,7 @@ export interface ToolAuthorityDeps {
 
 /** Content published for one session's endpoint. */
 export interface EndpointContent {
+  readonly guidance?: string
   readonly descriptors: readonly ExposedToolDescriptor[]
   /** Exposed name → tool id for the generation being published. */
   readonly names: ReadonlyMap<string, ContributedToolId>
@@ -407,7 +408,10 @@ export class ToolAuthority implements ToolInvocationGateway {
           : {}),
       })
     }
-    return { descriptors, names }
+    const guidance = [
+      ...new Set(records.map((r) => r.definition.sessionInstructions?.trim()).filter(Boolean)),
+    ].join('\n')
+    return { descriptors, names, ...(guidance ? { guidance } : {}) }
   }
 
   /** Mark every attachment of `sessionId` as published at native create/re-attach. */

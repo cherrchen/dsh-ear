@@ -99,7 +99,7 @@ export type ExternalAgentKey =
   | 'config.category.effort'
   | 'config.category.other'
   | 'config.nativeSubagents'
-  | 'config.nativeSubagentsHint'
+  | 'config.externalSubagents'
   | 'config.nativeSubagentsToggle'
   | 'mode.aria'
   | 'status.starting'
@@ -274,8 +274,8 @@ export const zh: Record<ExternalAgentKey, string> = {
   'config.category.effort': '推理强度',
   'config.category.other': '其他',
   'config.nativeSubagents': 'DSH 子智能体',
-  'config.nativeSubagentsHint': '允许此会话调用 DSH 子智能体吗？',
-  'config.nativeSubagentsToggle': '切换 DSH 子智能体委派',
+  'config.externalSubagents': '外部子智能体',
+  'config.nativeSubagentsToggle': '使用外部子智能体',
   'mode.aria': '外部 Harness 模式:{name}',
   'status.starting': '启动中',
   'status.idle': '空闲',
@@ -327,8 +327,8 @@ export const zh: Record<ExternalAgentKey, string> = {
   'runtimes.envPolicyMinimal': '最小(推荐)',
   'runtimes.envPolicyInherit': '继承 Host 全部环境',
   'runtimes.envPolicyHint': '最小:仅系统基础变量和你显式透传的变量。',
-  'runtimes.fieldNativeSubagents': '新会话授予 DSH 子智能体委派',
-  'runtimes.nativeSubagentsHint': '允许新会话调用 DSH 子智能体吗？',
+  'runtimes.fieldNativeSubagents': '新会话的子智能体',
+  'runtimes.nativeSubagentsHint': '选择 DSH 时，仅通过 DSH 工具委派任务。',
   'runtimes.fieldPassEnv': '透传的变量名(逗号分隔)',
   'runtimes.passEnvHint': '仅变量名;值只从 Host 读取。',
   'runtimes.fieldEnv': 'KEY=VALUE 环境变量',
@@ -440,9 +440,9 @@ export const en: Record<ExternalAgentKey, string> = {
   'config.category.mode': 'Mode',
   'config.category.effort': 'Reasoning effort',
   'config.category.other': 'Other',
-  'config.nativeSubagents': 'DSH subagents',
-  'config.nativeSubagentsHint': 'Allow this session to use DSH subagents?',
-  'config.nativeSubagentsToggle': 'Toggle DSH subagent delegation',
+  'config.nativeSubagents': 'DSH Subagent',
+  'config.externalSubagents': 'Native Subagent',
+  'config.nativeSubagentsToggle': 'Use native harness subagents',
   'mode.aria': 'External harness mode: {name}',
   'status.starting': 'Starting',
   'status.idle': 'Idle',
@@ -496,8 +496,8 @@ export const en: Record<ExternalAgentKey, string> = {
   'runtimes.envPolicyMinimal': 'Minimal (recommended)',
   'runtimes.envPolicyInherit': 'Inherit the full Host environment',
   'runtimes.envPolicyHint': 'Minimal: system base variables and the names you pass through only.',
-  'runtimes.fieldNativeSubagents': 'Grant DSH subagent delegation to new sessions',
-  'runtimes.nativeSubagentsHint': 'Allow new sessions to use DSH subagents?',
+  'runtimes.fieldNativeSubagents': 'Subagents for new sessions',
+  'runtimes.nativeSubagentsHint': 'In DSH mode, delegate only through DSH tools.',
   'runtimes.fieldPassEnv': 'Passed-through names (comma separated)',
   'runtimes.passEnvHint': 'Names only; values stay on the Host.',
   'runtimes.fieldEnv': 'Environment (KEY=VALUE)',
