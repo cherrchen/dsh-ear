@@ -42,17 +42,18 @@ import {
   Button,
   IconApiOutlineRegular,
   IconChevronDownOutlineRegular,
+  IconChevronRightOutlineRegular,
   IconSettingsOutlineRegular,
   Menu,
   Modal,
   StateDot,
-  Switch,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ExternalAgentRuntimeClient } from './rpc.ts'
 import type { ConfigOption, ExternalAgentRuntimeProjection } from './wire.ts'
 import { externalProjectionOf, runtimeStateKey } from './projection.ts'
 import { describeError, groupConfigOptions, modeConfigOptions, stateDot } from './surface-utils.ts'
+import { SubagentToggle } from './subagent-toggle.tsx'
 import css from './surfaces.module.css'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
@@ -253,20 +254,12 @@ function ExternalConfigModal({
           ))}
         </section>
       ))}
-      <div className={css.configRow} data-native-subagents-row>
-        <span className={css.configName}>
-          <span>{t('config.nativeSubagents')}</span>
-          <span className={css.configHint}>{t('config.nativeSubagentsHint')}</span>
-        </span>
-        <Switch
-          checked={nativeSubagentsEnabled}
-          disabled={subagentsBusy || pendingId !== undefined}
-          label={t('config.nativeSubagentsToggle')}
-          onChange={() => {
-            void toggleSubagents()
-          }}
-        />
-      </div>
+      <SubagentToggle
+        t={t}
+        enabled={nativeSubagentsEnabled}
+        disabled={subagentsBusy || pendingId !== undefined}
+        onChange={() => void toggleSubagents()}
+      />
       {error !== undefined && (
         <p className={css.error} role="alert">
           {error}
@@ -284,14 +277,41 @@ export type NativeSubagentsOptionProps = PropsRuntime<'conversation.input.model.
   InjectFace<ExternalAgentInjected> &
   PropsLocale<'external-agent'>
 
-export function NativeSubagentsOption({
+export const SUBAGENT_PANE = 'external-native-subagents'
+
+export function NativeSubagentsOption({ useProjection, t, locked, openPane }: NativeSubagentsOptionProps) {
+  const external = externalProjectionOf(useProjection('externalAgentRuntime'))
+  if (!external) return null
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      className={css.subagentSummary}
+      data-model-menu-pane={SUBAGENT_PANE}
+      disabled={locked}
+      onClick={() => openPane({ key: SUBAGENT_PANE, title: t('config.subagents') })}
+    >
+      <span>{t('config.subagents')}</span>
+      <span>
+        {t(external.nativeSubagents?.enabled ? 'config.nativeSubagents' : 'config.externalSubagents')}
+      </span>
+      <IconChevronRightOutlineRegular aria-hidden="true" size={12} />
+    </button>
+  )
+}
+
+export type NativeSubagentsPaneProps = PropsRuntime<'conversation.input.model.pane'> &
+  InjectFace<ExternalAgentInjected> &
+  PropsLocale<'external-agent'>
+
+export function NativeSubagentsPane({
   sessionId,
   useProjection,
   client,
   t,
   locked,
   reportFailure,
-}: NativeSubagentsOptionProps) {
+}: NativeSubagentsPaneProps) {
   const external = externalProjectionOf(useProjection('externalAgentRuntime'))
   const [busy, setBusy] = useState(false)
   if (!external) return null
@@ -307,15 +327,13 @@ export function NativeSubagentsOption({
     }
   }
   return (
-    <label className={css.subagentOption}>
-      {t('config.nativeSubagents')}
-      <Switch
-        checked={enabled}
-        disabled={locked || busy}
-        label={t('config.nativeSubagents')}
-        onChange={() => void toggle()}
-      />
-    </label>
+    <SubagentToggle
+      t={t}
+      enabled={enabled}
+      disabled={locked || busy}
+      autoFocus
+      onChange={() => void toggle()}
+    />
   )
 }
 

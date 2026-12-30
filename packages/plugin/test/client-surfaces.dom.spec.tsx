@@ -14,6 +14,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import {
   NativeSubagentsOption,
+  NativeSubagentsPane,
   ExternalModeSelect,
   ExternalRuntimeDock,
   ExternalSessionBadge,
@@ -21,6 +22,7 @@ import {
 } from '../src/client/surfaces.tsx'
 import type {
   NativeSubagentsOptionProps,
+  NativeSubagentsPaneProps,
   ExternalModeSelectProps,
   ExternalRuntimeDockProps,
   ExternalSessionBadgeProps,
@@ -258,7 +260,7 @@ describe('ExternalSessionBadge config modal', () => {
     })
     render(<ExternalSessionBadge {...props} />)
     fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
-    const toggle = await screen.findByLabelText(zh['config.nativeSubagentsToggle'])
+    const toggle = await screen.findByLabelText(zh['config.nativeSubagents'])
     fireEvent.click(toggle)
     await waitFor(() => {
       expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: true }])
@@ -273,7 +275,7 @@ describe('ExternalSessionBadge config modal', () => {
     })
     render(<ExternalSessionBadge {...props} />)
     fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
-    fireEvent.click(await screen.findByLabelText(zh['config.nativeSubagentsToggle']))
+    fireEvent.click(await screen.findByLabelText(zh['config.nativeSubagents']))
     await waitFor(() => {
       expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: false }])
     })
@@ -287,7 +289,7 @@ describe('ExternalSessionBadge config modal', () => {
     })
     render(<ExternalSessionBadge {...props} />)
     fireEvent.click(screen.getByRole('button', { name: zh['header.openConfig'] }))
-    const toggle = await screen.findByLabelText(zh['config.nativeSubagentsToggle'])
+    const toggle = await screen.findByLabelText(zh['config.nativeSubagents'])
     fireEvent.click(toggle)
     await screen.findByRole('alert')
     expect(screen.getByRole('alert').textContent).toContain('session is busy')
@@ -297,7 +299,9 @@ describe('ExternalSessionBadge config modal', () => {
 
 it('shows the model menu switch only on external sessions and follows persisted access', async () => {
   const mock = clientMock()
+  const openPane = vi.fn()
   const props = {
+    openPane,
     sessionId: sid('s-1'),
     client: mock.client,
     t,
@@ -309,9 +313,16 @@ it('shows the model menu switch only on external sessions and follows persisted 
   expect(screen.queryByRole('switch')).toBeNull()
   const external = (enabled: boolean) => projectionProp(externalProjection({ nativeSubagents: { enabled } }))
   rerender(<NativeSubagentsOption {...props} useProjection={external(false)} />)
+  expect(screen.queryByRole('switch')).toBeNull()
+  fireEvent.click(screen.getByText(zh['config.externalSubagents']))
+  expect(openPane).toHaveBeenCalledWith({ key: 'external-native-subagents', title: zh['config.subagents'] })
+  rerender(<NativeSubagentsOption {...props} useProjection={external(true)} />)
+  expect(screen.getByText(zh['config.nativeSubagents'])).toBeDefined()
+  const pane = props as unknown as NativeSubagentsPaneProps
+  rerender(<NativeSubagentsPane {...pane} useProjection={external(false)} />)
   fireEvent.click(screen.getByRole('switch', { name: zh['config.nativeSubagents'] }))
   await waitFor(() => expect(mock.calls.setNativeSubagents).toEqual([{ sessionId: 's-1', enabled: true }]))
-  rerender(<NativeSubagentsOption {...props} useProjection={external(true)} locked />)
+  rerender(<NativeSubagentsPane {...pane} useProjection={external(true)} locked />)
   expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true')
   expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true)
 })

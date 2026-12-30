@@ -45,6 +45,7 @@ import type {
 } from './wire.ts'
 import type { ExternalAgentInjected } from './surfaces.tsx'
 import { describeError } from './surface-utils.ts'
+import { SubagentToggle } from './subagent-toggle.tsx'
 import css from './surfaces.module.css'
 
 export type RuntimeSettingsSectionProps = PropsRuntime<'settings.section'> &
@@ -714,20 +715,13 @@ export function RuntimeSettingsSection({ client, t }: RuntimeSettingsSectionProp
                 <span className={css.hint}>{t('runtimes.envPolicyHint')}</span>
               </div>
               <div className={css.runtimeField}>
-                <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-native-subagents`}>
-                  {t('runtimes.fieldNativeSubagents')}
-                </label>
-                <input
-                  id={`${fieldId}-native-subagents`}
-                  type="checkbox"
-                  checked={current.nativeSubagents}
+                <span className={css.runtimeFieldLabel}>{t('runtimes.fieldNativeSubagents')}</span>
+                <SubagentToggle
+                  t={t}
+                  enabled={current.nativeSubagents}
                   disabled={busy}
-                  data-native-subagents-checkbox
-                  onChange={(event) => {
-                    editDraft((previous) => ({ ...previous, nativeSubagents: event.target.checked }))
-                  }}
+                  onChange={(next) => editDraft((previous) => ({ ...previous, nativeSubagents: next }))}
                 />
-                <span className={css.hint}>{t('runtimes.nativeSubagentsHint')}</span>
               </div>
               <div className={css.runtimeField}>
                 <label className={css.runtimeFieldLabel} htmlFor={`${fieldId}-pass-env`}>

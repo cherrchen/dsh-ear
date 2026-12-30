@@ -10,8 +10,8 @@
  *    values stay on the Host; the Remote face only exposes env KEY names.
  * 2. **Virtual model routes** — every enabled runtime with declared models is
  *    registered through `ctx.llm.registerAdapter`, so the NATIVE model picker
- *    lists `<runtime-id>/<model>`. The adapter never streams (fail closed):
- *    the virtual provider is a routing label, not an inference endpoint.
+ *    lists `<runtime-id>/<model>`. Only live DSH spawn children can stream
+ *    through the adapter.
  * 3. **Session promotion** — when a native blank Session records a virtual
  *    `model/selection`, this service creates an ExternalAgent session in the
  *    same cwd/workspace and marks the native Session with a durable promotion
@@ -32,10 +32,11 @@ import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
-import type { LlmProviderInfo } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmProviderInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm'
 import { RuntimeError, brandId } from '@dsh-ear/contracts'
 import type { AgentDefinition, AgentDefinitionId, AgentProbe } from '@dsh-ear/contracts'
+import { SubagentRuntime } from './subagent-runtime.ts'
 import { ExternalAgent } from '../agent/external-agent.ts'
 import type { LiveExternalAgent } from '../lifecycle/transactions.ts'
 import { markPromotedSession } from '../persistence/plugin-records.ts'
@@ -49,8 +50,8 @@ import { definitionOf } from './runtime-config.ts'
 import { detectKnownHarnesses } from './harness-detection.ts'
 import type { DetectedHarness, KnownHarnessDefinition } from './harness-detection.ts'
 import { installDefaultModelGuard } from './default-model-guard.ts'
-import { VirtualModelAdapter } from './virtual-models.ts'
-import type { VirtualModelRoute, VirtualModelRoutes } from './virtual-models.ts'
+import { createVirtualModelAdapter } from './virtual-models.ts'
+import type { VirtualModelAdapter, VirtualModelRoute, VirtualModelRoutes } from './virtual-models.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -162,7 +163,48 @@ export class ExternalAgentNativeService extends Service {
     'externalAgentDsh',
   ]
 
-  private readonly adapter = new VirtualModelAdapter()
+  private readonly children = new SubagentRuntime()
+  private adapter: VirtualModelAdapter | undefined
+  private readonly childStream = (options: GenerateOptions) => {
+    if (!options.sessionId) return
+    const session = this.hostCtx.sessions.get(SessionId(options.sessionId))
+    if (session?.header.origin !== 'subagent' || session.header.isSeeded || !session.header.parentSession)
+      return
+    const agent = this.hostCtx.agents.get(session.id)
+    if (agent?.session !== session) return
+    const events = session.ownEvents()
+    if (!events.some((event) => String(event.type) === 'subagent/descriptor')) return
+    // A failed previous step may have no assistant response to delimit it.
+    // Match the current input IDs against the model-facing projection.
+    const step = events.findLastIndex((event) => event.type === 'step/start')
+    const inputs = new Set(
+      events.slice(step + 1).flatMap((event) => (event.type === 'user/message' ? [event.data.id] : [])),
+    )
+    const messages = options.messages.filter(
+      (message) => message.role === 'user' && (message.id === undefined || inputs.has(message.id)),
+    )
+    return this.runChild(agent, { ...options, messages })
+  }
+
+  private async *runChild(agent: Agent, options: GenerateOptions): AsyncGenerator<StreamChunk> {
+    // Spawn copies the parent's header. Only the working-directory service
+    // knows the directory DSH resolved for this child, including overrides.
+    const directory = this.hostCtx.get('workingDirectory') as
+      { ensure(agent: Agent, signal?: AbortSignal): Promise<string> } | undefined
+    if (!directory) throw new RuntimeError('UNSUPPORTED', 'Subagent working directory unavailable')
+    const { session } = agent
+    const cwd = await directory.ensure(agent, options.signal)
+    options.signal?.throwIfAborted()
+    if (
+      !cwd ||
+      !this.started ||
+      this.hostCtx.agents.get(session.id) !== agent ||
+      this.hostCtx.sessions.get(session.id) !== session
+    )
+      throw new RuntimeError('INVALID_STATE', 'Subagent no longer has a live working directory')
+    yield* this.children.run(this.hostCtx.externalAgentDsh.runtime, session.id, cwd, options)
+  }
+
   /** Construction-time context; `this.ctx` inside a remotely called method can be the caller's shadow. */
   private readonly hostCtx: Context
   private registration: { (): void; replace(providers: string[]): void } | undefined
@@ -198,6 +240,7 @@ export class ExternalAgentNativeService extends Service {
     const disposeDisposed = ctx.on('session/disposed', (session: Session) => {
       this.releaseAdmission(session.id)
       this.promoting.delete(session.id)
+      void this.children.release(session.id).catch((error) => ctx.logger.warn(String(error)))
     })
     // Recovery without a client: a native agent published for a session whose
     // promotion was never acknowledged settles the source the same way an
@@ -223,6 +266,7 @@ export class ExternalAgentNativeService extends Service {
     this.started = true
     return async () => {
       this.started = false
+      await this.children.dispose()
       for (const id of this.admission.keys()) this.releaseAdmission(id)
       disposeDefaultGuard()
       disposeCreated()
@@ -507,13 +551,20 @@ export class ExternalAgentNativeService extends Service {
     }
     routes.sort((left, right) => left.providerId.localeCompare(right.providerId))
     this.routes = routes
-    this.adapter.setRoutes(routes)
     const providers = routes.map((route) => route.providerId)
     if (providers.length === 0) {
+      this.adapter?.setRoutes([])
       this.registration?.()
       this.registration = undefined
       return
     }
+    if (!this.adapter) {
+      const adapter = await createVirtualModelAdapter(routes, this.childStream)
+      // A newer refresh may have removed the last provider during import.
+      if (this.routes !== routes) return
+      this.adapter = adapter
+    }
+    this.adapter.setRoutes(routes)
     if (this.registration === undefined) {
       this.registration = this.hostCtx.llm.registerAdapter(providers, this.adapter)
       return
@@ -608,7 +659,7 @@ export class ExternalAgentNativeService extends Service {
   }
 
   private onSessionEvent(session: Session, event: SessionEvent): void {
-    if (!this.started || event.type !== 'model/selection') return
+    if (!this.started || event.type !== 'model/selection' || session.header.origin === 'subagent') return
     const selection = event.data as ModelSelection
     // The event lands durable before this listener runs; remembering the last
     // observed pick lets an in-flight promotion detect that a newer pick

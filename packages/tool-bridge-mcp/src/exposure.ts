@@ -9,6 +9,7 @@
  * @module @dsh-ear/tool-bridge-mcp/exposure
  */
 
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { RuntimeError } from '@dsh-ear/contracts'
 import type { ToolEndpointTransport } from '@dsh-ear/contracts'
@@ -47,7 +48,9 @@ export function createMcpToolExposure(options: McpToolExposureOptions = {}): Too
     async open(request) {
       generation += 1
       const state = createEndpointState(
-        `ear-tools-${generation}`,
+        // Keep model-visible tool names stable across reattachment. The
+        // gateway still authenticates each fresh endpoint generation.
+        `ear-tools-${createHash('sha256').update(request.sessionId).digest('hex').slice(0, 12)}`,
         request.sessionId,
         generation,
         request.gateway,

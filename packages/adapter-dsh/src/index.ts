@@ -63,8 +63,8 @@ export type {
   ModelDiscoveryResult,
   RuntimeConfigView,
 } from './native/service.ts'
-export { VirtualModelAdapter } from './native/virtual-models.ts'
-export type { VirtualModelRoute, VirtualModelRoutes } from './native/virtual-models.ts'
+export { createVirtualModelAdapter } from './native/virtual-models.ts'
+export type { VirtualModelAdapter, VirtualModelRoute, VirtualModelRoutes } from './native/virtual-models.ts'
 export { detectKnownHarnesses, resolveExecutable } from './native/harness-detection.ts'
 export type { DetectedHarness, KnownHarnessDefinition } from './native/harness-detection.ts'
 export { markPromotedSession, registerSessionRecordStore } from './persistence/plugin-records.ts'

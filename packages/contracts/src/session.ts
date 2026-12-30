@@ -92,6 +92,8 @@ export interface RuntimeBinding {
   readonly host?: HostSessionLink
   /** Version of the {@link SessionInstructions} negotiated at creation, when any. */
   readonly instructionsVersion?: string
+  /** This native session may retain tool guidance without a base prompt. */
+  readonly toolGuidanceSent?: boolean
   /** `active`: may be re-attached; `closed`: explicitly closed; `unrecoverable`: fail-closed forever. */
   readonly status: 'active' | 'closed' | 'unrecoverable'
   /** Epoch milliseconds. */
@@ -127,6 +129,8 @@ export type TurnOutcome =
 export interface RuntimeSessionSnapshot {
   readonly binding: RuntimeBinding
   readonly state: SessionState
+  /** Whether a blank refresh can replace the native session without losing work or children. */
+  readonly canRefreshBlankSession: boolean
   /** Capabilities negotiated by the current connection; absent while not attached. */
   readonly capabilities?: AgentCapabilities
   readonly activeTurnId?: TurnId

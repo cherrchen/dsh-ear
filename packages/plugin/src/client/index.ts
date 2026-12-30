@@ -67,6 +67,8 @@ import {
 } from './views.tsx'
 import {
   NativeSubagentsOption,
+  NativeSubagentsPane,
+  SUBAGENT_PANE,
   ExternalModeSelect,
   ExternalRuntimeDock,
   ExternalSessionBadge,
@@ -184,12 +186,24 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.register(
       {
         name: 'conversation.input.model.options',
-        id: 'external-native-subagents',
+        id: SUBAGENT_PANE,
         order: -10, // Before agent-team (default order 0).
         locale: NS,
         inject: () => face,
       },
       NativeSubagentsOption,
+    ),
+  )
+
+  ctx.slots.inject('conversation.input.model.pane', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.input.model.pane',
+        key: SUBAGENT_PANE,
+        locale: NS,
+        inject: () => face,
+      },
+      NativeSubagentsPane,
     ),
   )
 

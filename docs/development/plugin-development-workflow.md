@@ -51,13 +51,13 @@ pnpm smoke:compose      # 组合门禁（需要先 build）：真实 dsh plugin 
 pnpm smoke              # = smoke:compose
 pnpm pack:check         # 打包产物门禁：tarball 必备成员、exports 目标、patch 引用模块、@dsh-ear 零引用
 pnpm smoke:packed       # tarball 经 dsh plugin add 装进隔离 $DSH_HOME，从安装副本跑组合冒烟（需要先 build）
-pnpm verify:all         # lint → format:check → typecheck → arch:check → build → test:host → test:coverage → coverage:check → smoke → pack:check → smoke:packed → docs:check
+pnpm verify:all         # lint → format:check → typecheck → arch:check → build → test:coverage → coverage:check → smoke → pack:check → smoke:packed → docs:check
 pnpm docs:check         # 文档结构检查
 ```
 
 两个冒烟都要求 `packages/plugin/lib/` 已构建（冒烟脚本会检查并提示 `pnpm build`）。
 
-`pnpm verify:all` **故意不含** `compat:check`：升级车道需要在一个还不在 allowlist 上的候选版本上跑完整矩阵，而静态门禁按设计会拒绝那棵树。CI 主车道单独跑 `compat:check`，位置在 lint 之前（见 §5）。
+`pnpm verify:all` **故意不含** `compat:check`：升级车道需要在一个还不在 allowlist 上的候选版本上跑完整矩阵，而静态门禁按设计会拒绝那棵树。CI 主车道单独跑 `compat:check`，位置在 lint 之前（见 §5）。`verify:all` 通过覆盖率命令执行常规测试。完整本地验证还需单独运行 `pnpm test:host` 和 `pnpm test:e2e`。
 
 **`pnpm test` 必须在 `pnpm build` 之后**：`packages/plugin/test/client-bundle.spec.ts` 断言的是**构建产物** `packages/plugin/lib/client.js`（浏览器闭包工厂形态、模块表依赖清单）；`lib/` 不进 Git，干净检出上没有可断言的字节。
 

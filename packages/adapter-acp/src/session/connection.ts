@@ -75,11 +75,16 @@ const EXIT_FAILURE_GRACE_MS = 250
  * `append` mode with a single text block — never `override`, never a fallback
  * when the capability is absent (the core refuses earlier).
  */
-function systemPromptParam(instructions: SessionInstructions | undefined): {
+function systemPromptParam(
+  instructions: SessionInstructions | undefined,
+  clear = false,
+): {
   systemPrompt?: { mode: 'append'; content: [{ type: 'text'; text: string }] }
 } {
-  if (instructions === undefined) return {}
-  return { systemPrompt: { mode: 'append', content: [{ type: 'text', text: instructions.text }] } }
+  // ACP permits retaining the stored prompt on omission or null. An explicit
+  // empty append still requires one text block, never an empty content array.
+  if (instructions === undefined && !clear) return {}
+  return { systemPrompt: { mode: 'append', content: [{ type: 'text', text: instructions?.text ?? '' }] } }
 }
 
 /**
@@ -194,10 +199,19 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
   readonly exitedFailure: Promise<RuntimeFailure>
   isClosed = false
 
-  async request<T>(method: string, params: unknown, operation: string): Promise<T> {
+  async request<T>(method: string, params: unknown, operation: string, signal?: AbortSignal): Promise<T> {
     const context: ErrorContext = { operation, authMethods: this.authMethods }
     try {
-      return (await this.ctx.request(method, params)) as T
+      return (await this.ctx.request(
+        method,
+        params,
+        signal === undefined
+          ? undefined
+          : {
+              cancellationSignal: signal,
+              stopWaitingOnCancel: true,
+            },
+      )) as T
     } catch (error) {
       throw await this.mapRequestError(error, context)
     }
@@ -371,6 +385,7 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
         methods.agent.session.new,
         { cwd: request.cwd, mcpServers, ...systemPromptParam(request.instructions) },
         'session/new',
+        request.signal,
       )
 
       return this.registerSession(response.sessionId, request.sink, {
@@ -392,10 +407,12 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
           {
             sessionId,
             cwd: request.cwd,
-            ...(mcpServers.length > 0 ? { mcpServers } : {}),
-            ...systemPromptParam(request.instructions),
+            // Omission may keep the harness's previous servers after revocation.
+            mcpServers,
+            ...systemPromptParam(request.instructions, request.clearInstructions),
           },
           'session/resume',
+          request.signal,
         )
         return this.registerSession(sessionId, request.sink, {
           modes: response.modes ?? null,
@@ -414,8 +431,14 @@ export class AcpConnection implements RuntimeConnection, AcpSessionHost {
       try {
         const response = await this.request<LoadSessionResponse | undefined>(
           methods.agent.session.load,
-          { sessionId, cwd: request.cwd, mcpServers, ...systemPromptParam(request.instructions) },
+          {
+            sessionId,
+            cwd: request.cwd,
+            mcpServers,
+            ...systemPromptParam(request.instructions, request.clearInstructions),
+          },
           'session/load',
+          request.signal,
         )
         const negotiated = this.negotiatedFor(response ?? {})
         session.applySessionResponse({

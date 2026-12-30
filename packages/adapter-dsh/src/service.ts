@@ -95,6 +95,9 @@ export class DshIntegrationService extends Service {
   private inboxHandle: ProjectionHandle<InboxProjectionState> | undefined
   private externalRuntimeHandle: ProjectionHandle<ExternalAgentRuntimeProjection> | undefined
   private readonly live = new Map<SessionId, LiveExternalAgent>()
+  // A revoked connection can still carry delegation instructions until refreshed.
+  private readonly pendingDelegationRemoval = new WeakSet<LiveExternalAgent>()
+  private readonly delegationWrites = new WeakMap<LiveExternalAgent, Promise<unknown>>()
   private readonly resuming = new Map<SessionId, Promise<LiveExternalAgent>>()
   private readonly creating = new Set<Promise<LiveExternalAgent>>()
   private readonly workspaceAttachAttempted = new Set<SessionId>()
@@ -470,15 +473,54 @@ export class DshIntegrationService extends Service {
         details: { sessionId },
       })
     }
+    // Start the first operation synchronously to reserve maintenance or
+    // revoke immediately. Later requests must see the preceding ledger write,
+    // even when that operation failed or the caller did not await it.
+    const previous = this.delegationWrites.get(live)
+    const apply = () => this.updateDelegation(live, delegation, enabled)
+    const write = previous ? previous.then(apply, apply) : apply()
+    this.delegationWrites.set(live, write)
+    try {
+      return await write
+    } finally {
+      if (this.delegationWrites.get(live) === write) this.delegationWrites.delete(live)
+    }
+  }
+
+  private async updateDelegation(
+    live: LiveExternalAgent,
+    delegation: NativeSubagentDelegation,
+    enabled: boolean,
+  ): Promise<{ enabled: boolean; exposure: string }> {
+    const sessionId = live.session.id
+    if (this.live.get(sessionId) !== live) throw new RuntimeError('NOT_FOUND', 'Session is no longer live')
     const runtimeSessionId = sessionId as unknown as RuntimeSessionId
     if (!enabled) {
-      live.agent.deferToolSetup(undefined)
+      // Repeated off requests must preserve a pending connection refresh.
+      if (!delegation.ledgerFor(live.session).enabled && !delegation.hasGrants(runtimeSessionId))
+        return { enabled: false, exposure: 'detached' }
+      if (delegation.hasGrants(runtimeSessionId)) this.pendingDelegationRemoval.add(live)
+      const blank = this.turnHistory(live.session) === 'blank'
+      // Revocation cannot edit an ACP prompt already in flight. Rebuild
+      // the negotiated connection before the next submission.
+      live.agent.deferToolSetup(
+        this.pendingDelegationRemoval.has(live)
+          ? async (signal) => {
+              await this.refreshDelegation(live, blank, false, signal)
+              this.pendingDelegationRemoval.delete(live)
+            }
+          : undefined,
+      )
       await delegation.revokeAndDetach(runtimeSessionId)
       await delegation.writeAccessRecord(live.session, false)
       return { enabled: false, exposure: 'detached' }
     }
     const history = this.turnHistory(live.session)
-    if (history !== 'blank' && live.binding.resumeStrategy === 'none') {
+    const snapshot = live.runtime.snapshot()
+    if (
+      snapshot.binding.resumeStrategy === 'none' &&
+      (history !== 'blank' || !snapshot.canRefreshBlankSession)
+    ) {
       throw new RuntimeError(
         'UNSUPPORTED',
         `the harness of external session "${sessionId}" cannot resume sessions; ` +
@@ -500,7 +542,7 @@ export class DshIntegrationService extends Service {
       transaction = live.agent.runMaintenance(async () => {
         if (history === 'blank') {
           await delegation.writeAccessRecord(live.session, true)
-          live.agent.deferToolSetup(async () => {
+          live.agent.deferToolSetup(async (signal) => {
             if (!delegation.ledgerFor(live.session).enabled) return
             await delegation.attachAndGrant(runtimeSessionId)
             try {
@@ -509,7 +551,8 @@ export class DshIntegrationService extends Service {
                 await delegation.revokeAndDetach(runtimeSessionId)
                 return
               }
-              await live.runtime.refreshBlankSession()
+              await this.refreshDelegation(live, true, true, signal)
+              this.pendingDelegationRemoval.delete(live)
             } catch (error) {
               await delegation.revokeAndDetach(runtimeSessionId).catch(() => {})
               throw error
@@ -521,6 +564,7 @@ export class DshIntegrationService extends Service {
         try {
           await delegation.writeAccessRecord(live.session, true)
           await live.runtime.detach()
+          this.pendingDelegationRemoval.delete(live)
         } catch (error: unknown) {
           // Half-enabled is never a valid end state: the grant dies with the
           // transaction so ledger, grants and attachment never disagree.
@@ -537,6 +581,27 @@ export class DshIntegrationService extends Service {
     }
     await transaction
     return { enabled: true, exposure: 'pending' }
+  }
+
+  // An ACP child can be announced before session/new completes. Such a
+  // parent has no DSH turns yet but its native identity must be preserved.
+  private async refreshDelegation(
+    live: LiveExternalAgent,
+    blank: boolean,
+    enabled: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const snapshot = live.runtime.snapshot()
+    if (snapshot.state === 'detached') return
+    if (blank && snapshot.canRefreshBlankSession) {
+      await live.runtime.refreshBlankSession({ signal, allowEmpty: !enabled })
+    } else if (snapshot.binding.resumeStrategy !== 'none') {
+      await live.runtime.detach()
+    } else if (enabled) {
+      throw new RuntimeError('UNSUPPORTED', 'Cannot replace a session with children or resume this harness')
+    }
+    // Without resume, revocation still takes effect on the live connection.
   }
 
   private turnHistory(session: Session): 'blank' | 'completed' | 'incomplete' {

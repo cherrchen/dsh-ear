@@ -170,7 +170,7 @@ async function negotiate(
         clientCapabilities: buildClientCapabilities(definition, host),
         clientInfo: CLIENT_INFO,
       },
-      signal === undefined ? undefined : { cancellationSignal: signal },
+      signal === undefined ? undefined : { cancellationSignal: signal, stopWaitingOnCancel: true },
     )
     const response = (await Promise.race([
       request,

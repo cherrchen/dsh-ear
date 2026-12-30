@@ -98,9 +98,25 @@ export type ExternalAgentKey =
   | 'config.category.mode'
   | 'config.category.effort'
   | 'config.category.other'
+  | 'config.subagents'
+  | 'config.dshDelegation'
+  | 'config.nativeDelegation'
+  | 'task.start'
+  | 'task.status'
+  | 'task.cancel'
+  | 'task.raw'
+  | 'task.starting'
+  | 'task.unknown'
+  | 'task.running'
+  | 'task.completed'
+  | 'task.failed'
+  | 'task.cancelled'
+  | 'task.interrupted'
+  | 'task.empty'
+  | 'task.truncated'
+  | 'task.result'
   | 'config.nativeSubagents'
-  | 'config.nativeSubagentsHint'
-  | 'config.nativeSubagentsToggle'
+  | 'config.externalSubagents'
   | 'mode.aria'
   | 'status.starting'
   | 'status.idle'
@@ -155,7 +171,6 @@ export type ExternalAgentKey =
   | 'runtimes.envPolicyInherit'
   | 'runtimes.envPolicyHint'
   | 'runtimes.fieldNativeSubagents'
-  | 'runtimes.nativeSubagentsHint'
   | 'runtimes.fieldPassEnv'
   | 'runtimes.passEnvHint'
   | 'runtimes.fieldEnv'
@@ -273,9 +288,25 @@ export const zh: Record<ExternalAgentKey, string> = {
   'config.category.mode': '模式',
   'config.category.effort': '推理强度',
   'config.category.other': '其他',
+  'config.subagents': '子智能体',
+  'config.dshDelegation': '通过 DSH 委派任务，在子智能体面板中查看进度。',
+  'config.nativeDelegation': '使用外部框架自带的子智能体。',
+  'task.start': '委派子智能体',
+  'task.status': '查询子智能体',
+  'task.cancel': '停止子智能体',
+  'task.raw': '原始详情',
+  'task.starting': '启动中',
+  'task.unknown': '状态未知',
+  'task.running': '运行中',
+  'task.completed': '已完成',
+  'task.failed': '失败',
+  'task.cancelled': '已取消',
+  'task.interrupted': '已中断',
+  'task.empty': '暂无任务',
+  'task.truncated': '结果已截断',
+  'task.result': '子智能体回复',
   'config.nativeSubagents': 'DSH 子智能体',
-  'config.nativeSubagentsHint': '允许此会话调用 DSH 子智能体吗？',
-  'config.nativeSubagentsToggle': '切换 DSH 子智能体委派',
+  'config.externalSubagents': '外部子智能体',
   'mode.aria': '外部 Harness 模式:{name}',
   'status.starting': '启动中',
   'status.idle': '空闲',
@@ -327,8 +358,7 @@ export const zh: Record<ExternalAgentKey, string> = {
   'runtimes.envPolicyMinimal': '最小(推荐)',
   'runtimes.envPolicyInherit': '继承 Host 全部环境',
   'runtimes.envPolicyHint': '最小:仅系统基础变量和你显式透传的变量。',
-  'runtimes.fieldNativeSubagents': '新会话授予 DSH 子智能体委派',
-  'runtimes.nativeSubagentsHint': '允许新会话调用 DSH 子智能体吗？',
+  'runtimes.fieldNativeSubagents': '新会话的子智能体',
   'runtimes.fieldPassEnv': '透传的变量名(逗号分隔)',
   'runtimes.passEnvHint': '仅变量名;值只从 Host 读取。',
   'runtimes.fieldEnv': 'KEY=VALUE 环境变量',
@@ -440,9 +470,25 @@ export const en: Record<ExternalAgentKey, string> = {
   'config.category.mode': 'Mode',
   'config.category.effort': 'Reasoning effort',
   'config.category.other': 'Other',
-  'config.nativeSubagents': 'DSH subagents',
-  'config.nativeSubagentsHint': 'Allow this session to use DSH subagents?',
-  'config.nativeSubagentsToggle': 'Toggle DSH subagent delegation',
+  'config.subagents': 'Subagents',
+  'config.dshDelegation': 'Delegate through DSH and track tasks in the Subagents panel.',
+  'config.nativeDelegation': 'Use the external harness’s built-in subagents.',
+  'task.start': 'Delegate to subagent',
+  'task.status': 'Check subagent',
+  'task.cancel': 'Stop subagent',
+  'task.raw': 'Raw details',
+  'task.starting': 'Starting',
+  'task.unknown': 'Status unknown',
+  'task.running': 'Running',
+  'task.completed': 'Completed',
+  'task.failed': 'Failed',
+  'task.cancelled': 'Cancelled',
+  'task.interrupted': 'Interrupted',
+  'task.empty': 'No tasks',
+  'task.truncated': 'Result truncated',
+  'task.result': 'Subagent response',
+  'config.nativeSubagents': 'DSH Subagent',
+  'config.externalSubagents': 'Native Subagent',
   'mode.aria': 'External harness mode: {name}',
   'status.starting': 'Starting',
   'status.idle': 'Idle',
@@ -496,8 +542,7 @@ export const en: Record<ExternalAgentKey, string> = {
   'runtimes.envPolicyMinimal': 'Minimal (recommended)',
   'runtimes.envPolicyInherit': 'Inherit the full Host environment',
   'runtimes.envPolicyHint': 'Minimal: system base variables and the names you pass through only.',
-  'runtimes.fieldNativeSubagents': 'Grant DSH subagent delegation to new sessions',
-  'runtimes.nativeSubagentsHint': 'Allow new sessions to use DSH subagents?',
+  'runtimes.fieldNativeSubagents': 'Subagents for new sessions',
   'runtimes.fieldPassEnv': 'Passed-through names (comma separated)',
   'runtimes.passEnvHint': 'Names only; values stay on the Host.',
   'runtimes.fieldEnv': 'Environment (KEY=VALUE)',

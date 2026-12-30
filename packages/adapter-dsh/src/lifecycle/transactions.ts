@@ -18,7 +18,7 @@ import type { AgentRegistry, ModelSelection, SessionStartSource } from '@deepsee
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionStore } from '@deepseek-ai/dsh-session'
 import type { SessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
-import { SessionPreparation } from '@deepseek-ai/dsh-session-store'
+import { pluginRecordOf, SessionPreparation } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type { Scope } from '@deepseek-ai/dsh-scope'
 import { randomUUID } from 'node:crypto'
@@ -33,8 +33,8 @@ import type {
 } from '@dsh-ear/contracts'
 import { ExternalAgent } from '../agent/external-agent.ts'
 import type { InboxProjectionState } from '../agent/inbox.ts'
-import { applyHarnessSelection } from '../agent/harness-selection.ts'
-import { SessionRecordWriter } from '../persistence/plugin-records.ts'
+import { applyHarnessSelection, HarnessSelectionSupport } from '../agent/harness-selection.ts'
+import { type ExternalAgentRecord, SessionRecordWriter } from '../persistence/plugin-records.ts'
 import { HarnessChildrenProjector } from '../subagents/harness-children.ts'
 import type { OpenedBindingStore } from '../persistence/binding-store.ts'
 
@@ -289,7 +289,18 @@ export async function resumeExternalSession(
   try {
     data = await deps.sessionData.open(sessionId, { mode: 'write' })
     const persisted = await data.readEvents()
-    const selection = lastModelSelection(persisted)
+    // A lazy handle has no config yet. Recover the controls previously
+    // advertised for this session, even if its last snapshot omitted one.
+    const selectionSupport = new HarnessSelectionSupport()
+    let selection: ModelSelection | undefined
+    for (const event of persisted) {
+      if (event.type === 'model/selection') selection = event.data
+      const record = pluginRecordOf(event)
+      if (record?.type !== 'plugin:dsh-ear/session') continue
+      const fact = (record.data as ExternalAgentRecord | undefined)?.event
+      if (fact?.type === 'config.updated' && Array.isArray(fact.options))
+        selectionSupport.observe(fact.options.filter((option) => option?.id !== undefined))
+    }
     preparation = SessionPreparation.create(deps.sessions.prepare(data, { mode: 'restore' }))
     await data.flush()
     const owned = data
@@ -300,6 +311,7 @@ export async function resumeExternalSession(
       data: owned,
       runtime,
       source: 'resume',
+      selectionSupport,
       pending,
       agentDefinitionId: binding.agentDefinitionId,
       binding,
@@ -344,17 +356,9 @@ interface InitializeOptions {
   readonly binding: RuntimeBinding
   /** Virtual model selection recorded (resume) or to record (create). */
   readonly modelSelection?: ModelSelection
+  readonly selectionSupport?: HarnessSelectionSupport
   /** Whether this transaction appends the selection (create) or it already exists (resume). */
   readonly writeModelSelection?: boolean
-}
-
-/** The most recent durable `model/selection` payload, if any. */
-function lastModelSelection(events: readonly { type: string; data: unknown }[]): ModelSelection | undefined {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    if (event?.type === 'model/selection') return event.data as ModelSelection
-  }
-  return undefined
 }
 
 /**
@@ -394,6 +398,7 @@ async function initialize(deps: LifecycleDeps, options: InitializeOptions): Prom
       readInbox: deps.inboxHandle.readerFor(session),
       records,
       ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
+      ...(options.selectionSupport ? { selectionSupport: options.selectionSupport } : {}),
       ...(deps.declaredModels === undefined ? {} : { declaredModels: deps.declaredModels }),
       ...(deps.handoff === undefined ? {} : { handoff: deps.handoff }),
       childTitle: (childSessionId) => projector.childTitle(childSessionId),

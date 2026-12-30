@@ -35,6 +35,7 @@ import {
   createWorkspace,
   dismissBlockingDialogs,
   dismissFirstRun,
+  expandTurnProcess,
   dshRuntimeLib,
   E2E_OVERLAY_TAIL,
   FIXTURE_REL,
@@ -121,29 +122,6 @@ async function sendPrompt(page: Page, text: string): Promise<void> {
   await composer.click()
   await page.keyboard.type(text)
   await page.getByRole('button', { name: 'Send message' }).click()
-}
-
-/**
- * Expand the folded disclosures so member nodes become visible. Two
- * nested layers exist: the `turn-process` seat button (mounts only once
- * the Turn is closed) and each `[data-step-process]` group header, whose
- * body carries `hidden` while collapsed.
- */
-async function expandTurnProcess(page: Page): Promise<void> {
-  const button = page.locator('[data-chat-flow-kind="turn-process"] button').first()
-  await button.waitFor({ state: 'visible', timeout: 20_000 }).catch(() => {})
-  if (await button.isVisible().catch(() => false)) {
-    if ((await button.getAttribute('data-open')) === null) {
-      await button.click()
-      await page.waitForTimeout(600)
-    }
-  }
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    const collapsed = page.locator('[data-step-process] button[aria-expanded="false"]').first()
-    if ((await collapsed.count()) === 0) return
-    await collapsed.click().catch(() => {})
-    await page.waitForTimeout(500)
-  }
 }
 
 /**
@@ -540,15 +518,13 @@ test('config modal round-trips a runtime option to the harness', async ({ page }
   await shot(page, 'e2e-06-config-applied')
   await page.keyboard.press('Escape')
 
-  // Native model picker on an external session: it now carries the virtual
-  // `<runtime>/<model>` route the session was promoted with (Phase B), so the
-  // user's native selection and the runtime's authority are visible together.
-  await page
-    .getByRole('button', { name: /select model/i })
-    .first()
-    .click()
-  const currentRoute = page.locator('[data-provider-id="e2e-main"][data-model-id="fast"]')
-  await expect(currentRoute.first()).toBeVisible({ timeout: 10_000 })
+  // Verify the selected route on the trigger itself. An unselected model
+  // can also be visible once the native picker is open.
+  const picker = page.getByRole('button', { name: /select model/i }).first()
+  await expect(picker.locator('[data-provider-id="e2e-main"][data-model-id="smart"]')).toBeVisible({
+    timeout: 10_000,
+  })
+  await picker.click()
   await shot(page, 'e2e-07-native-picker-virtual-model')
   await page.keyboard.press('Escape')
 })

@@ -13,6 +13,7 @@
  *    with the offending versions named.
  */
 
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -131,10 +132,29 @@ describe('host-service package inspection', () => {
     }
   })
 
-  it('declares the plugin no runtime-loaded optional packages yet', () => {
-    // If your plugin dynamically imports an optional peer, move it here and add
-    // a test proving that the copy inside this tree testifies.
-    expect(RUNTIME_OPTIONAL_PACKAGES).toEqual([])
+  it('loads the built service without resolving the optional LLM peer at import time', () => {
+    // Use a separate loader so the host's own transitive dependencies still
+    // resolve normally and no module cache can hide a static value import.
+    const probe = `
+      import { registerHooks } from 'node:module'
+      import { pathToFileURL } from 'node:url'
+      const root = pathToFileURL('lib/').href
+      registerHooks({
+        resolve(specifier, context, next) {
+          if (context.parentURL?.startsWith(root) && specifier === '@deepseek-ai/dsh-llm') {
+            throw new Error('The optional LLM peer must be loaded on demand')
+          }
+          return next(specifier, context)
+        },
+      })
+      await import('./lib/service.js')
+    `
+    execFileSync(process.execPath, ['--input-type=module', '--eval', probe], { cwd: PACKAGE_ROOT })
+  })
+
+  it('checks the LLM adapter copy that virtual routes dynamically import', () => {
+    expect(RUNTIME_OPTIONAL_PACKAGES).toEqual(['@deepseek-ai/dsh-llm'])
+    expect(readInstalledVersion('@deepseek-ai/dsh-llm')).toBe(manifest.devDependencies['@deepseek-ai/dsh'])
   })
 })
 

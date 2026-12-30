@@ -1216,3 +1216,76 @@ describe('endpoint lifecycle on failed attach', () => {
     await session.close()
   })
 })
+
+it('resets only a previously sent tool-only prompt, including after a blank refresh', async () => {
+  const f = makeFixture({
+    capabilities: makeCapabilities({
+      session: { systemPromptAppend: { supported: true } },
+      injection: 'session-start',
+      transports: ['http'],
+    }),
+    exposureTransports: ['http'],
+  })
+  const contributor = f.service.tools.contributor(contributorId('guide'))
+  const { toolId } = contributor.register(
+    { name: toolName('task'), description: 'task', sessionInstructions: 'Use task.', inputSchema: SCHEMA },
+    async () => ({ content: [] }),
+  )
+  const resets: boolean[] = []
+  f.runtime.onResume = (request) => {
+    resets.push(request.clearInstructions === true)
+  }
+  try {
+    const fresh = await f.service.createSession({ agentId: f.agent.id, cwd: '/w' })
+    await fresh.detach()
+    await f.service.resumeSession(fresh.id)
+    expect(resets).toEqual([false])
+    const session = await f.service.createSession({ agentId: f.agent.id, cwd: '/w' })
+    await contributor.attach(session.id, toolId)
+    await session.refreshBlankSession()
+    expect((await f.service.getBinding(session.id))?.toolGuidanceSent).toBe(true)
+    await contributor.detach(session.id, toolId)
+    await session.detach()
+    await f.service.resumeSession(session.id)
+    expect(resets).toEqual([false, true])
+    expect(f.runtime.resumedSessions.at(-1)?.instructions).toBeUndefined()
+  } finally {
+    await f.service.dispose()
+  }
+})
+
+it('appends tool guidance only for exposed tools and keeps the original session prefix', async () => {
+  const f = makeFixture({
+    capabilities: makeCapabilities({
+      session: { systemPromptAppend: { supported: true } },
+      injection: 'live',
+      transports: ['http'],
+    }),
+    exposureTransports: ['http'],
+  })
+  const contributor = f.service.tools.contributor(contributorId('guide'))
+  const { toolId } = contributor.register(
+    { name: toolName('task'), description: 'task', sessionInstructions: 'Use task.', inputSchema: SCHEMA },
+    async () => ({ content: [] }),
+  )
+  const instructions = { version: 'v1', text: 'Stable prefix.' }
+  const session = await f.service.createSession({
+    agentId: f.agent.id,
+    cwd: '/w',
+    instructions,
+    prepareTools: async (id) => {
+      await contributor.attach(id, toolId)
+    },
+  })
+  expect(f.runtime.createdSessions[0]?.instructions?.text).toBe('Stable prefix.\nUse task.')
+  await session.detach()
+  await session.submit([{ type: 'text', text: 'next' }])
+  await session.whenIdle()
+  expect(f.runtime.resumedSessions[0]?.instructions?.text).toBe('Stable prefix.\nUse task.')
+  await contributor.detach(session.id, toolId)
+  await session.detach()
+  await session.submit([{ type: 'text', text: 'again' }])
+  await session.whenIdle()
+  expect(f.runtime.resumedSessions[1]?.instructions).toEqual(instructions)
+  await f.service.dispose()
+})

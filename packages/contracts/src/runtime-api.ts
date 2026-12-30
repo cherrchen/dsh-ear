@@ -97,7 +97,7 @@ export interface RuntimeSessionHandle {
   /** Runtime-owned configuration currently advertised. */
   configOptions(): readonly ConfigOption[]
   /** @throws RuntimeError `UNSUPPORTED` when configuration is not supported, `INVALID_INPUT` for an unknown option/value. */
-  setConfigOption(optionId: string, value: string): Promise<readonly ConfigOption[]>
+  setConfigOption(optionId: string, value: string, signal?: AbortSignal): Promise<readonly ConfigOption[]>
   /** @throws RuntimeError `NOT_FOUND` when the request is no longer pending. */
   respondToPermission(requestId: PermissionRequestId, outcome: PermissionOutcome): void
   /**
@@ -112,8 +112,10 @@ export interface RuntimeSessionHandle {
   subscribe(listener: RuntimeEventListener): () => void
   /** Resolve once no turn is running and nothing is queued. */
   whenIdle(): Promise<void>
+  /** Re-attach this handle without submitting input, so the host can configure it first. */
+  attach(signal?: AbortSignal): Promise<void>
   /** Replace a never-used native session with one advertising the current tools. */
-  refreshBlankSession(): Promise<void>
+  refreshBlankSession(options?: { allowEmpty?: boolean; signal?: AbortSignal }): Promise<void>
   /**
    * Release the live connection, keeping the binding `active` for a later resume.
    * The native session stays intact.

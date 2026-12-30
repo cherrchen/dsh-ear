@@ -2,6 +2,8 @@
 
 ## Status
 
+子会话的虚拟模型路由例外见 [ADR-0017](./ADR-0017-subagent-routing.md)。
+
 Proposed（2026-12-26，随 `feat/model-transition-and-subagent-integration` 的 PR 审查；合并即视为 Accepted）
 
 ## Date

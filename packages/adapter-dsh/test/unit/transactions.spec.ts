@@ -15,7 +15,13 @@ import type {
   RuntimeSessionId,
 } from '@dsh-ear/contracts'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { createFakeLifecycleEnv, createFakeSessionData, FakeSessionData, flush } from '../support/fakes.ts'
+import {
+  createFakeLifecycleEnv,
+  createFakeSessionData,
+  FakeSessionData,
+  flush,
+  textMessage,
+} from '../support/fakes.ts'
 import {
   createExternalSession,
   mintExternalSessionId,
@@ -648,6 +654,42 @@ describe('virtual model selection through the lifecycle', () => {
     expect(live.agent.model.current()).toEqual({ provider: 'devin', model: 'swe-2' })
     // The transaction writes the native model/selection event after publication.
     expect(env.agents.announced).toHaveLength(1)
+  })
+
+  it('recovers earlier model controls even with missing or malformed later snapshots', async () => {
+    const env = createFakeLifecycleEnv()
+    const sessionId = SessionId('external-selection-controls')
+    env.bindings.records.set(sessionId, binding(sessionId))
+    const config = (seq: number, options: unknown) => ({
+      type: 'plugin:dsh-ear/session',
+      ignorable: true,
+      seq,
+      time: seq + 1,
+      data: { event: { type: 'config.updated', options } },
+    })
+    env.sessionData.nextData = createFakeSessionData({
+      id: sessionId,
+      header: { cwd: '/work', agentPreset: EXTERNAL_SESSION_AGENT_PRESET },
+      events: [
+        config(0, [{ id: 'variant', category: 'model' }]),
+        { type: 'model/selection', data: { provider: 'def-1', model: 'smart' }, seq: 1, time: 2 },
+        config(2, [null]),
+        config(3, 'invalid'),
+        config(4, []),
+      ],
+    })
+    const live = await resumeExternalSession(deps(env), sessionId)
+    expect(live.agent.model.current()?.model).toBe('smart')
+    await live.runtime.detach()
+    live.agent.followup(textMessage('do not run on a default model'))
+    await live.agent.whenIdle()
+    expect(env.runtimeHandle.submits).toHaveLength(0)
+    expect(
+      live.session
+        .ownEvents()
+        .filter((event) => event.type === 'turn/end')
+        .at(-1)?.data,
+    ).toMatchObject({ reason: { kind: 'error', error: { code: 'INVALID_STATE' } } })
   })
 
   it('restores the persisted selection on resume instead of writing a duplicate', async () => {

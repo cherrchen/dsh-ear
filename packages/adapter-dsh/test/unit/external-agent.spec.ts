@@ -110,6 +110,51 @@ const STEERING_CAPS = {
 } as never
 
 describe('ExternalAgent turn driving', () => {
+  it('durably cancels both inbox queues on permanent failure and rejects later input', async () => {
+    const { agent, runtime, appended } = harness()
+    runtime.state = 'starting'
+    agent.send(textMessage('turn'), 'next-turn', true)
+    agent.send(textMessage('step'), 'next-step', false)
+    const idle = agent.whenIdle()
+    const failure = { code: 'NOT_FOUND', message: 'session no longer exists' } as const
+    runtime.state = 'failed'
+    runtime.emit({ type: 'session.state', state: 'failed', failure })
+    await idle
+    expect(appended.filter(([kind]) => kind === 'agent/inbox/spliced').slice(-2)).toMatchObject([
+      ['agent/inbox/spliced', { target: 'next-step', outcome: 'canceled', removedCount: 1 }],
+      ['agent/inbox/spliced', { target: 'next-turn', outcome: 'canceled', removedCount: 1 }],
+    ])
+    expect(() => agent.followup(textMessage('later'))).toThrowError(expect.objectContaining(failure))
+    expect(() => agent.steer(textMessage('later'))).toThrowError(expect.objectContaining(failure))
+    expect(runtime.submits).toHaveLength(0)
+    await agent.dispose()
+  })
+
+  it.each(['before', 'after'])(
+    'settles a failed lazy resume %s the queued receipt returns',
+    async (timing) => {
+      const { agent, runtime, appended } = harness()
+      const failure = { code: 'RESUME_UNAVAILABLE', message: 'gone' } as const
+      const fail = () => {
+        runtime.state = 'failed'
+        runtime.emit({ type: 'session.state', state: 'failed', failure })
+      }
+      runtime.submit = async () => {
+        runtime.state = 'starting'
+        if (timing === 'before') fail()
+        return { disposition: 'queued', inputId: brandId<InputId>('queued') }
+      }
+      agent.followup(textMessage('next'))
+      await flush()
+      if (timing === 'after') fail()
+      await flush()
+      expect(agent.status).toBe('idle')
+      expect(turnEnds(appended)).toEqual([{ turn: 1, reason: { kind: 'error', error: failure } }])
+      await agent.whenIdle()
+      await agent.dispose()
+    },
+  )
+
   it('runs one turn: claim → turn/start + step/user message → submit → turn/end', async () => {
     const { appended, runtime, agent, inboxState } = harness()
     const message = textMessage('hello harness')
@@ -1033,6 +1078,19 @@ describe('ExternalAgent model routing (Phase B)', () => {
     await flush(6)
   })
 
+  it('does not submit the first turn if the initial selection is still unconfirmed', async () => {
+    const { agent, runtime, appended } = modelHarness({
+      modelSelection: { provider: 'def-1', model: 'smart' },
+    })
+    runtime.setConfigOption = async () => runtime.configOptions()
+    agent.followup(textMessage('go'))
+    await agent.whenIdle()
+    expect(runtime.submits).toHaveLength(0)
+    expect(turnEnds(appended)).toMatchObject([
+      { reason: { kind: 'error', error: { code: 'INVALID_STATE' } } },
+    ])
+  })
+
   it('a rejected deferred pick fails the submit turn closed exactly once', async () => {
     const { appended, runtime, agent } = modelHarness({ configOptions: [] })
     agent.model.select({ provider: 'def-1', model: 'smart' })
@@ -1049,24 +1107,125 @@ describe('ExternalAgent model routing (Phase B)', () => {
     expect(agent.status).toBe('idle')
   })
 
+  it.each(['refused', 'ignored', 'missing'])(
+    'blocks the prompt if resume leaves the model %s',
+    async (mode) => {
+      const { agent, runtime, appended } = modelHarness({
+        modelSelection: { provider: 'def-1', model: 'smart' },
+      })
+      await runtime.detach()
+      if (mode === 'refused') runtime.configSetError = new Error('switch refused')
+      if (mode === 'ignored') runtime.setConfigOption = async () => runtime.configOptionsValue
+      if (mode === 'missing') runtime.configOptionsValue = []
+      agent.followup(textMessage('go'))
+      await agent.whenIdle()
+      expect(runtime.submits).toHaveLength(0)
+      expect(turnEnds(appended)).toMatchObject([
+        { reason: { kind: 'error', error: { code: 'INVALID_STATE' } } },
+      ])
+      expect(agent.model.current()?.model).toBe('smart')
+    },
+  )
+
+  it('restores a pick on the follow-up even if the prompt that reconnected was cancelled', async () => {
+    const { agent, runtime, appended } = modelHarness({
+      modelSelection: { provider: 'def-1', model: 'smart' },
+    })
+    await runtime.detach()
+    const resume = Promise.withResolvers<void>()
+    runtime.attach = async () => {
+      runtime.state = 'starting'
+      await resume.promise
+      runtime.state = 'idle'
+    }
+    agent.followup(textMessage('stop this'))
+    await flush()
+    expect(runtime.state).toBe('starting')
+    agent.followup(textMessage('keep this'))
+    agent.cancel({ kind: 'user' }, { keepInbox: true })
+    resume.resolve()
+    await flush()
+    expect(turnEnds(appended)).toMatchObject([{ reason: { kind: 'aborted' } }])
+    expect(runtime.configSet).toEqual([{ optionId: 'model', value: 'smart' }])
+    expect(runtime.submits.map(({ content }) => content)).toEqual([[{ type: 'text', text: 'keep this' }]])
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await agent.whenIdle()
+  })
+
   it('refuses a selection after disposal', async () => {
     const { agent } = modelHarness()
     await agent.dispose()
     expect(() => agent.model.select({ provider: 'def-1', model: 'smart' })).toThrow(/disposed/)
   })
 
+  it('records the settings dialog model and effort and ignores unrelated options', async () => {
+    const { agent, runtime, appended } = modelHarness({
+      configOptions: [...MODEL_CONFIG, ...EFFORT_CONFIG, { id: 'mode', currentValue: 'normal', values: [] }],
+    })
+    await Promise.all([
+      agent.setConfigOption('model', 'smart'),
+      agent.setConfigOption('thought_level', 'high'),
+    ])
+    await agent.setConfigOption('mode', 'plan')
+    const expected = { provider: 'def-1', model: 'smart', reasoningEffort: 'high' }
+    expect(agent.model.current()).toEqual(expected)
+    expect(appended.filter(([type]) => type === 'model/selection').map((entry) => entry[1])).toEqual([
+      { ...expected, reasoningEffort: 'low' },
+      expected,
+    ])
+    runtime.configOptionsValue = [...MODEL_CONFIG, ...EFFORT_CONFIG]
+    await runtime.detach()
+    agent.followup(textMessage('go'))
+    await flush(6)
+    expect(runtime.configSet.slice(-2)).toEqual([
+      { optionId: 'model', value: 'smart' },
+      { optionId: 'thought_level', value: 'high' },
+    ])
+    expect(runtime.submits).toHaveLength(1)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await agent.whenIdle()
+  })
+
+  it('never lets a late settings reply overwrite the newer picker change', async () => {
+    const { agent, runtime } = modelHarness()
+    const settings = agent.setConfigOption('model', 'smart')
+    agent.model.select({ provider: 'def-1', model: 'fast' })
+    await settings
+    await flush()
+    expect(agent.model.current()?.model).toBe('fast')
+    expect(runtime.configOptions()[0]?.currentValue).toBe('fast')
+  })
+
+  it('rejects an ignored settings write without poisoning the next one', async () => {
+    const { agent, runtime } = modelHarness()
+    const write = runtime.setConfigOption
+    runtime.setConfigOption = async () => runtime.configOptions()
+    await expect(agent.setConfigOption('model', 'smart')).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    expect(agent.model.current()).toBeUndefined()
+    runtime.setConfigOption = write
+    await agent.setConfigOption('model', 'smart')
+    expect(agent.model.current()?.model).toBe('smart')
+  })
+
+  it('does not invent a model on effort-only harnesses', async () => {
+    const { agent } = modelHarness({ configOptions: EFFORT_CONFIG })
+    await agent.setConfigOption('thought_level', 'high')
+    expect(agent.model.current()).toBeUndefined()
+  })
+
   it('serializes config writes and holds the submit until the pending write lands', async () => {
     const { runtime, agent } = modelHarness({ configOptions: [...MODEL_CONFIG, ...EFFORT_CONFIG] })
     const order: string[] = []
+    const write = runtime.setConfigOption.bind(runtime)
     let releaseModel: (() => void) | undefined
     runtime.setConfigOption = (async (optionId: string, value: string) => {
       order.push(`write:${optionId}=${value}`)
       if (optionId === 'model') {
         await new Promise<void>((resolve) => (releaseModel = resolve))
       }
-      runtime.configSet.push({ optionId, value })
+      const refreshed = await write(optionId, value)
       order.push(`written:${optionId}=${value}`)
-      return runtime.configOptionsValue
+      return refreshed
     }) as never
 
     agent.model.select({ provider: 'def-1', model: 'smart', reasoningEffort: 'high' as never })
@@ -1114,13 +1273,18 @@ describe('ExternalAgent model routing (Phase B)', () => {
     agent.followup(textMessage('go'))
     await flush()
     agent.cancel({ kind: 'user' })
-    release?.()
+    // Stop must close the host turn even when the unrelated picker write
+    // has not replied. Its eventual reply must never submit the stopped input.
+    try {
+      await flush(8)
+      expect(turnEnds(appended).at(-1)?.reason).toEqual({ kind: 'aborted', reason: { kind: 'user' } })
+      expect(agent.status).toBe('idle')
+    } finally {
+      release?.()
+    }
     await flush(8)
-
-    // The prompt never left the runtime queue; the turn closed aborted.
+    expect(turnEnds(appended)).toHaveLength(1)
     expect(runtime.submits).toHaveLength(0)
-    const ends = turnEnds(appended)
-    expect(ends.at(-1)?.reason).toEqual({ kind: 'aborted', reason: { kind: 'user' } })
   })
 
   it('a failed config write rolls back inside the submit wait', async () => {

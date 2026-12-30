@@ -68,6 +68,7 @@ function harness(
     },
   ]
   const dsh = {
+    liveAgents: () => new Map(),
     runtime: {
       listAgents: () => agents,
       probeAgent: async (id: AgentDefinitionId) => {

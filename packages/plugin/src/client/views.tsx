@@ -12,7 +12,7 @@
  * @module dsh-ear/client/views
  */
 
-import { memo, useMemo } from 'react'
+import { memo, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import type {
   PropsLocale,
@@ -23,6 +23,7 @@ import type {
 import {
   DiffBlock,
   DisclosureRow,
+  IconAgentsOutlineRegular,
   IconApiOutlineRegular,
   IconBranchOutlineRegular,
   IconCheckCircleFillRegular,
@@ -206,12 +207,146 @@ const WRAPPING_ROW_PROPS = {
 /* external-message                                                          */
 /* ------------------------------------------------------------------------ */
 
+const taskStates = ['starting', 'running', 'completed', 'failed', 'cancelled', 'interrupted'] as const
+type TaskState = (typeof taskStates)[number]
+
+function taskObject(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return undefined
+    }
+  }
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+function taskText(value: unknown) {
+  return typeof value === 'string' && value.trim() ? value : undefined
+}
+
+function taskState(value: unknown) {
+  return taskStates.find((state) => state === value)
+}
+
+function delegationAction(call: ObservedToolCall) {
+  for (const title of [call.contributedToolId, call.title]) {
+    const match = title?.match(/(?:^|[\s/:._-])dsh_subagent_(start|status|cancel)(?:#\d+)?$/)
+    if (match) return match[1] as 'start' | 'status' | 'cancel'
+  }
+  return undefined
+}
+
+function DelegationRow({
+  t,
+  action,
+  call,
+  result,
+  raw,
+}: {
+  t: T
+  action: 'start' | 'status' | 'cancel' | 'result'
+  call?: ObservedToolCall
+  result: Record<string, unknown> | undefined
+  raw?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const input = taskObject(call?.rawInput)
+  const rows = Array.isArray(result?.tasks) ? result.tasks.map(taskObject) : [result]
+  const running = call?.status === 'pending' || call?.status === 'in-progress'
+  const tasks = rows.map((row) => {
+    const state: TaskState | 'unknown' =
+      call?.status === 'failed' ? 'failed' : (taskState(row?.state) ?? (running ? 'running' : 'unknown'))
+    const label =
+      taskText(row?.label) ??
+      taskText(input?.description) ??
+      taskText(row?.name) ??
+      taskText(row?.id) ??
+      taskText(input?.id)
+    const output =
+      taskText(row?.error) ??
+      taskText(row?.diagnostic) ??
+      taskText(row?.output) ??
+      (state === 'failed' && call ? toolOutputText(call) : undefined)
+    const messages = Array.isArray(row?.messages)
+      ? row.messages.map((message) => {
+          const item = taskObject(message)
+          return [taskText(item?.text), item?.truncated === true ? t('task.truncated') : undefined]
+            .filter(Boolean)
+            .join(' · ')
+        })
+      : []
+    return {
+      state,
+      summary: [label, t(`task.${state}`)].filter(Boolean).join(' · '),
+      body: [output, row?.truncated === true ? t('task.truncated') : undefined, ...messages]
+        .filter(Boolean)
+        .join('\n'),
+    }
+  })
+  const first = tasks[0]
+  const summary =
+    first === undefined
+      ? t('task.empty')
+      : tasks.length === 1
+        ? first.summary
+        : `${first.summary} +${tasks.length - 1}`
+  return (
+    <div className={css.node} data-subagent-task={action} data-task-state={first?.state}>
+      <DisclosureRow
+        {...WRAPPING_ROW_PROPS}
+        icon={<IconAgentsOutlineRegular size={14} />}
+        title={t(`task.${action}`)}
+        running={running}
+        open={open}
+        expandable
+        expandOnRowClick
+        keepContentWhenOpen
+        onToggle={() => setOpen((current) => !current)}
+        collapsedContent={<RowSummary summary={summary} error={first?.state === 'failed'} />}
+      >
+        {open && (
+          <div className={css.inputOutputCard}>
+            <div className={css.inputOutputSection}>
+              <span className={css.inputOutputLabel}>{t('task.raw')}</span>
+              <code className={css.inputOutputText}>{raw ?? JSON.stringify(call, null, 2)}</code>
+            </div>
+          </div>
+        )}
+      </DisclosureRow>
+      {tasks.map(
+        (task, index) =>
+          (task.body || tasks.length > 1) && (
+            <div key={index} className={css.taskOutput}>
+              {tasks.length > 1 && <div className={css.hint}>{task.summary}</div>}
+              {task.body}
+            </div>
+          ),
+      )}
+    </div>
+  )
+}
+
+// Some harnesses echo the MCP result as a separate final assistant message.
+// Require the entire envelope and DSH child identifiers to match.
+function delegationEcho(text: string) {
+  if (!text.startsWith('mcp-result:')) return
+  const value = taskObject(text.slice('mcp-result:'.length))
+  const rows = Array.isArray(value?.tasks) ? value.tasks.map(taskObject) : [value]
+  if (rows.length && rows.every((row) => taskText(row?.id)?.startsWith('session-') && taskState(row?.state)))
+    return value
+}
+
 export type ExternalMessageViewProps = NodeProps<'external-message'>
 
 /** Streamed external assistant/user text as ordinary Markdown. */
 export const ExternalMessageView = memo(function ExternalMessageView({ node, t }: ExternalMessageViewProps) {
   const data: ExternalMessageChatData = node.data
   const labels = useMarkdownLabels(t)
+  const echo = data.role === 'assistant' && !data.streaming ? delegationEcho(data.text) : undefined
+  if (echo) return <DelegationRow t={t} action="result" result={echo} raw={data.text} />
   return <MarkdownText text={data.text} streaming={data.streaming} labels={labels} />
 })
 
@@ -387,6 +522,16 @@ export const ExternalToolView = memo(function ExternalToolView({
   const diffLabels = useDiffLabels(t)
   const terminalLabels = useTerminalLabels(t)
   const { expanded, toggle } = useDisclosure()
+  const action = delegationAction(call)
+  if (action) {
+    const output = taskObject(call.rawOutput)
+    const result =
+      taskObject(output?.structuredContent) ??
+      (output?.state || output?.tasks || output?.error
+        ? output
+        : (taskObject(toolOutputText(call)) ?? output))
+    return <DelegationRow t={t} action={action} call={call} result={result} />
+  }
   const terminal = call.kind === 'execute' ? terminalExecutionOf(call) : undefined
   const commandFirstLine = terminal?.command.split('\n', 1)[0]
   const summary = commandFirstLine !== undefined && commandFirstLine !== '' ? commandFirstLine : call.title

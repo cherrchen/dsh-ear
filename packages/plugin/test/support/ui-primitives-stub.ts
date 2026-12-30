@@ -344,9 +344,11 @@ const icon = (name: string) => {
 }
 
 export const IconApiOutlineRegular = icon('api')
+export const IconAgentsOutlineRegular = icon('agents')
 export const IconBranchOutlineRegular = icon('branch')
 export const IconCheckCircleFillRegular = icon('check-circle')
 export const IconCheckOutlineRegular = icon('check')
+export const IconChevronRightOutlineRegular = icon('chevron-right')
 export const IconChevronDownOutlineRegular = icon('chevron-down')
 export const IconCodeOutlineRegular = icon('code')
 export const IconEditOutlineRegular = icon('edit')

@@ -10,12 +10,18 @@
  *                    (with mcp: a call with value "hold" waits for session/cancel)
  *   instructions   – require exactly FIXTURE_INSTRUCTIONS as one append-mode
  *                    text block on session/new, session/resume and session/load
+ *   remember-instructions – retain the prior append when resume/load omits systemPrompt
  *   cancel-ignore  – prompt ignores session/cancel and runs to completion
  *   crash          – exits(42) mid-prompt after one chunk
  *   ignore-sigterm – ignores SIGTERM (pair with cancel-ignore for SIGKILL path)
  *   grandchild     – spawns a detached-ish child that also ignores SIGTERM
  *   auth           – session/new fails with auth_required (-32000)
  *   resume         – advertises + implements session/resume
+ *   retain-servers – record the saved server count when resume omits mcpServers
+ *   ignore-write   – acknowledge config writes with the original values
+ *   defaults-on-resume – resume without advertising the former config options
+ *   second-child   – announce a child only on the second session/new
+ *   gate-resume    – pause session/resume or session/load until the test releases it
  *   load           – advertises loadSession + implements session/load w/ replay
  *   legacy         – neither resume nor load (resumeStrategy 'none')
  *   not-found      – resume/load always answer session-not-found (-32002)
@@ -118,12 +124,24 @@ function agentCapabilities() {
     sessionCapabilities: { list: {}, delete: {}, close: {} },
   }
   if (has('resume') || has('not-found')) caps.sessionCapabilities.resume = {}
-  if (has('instructions')) caps.sessionCapabilities.systemPrompt = {}
+  if (has('instructions') || has('remember-instructions')) caps.sessionCapabilities.systemPrompt = {}
   if (has('legacy')) {
     delete caps.sessionCapabilities.resume
     delete caps.sessionCapabilities.close
   }
   return caps
+}
+
+function rememberInstructions(sessionId, params) {
+  if (!has('remember-instructions')) return
+  const record = sessions.get(sessionId)
+  if (params.systemPrompt != null) record.systemPrompt = params.systemPrompt
+  persist()
+  mcpLog('effective-instructions', {
+    sessionId,
+    text: record.systemPrompt?.content[0]?.text,
+    cwd: params.cwd,
+  })
 }
 
 function requireInstructions(params) {
@@ -323,8 +341,7 @@ async function disconnectMcpSession(sessionId) {
 /**
  * (Re)connect the session's MCP servers. `servers === undefined` means the
  * session call carried no mcpServers field at all — the previously connected
- * set is kept (ACP omits the field rather than sending an empty list on
- * resume). An explicit array — even empty — replaces the set.
+ * set is kept. An explicit array — even empty — replaces the set.
  */
 async function syncMcpServers(sessionId, servers) {
   if (!has('mcp')) return
@@ -374,6 +391,16 @@ if (has('grandchild')) {
   }
 }
 
+async function waitForRelease(method) {
+  if (!STORE) throw new Error('A gated fixture requires FIXTURE_SESSION_STORE')
+  writeFileSync(STORE + '.waiting', '1')
+  const deadline = Date.now() + 30000
+  while (!existsSync(STORE + '.release')) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for test to release ' + method)
+    await sleep(20)
+  }
+}
+
 const app = agent({ name: 'fixture-agent' })
 
 app
@@ -389,21 +416,15 @@ app
     }
   })
   .onRequest(methods.agent.session.new, async ({ params, client }) => {
-    if (has('gate-create') && STORE) {
-      writeFileSync(STORE + '.waiting', '1')
-      const deadline = Date.now() + 30000
-      while (!existsSync(STORE + '.release')) {
-        if (Date.now() > deadline) throw new Error('Timed out waiting for test to release session/new')
-        await sleep(20)
-      }
-    }
+    if (has('gate-create')) await waitForRelease('session/new')
     if (has('auth')) throw RequestError.authRequired()
     requireInstructions(params)
     const sessionId = nextSessionId()
     if (has('instructions')) mcpLog('instructions', { sessionId, method: 'new' })
     sessions.set(sessionId, { history: [], mcpServers: params.mcpServers, ...sessionConfig() })
+    rememberInstructions(sessionId, params)
     await syncMcpServers(sessionId, params.mcpServers)
-    if (has('early-child')) {
+    if (has('early-child') || (has('second-child') && sessionCounter > 1)) {
       await client.notify(methods.client.session.update, {
         sessionId,
         update: {
@@ -434,11 +455,17 @@ app
     return { sessionId, ...sessionConfig() }
   })
   .onRequest(methods.agent.session.resume, async ({ params, client }) => {
+    if (has('gate-resume')) await waitForRelease('session/resume')
     requireInstructions(params)
     if (has('instructions')) mcpLog('instructions', { sessionId: params.sessionId, method: 'resume' })
     if (has('not-found') || !sessions.has(params.sessionId)) {
       throw RequestError.sessionNotFound(params.sessionId)
     }
+    if (has('retain-servers')) {
+      const kept = params.mcpServers ?? sessions.get(params.sessionId).mcpServers ?? []
+      mcpLog('retained-servers', { count: kept.length, omitted: params.mcpServers == null })
+    }
+    rememberInstructions(params.sessionId, params)
     if (has('early-update')) {
       await client.notify(methods.client.session.update, {
         sessionId: params.sessionId,
@@ -449,15 +476,18 @@ app
       })
     }
     await syncMcpServers(params.sessionId, params.mcpServers)
+    if (has('defaults-on-resume')) return {}
     return sessionConfig()
   })
   .onRequest(methods.agent.session.load, async ({ params, client }) => {
+    if (has('gate-resume')) await waitForRelease('session/load')
     requireInstructions(params)
     if (has('instructions')) mcpLog('instructions', { sessionId: params.sessionId, method: 'load' })
     const record = sessions.get(params.sessionId)
     if (has('not-found') || record === undefined) {
       throw RequestError.sessionNotFound(params.sessionId)
     }
+    rememberInstructions(params.sessionId, params)
     for (const entry of record.history) {
       const target =
         entry !== null && typeof entry === 'object' && 'update' in entry ? entry.target : params.sessionId
@@ -505,7 +535,8 @@ app
     if (record?.configOptions) {
       for (const option of record.configOptions) {
         if (option.id === params.configId) {
-          option.currentValue = params.value
+          if (has('ignore-write')) mcpLog('ignored-write', { optionId: option.id, value: params.value })
+          else option.currentValue = params.value
         }
       }
       persist()
@@ -889,6 +920,7 @@ app
     if (has('mcp')) {
       cancelled.delete(sessionId)
       const text = promptText(params.prompt)
+      if (has('log-prompt')) mcpLog('mcp-prompt', { sessionId, text })
       const callMatch = /mcp-call\s+([A-Za-z0-9_-]+)(?:\s+(\{[\s\S]*\}))?/.exec(text)
       if (callMatch === null) {
         const names = (mcpSessions.get(sessionId) ?? []).flatMap((entry) => entry.tools)

@@ -25,10 +25,11 @@
  * Lane: `pnpm test:host`. Requires `pnpm build` first.
  */
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { ExternalAgentRuntimeApi, RuntimeSessionHandle } from '@dsh-ear/contracts'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   bootWebHost,
   dshRuntimeLib,
@@ -127,15 +128,23 @@ async function scriptedRouter(
   return { text: 'scripted-final' }
 }
 
-function agentYaml(id: string, tag: string, nativeSubagents: boolean): string {
+function agentYaml(id: string, tag: string, nativeSubagents: boolean, scenario = 'resume'): string {
   return [
     `      - id: ${JSON.stringify(id)}`,
     `        displayName: ${JSON.stringify(`Fixture ${id}`)}`,
     `        command: ${JSON.stringify(process.execPath)}`,
+    ...(scenario.includes('config-categories')
+      ? [
+          '        models: [fast, smart]',
+          '        reasoning:',
+          '          efforts: [{id: medium, name: Medium}, {id: high, name: High}]',
+          '          defaultEffort: medium',
+        ]
+      : ['        models: [plain]']),
     '        args:',
     `          - ${JSON.stringify(fixtureAgent)}`,
     '        env:',
-    '          FIXTURE_SCENARIO: "mcp,resume"',
+    `          FIXTURE_SCENARIO: "mcp,${scenario},log-prompt,remember-instructions"`,
     `          FIXTURE_SESSION_STORE: ${JSON.stringify(join(home, `${tag}.sessions.json`))}`,
     `          FIXTURE_PIDFILE: ${JSON.stringify(join(home, `${tag}.pid`))}`,
     `          FIXTURE_MCP_LOG: ${JSON.stringify(mcpLogPath)}`,
@@ -150,11 +159,23 @@ function buildOverlay(): string {
     '    agents:',
     agentYaml(AGENT_OFF, 'suboff', false),
     agentYaml(AGENT_ON, 'subon', true),
+    agentYaml('fixture-sub-missing', 'missing', true, 'not-found'),
+    agentYaml('fixture-sub-load', 'load', true, 'load'),
+    agentYaml('fixture-stop', 'stop', true, 'resume,gate-resume'),
+    agentYaml('fixture-config', 'config', true, 'resume,config-categories'),
+    agentYaml('fixture-gone', 'gone', true, 'not-found,gate-resume'),
+    agentYaml('fixture-cold', 'cold', true, 'resume,config-categories,defaults-on-resume'),
+    agentYaml('fixture-ignore', 'ignore', false, 'resume,config-categories,ignore-write'),
+    agentYaml('fixture-retain', 'retain', true, 'resume,retain-servers'),
+    agentYaml('fixture-late', 'late', true, 'resume,second-child'),
+    agentYaml('fixture-blocked', 'blocked', true, 'resume,gate-resume'),
+    agentYaml('fixture-early', 'early', true, 'resume,early-child'),
     '',
   ].join('\n')
 }
 
 interface McpLogLine {
+  readonly cwd?: string
   readonly ts: number
   readonly event: string
   readonly sessionId?: string
@@ -616,6 +637,92 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     }
   }, 120_000)
 
+  it('an external parent delegates to the configured virtual model through DSH', async () => {
+    const ctx = hosts[0]!.ctx
+    const selection = service<any>(ctx, 'subagentModelSelection')
+    const route = vi.spyOn(selection, 'defaultRoute').mockReturnValue({ provider: AGENT_OFF, model: 'plain' })
+    try {
+      const tools = exposedTools()
+      await promptAndWait(
+        ctx,
+        state.onSession!,
+        'virtual-start',
+        `mcp-call ${tools.start} {"description":"virtual child","prompt":"inspect external task"}`,
+      )
+      const child = lastToolResult('dsh_subagent_start').json.id
+      expect(child).toBeTruthy()
+      await promptAndWait(
+        ctx,
+        state.onSession!,
+        'virtual-status',
+        `mcp-call ${tools.status} {"id":"${child}","wait_seconds":30}`,
+      )
+      expect(lastToolResult('dsh_subagent_status').json).toMatchObject({
+        state: 'completed',
+        output: expect.stringContaining('mcp-tools:none'),
+      })
+      expect(mcpEvents('mcp-prompt').some(({ text }) => text?.endsWith('\ninspect external task'))).toBe(true)
+    } finally {
+      route.mockRestore()
+    }
+  })
+
+  it.each([
+    [AGENT_OFF, 'mcp-tools:none'],
+    ['scripted', 'scripted-final'],
+  ])('a native parent spawns %s in the DSH catalog', async (provider, expected) => {
+    const ctx = hosts[0]!.ctx
+    const { sessionId } = await sessionController(ctx).create({ cwd: workdir })
+    const parent = agents(ctx).get(sessionId)
+    const cwd = join(workdir, 'worker')
+    mkdirSync(cwd, { recursive: true })
+    const activation = await subagents(ctx).startActivation({
+      provider: 'spawn',
+      cwd,
+      label: 'external worker',
+      parent,
+      prompt: [{ type: 'text', text: 'inspect native task' }],
+      signal: AbortSignal.timeout(30000),
+      delivery: 'caller',
+      agentOptions: { provider, model: 'plain' },
+    })
+    try {
+      const result = await activation.result
+      if (provider === AGENT_OFF) {
+        expect(mcpEvents('effective-instructions').at(-1)?.cwd).toBe(realpathSync(cwd))
+        const prompt = mcpEvents('mcp-prompt').at(-1)?.text
+        expect(prompt).toContain('inspect native task')
+        expect(prompt).not.toContain('<system-reminder>')
+      }
+      expect(result.output, JSON.stringify(result)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(expected) })]),
+      )
+      expect(parent.session.ownEvents().some((event: WireEvent) => event.type === 'subagent/catalog')).toBe(
+        true,
+      )
+    } finally {
+      await activation.dispose()
+    }
+  })
+
+  it('closes the host step and turn if the session is missing after disabling delegation', async () => {
+    const ctx = hosts[0]!.ctx
+    const remote = externalRemote(ctx)
+    const { sessionId } = await remote.createExternalSession(
+      { agentId: 'fixture-sub-missing', cwd: workdir },
+      sig(),
+    )
+    expect(lastTurnEndKind(await promptAndWait(ctx, sessionId, 'missing-first', 'first'))).toBe('completed')
+    await remote.setNativeSubagents({ sessionId, enabled: false }, sig())
+    const events = await promptAndWait(ctx, sessionId, 'missing-retry', 'next', 5000)
+    expect(events.filter((event) => event.type === 'step/end')).toHaveLength(2)
+    expect(events.filter((event) => event.type === 'turn/end').map((event) => event.data)).toMatchObject([
+      { reason: { kind: 'completed' } },
+      { reason: { kind: 'error', error: { code: 'NOT_FOUND' } } },
+    ])
+    expect(agents(ctx).get(sessionId).status).toBe('idle')
+  })
+
   it('the per-session toggle exposes the tools on a warm idle session and disable denies', async () => {
     const ctx = hosts[0]!.ctx
     const remote = externalRemote(ctx)
@@ -631,27 +738,30 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
     const events = await promptAndWait(ctx, sessionId, 'req-toggle-1', 'status please')
     expect(lastTurnEndKind(events)).toBe('completed')
     expect(outputText(events)).toContain('dsh_subagent_start')
+    expect(mcpEvents('effective-instructions').at(-1)?.text).toContain('dsh_subagent_start')
 
     const disabled = (await remote.setNativeSubagents({ sessionId, enabled: false }, sig())) as {
       enabled: boolean
     }
     expect(disabled.enabled).toBe(false)
-    const connect = mcpEvents('mcp-connect').at(-1)
-    const startTool = (connect?.tools ?? []).find((name) => name.endsWith('dsh_subagent_start')) as string
-    expect(startTool, 'stale endpoint still lists the tool until re-attach').toBeDefined()
-    await promptAndWait(
-      ctx,
-      sessionId,
-      'req-toggle-denied',
-      `mcp-call ${startTool} {"description":"denied","prompt":"task-plain denied"}`,
-    )
-    const denied = mcpEvents('mcp-call').at(-1)
-    expect(denied?.isError).toBe(true)
-    // Revoke+detach both take effect immediately: the gateway denies the
-    // call either because the grant is gone or because the tool is no
-    // longer attached at all — the exact surface is the bridge's business.
-    expect(denied?.text ?? '').toMatch(/grant-revoked|not-attached|denied/)
+    const before = mcpEvents('mcp-connect').length
+    const after = await promptAndWait(ctx, sessionId, 'req-toggle-denied', 'status please')
+    expect(outputText(after.slice(events.length))).toContain('mcp-tools:none')
+    expect(mcpEvents('effective-instructions').at(-1)?.text).toBe('')
+    expect(mcpEvents('mcp-connect')).toHaveLength(before)
   }, 240_000)
+
+  it.each([{ toggles: [false, false] }, { toggles: [false, true, false] }])(
+    'removes the creation-time endpoint before first use after $toggles',
+    async ({ toggles }) => {
+      const ctx = hosts[0]!.ctx
+      const remote = externalRemote(ctx)
+      const { sessionId } = await remote.createExternalSession({ agentId: AGENT_ON, cwd: workdir }, sig())
+      for (const enabled of toggles) await remote.setNativeSubagents({ sessionId, enabled }, sig())
+      const events = await promptAndWait(ctx, sessionId, 'blank-revoke', 'status please')
+      expect(outputText(events)).toContain('mcp-tools:none')
+    },
+  )
 
   it('enables delegation before the first message on a default-off session', async () => {
     const ctx = hosts[0]!.ctx
@@ -672,11 +782,21 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
 
   it('host restart keeps results readable and admits a native-UI follow-up', async () => {
     const oldHost = hosts.shift()!
+    const remote = externalRemote(oldHost.ctx)
+    const { sessionId: loadId } = await remote.createExternalSession(
+      { agentId: 'fixture-sub-load', cwd: workdir },
+      sig(),
+    )
+    await promptAndWait(oldHost.ctx, loadId, 'load-first', 'first')
+    expect(mcpEvents('effective-instructions').at(-1)?.text).toContain('dsh_subagent_start')
+    await remote.setNativeSubagents({ sessionId: loadId, enabled: false }, sig())
     await oldHost.shutdown.shutdown(0).catch(() => {})
     const host = await bootWebHost({ home, overlayPath, workdir })
     hosts.push(host)
     const ctx = host.ctx
     llm = installScriptedLlm(ctx, scriptedRouter)
+    expect(lastTurnEndKind(await promptAndWait(ctx, loadId, 'load-after-restart', 'next'))).toBe('completed')
+    expect(mcpEvents('effective-instructions').at(-1)?.text).toBe('')
 
     const sc = sessionController(ctx)
     const sessionId = state.onSession!
@@ -732,4 +852,302 @@ describe('real DSH host: native subagent delegation (ADR-0015)', () => {
       folded.filter((event) => event.type === 'turn/start').length + 1,
     ) // the status prompt only
   }, 300_000)
+})
+
+describe('switching off delegation before the next prompt', () => {
+  async function createParent(agentId: string) {
+    const ctx = hosts[0]!.ctx
+    const sc = sessionController(ctx)
+    const remote = externalRemote(ctx)
+    const { sessionId } = await remote.createExternalSession({ agentId, cwd: workdir }, sig())
+    const handle = service<ExternalAgentRuntimeApi>(ctx, 'externalAgentRuntime').getSession(sessionId)
+    if (!handle) throw new Error('Missing external parent handle')
+    const agent = agents(ctx).get(sessionId)
+    const disable = () => remote.setNativeSubagents({ sessionId, enabled: false }, sig())
+    const send = (requestId: string) =>
+      sc.prompt(
+        {
+          sessionId,
+          requestId,
+          mode: 'queue',
+          content: [{ type: 'text', text: requestId }],
+        },
+        sig(),
+      )
+    const turn = (requestId: string) => promptAndWait(ctx, sessionId, requestId, requestId)
+    return { ctx, sc, sessionId, handle, agent, disable, send, turn }
+  }
+
+  // Hold the real ACP response until the host has accepted Stop or a follow-up.
+  async function duringResume(
+    parent: Awaited<ReturnType<typeof createParent>>,
+    tag: string,
+    action: () => Promise<void>,
+  ) {
+    const { turn, disable, send } = parent
+    expect(lastTurnEndKind(await turn(tag + '-first'))).toBe('completed')
+    await disable()
+    const store = join(home, tag + '.sessions.json')
+    try {
+      await send(tag + '-second')
+      await waitFor('session/resume', () => existsSync(store + '.waiting'), 20000)
+      await action()
+    } finally {
+      writeFileSync(store + '.release', '1')
+    }
+  }
+
+  it('honors Stop during the resume before the next prompt reaches ACP', async () => {
+    const parent = await createParent('fixture-stop')
+    const { ctx, sc, sessionId } = parent
+    await duringResume(parent, 'stop', async () => {
+      expect((await sc.cancel({ sessionId }, sig())).accepted).toBe(true)
+      expect((await parent.send('stop-third')).accepted).toBe(true)
+    })
+    expect((await sc.wait({ sessionId, timeoutMs: 5000 }, sig())).reason).toBe('idle')
+    const events = await readAllEvents(ctx, sc, sessionId)
+    expect
+      .soft(events.filter((e) => e.type === 'turn/end').map((e) => e.data))
+      .toMatchObject([
+        { reason: { kind: 'completed' } },
+        { reason: { kind: 'aborted', reason: { kind: 'user' } } },
+        { reason: { kind: 'completed' } },
+      ])
+    expect(
+      mcpEvents('mcp-prompt')
+        .map((e) => e.text)
+        .filter((text) => text?.startsWith('stop-')),
+    ).toEqual(['stop-first', 'stop-third'])
+  }, 60000)
+
+  it('reapplies the selected model if resume advertises the default', async () => {
+    const { sc, sessionId, handle, agent, turn, disable } = await createParent('fixture-config')
+    await sc.selectModel({ sessionId, provider: 'fixture-config', model: 'smart', reasoningEffort: 'high' })
+    expect(lastTurnEndKind(await turn('fixture-config-first'))).toBe('completed')
+    const config = () =>
+      Object.fromEntries(
+        handle
+          .configOptions()
+          .map((option: { id: string; currentValue: string }) => [option.id, option.currentValue]),
+      )
+    const expected = { model: 'smart', effort: 'high' }
+    expect(config()).toMatchObject(expected)
+    const observed: ReturnType<typeof config>[] = []
+    const unsubscribe = handle.subscribe(({ event }: { event: { type: string } }) => {
+      if (event.type === 'turn.started') observed.push(config())
+    })
+    try {
+      await disable()
+      expect(lastTurnEndKind(await turn('fixture-config-second'))).toBe('completed')
+      expect(agent.model.current()?.model).toBe('smart')
+      expect(observed).toMatchObject([expected])
+    } finally {
+      unsubscribe()
+    }
+  }, 60000)
+
+  it('settles accepted follow-ups when resume fails permanently', async () => {
+    const parent = await createParent('fixture-gone')
+    const { ctx, sc, sessionId, agent, send } = parent
+    await duringResume(parent, 'gone', async () => {
+      expect((await send('gone-third')).accepted).toBe(true)
+    })
+    const waited = await sc.wait({ sessionId, timeoutMs: 3000 }, sig())
+    const events = await readAllEvents(ctx, sc, sessionId)
+    expect(events.filter((e) => e.type === 'turn/end')[1]?.data).toMatchObject({
+      reason: { kind: 'error', error: { code: 'NOT_FOUND' } },
+    })
+    expect.soft(agent.inbox.nextTurn).toHaveLength(0)
+    expect.soft(waited.reason).toBe('idle')
+    await expect(send('gone-fourth')).rejects.toThrow()
+    expect(agent.inbox.nextTurn).toHaveLength(0)
+  }, 60000)
+
+  it('keeps the first turn usable if session/new already reported an ACP child', async () => {
+    const { turn, disable } = await createParent('fixture-early')
+    const originalSession = mcpEvents('effective-instructions').at(-1)?.sessionId
+    await disable()
+    await turn('fixture-early-first')
+    const events = await turn('fixture-early-second')
+    expect(events.filter((e) => e.type === 'turn/end').map((e) => e.data)).toMatchObject([
+      { reason: { kind: 'completed' } },
+      { reason: { kind: 'completed' } },
+    ])
+    expect(outputText(events)).toContain('mcp-tools:none')
+    expect(mcpEvents('effective-instructions').at(-1)).toMatchObject({ sessionId: originalSession, text: '' })
+  }, 60000)
+
+  describe('Delegation regressions', () => {
+    const config = (handle: RuntimeSessionHandle) =>
+      Object.fromEntries(handle.configOptions().map((option) => [option.id, option.currentValue]))
+
+    it('uses the most recent gear selection when disabling DSH delegation', async () => {
+      const { ctx, sc, sessionId, handle, agent, turn, disable } = await createParent('fixture-config')
+      await sc.selectModel({ sessionId, provider: 'fixture-config', model: 'smart', reasoningEffort: 'high' })
+      expect(lastTurnEndKind(await turn('picker-select'))).toBe('completed')
+      expect(config(handle)).toMatchObject({ model: 'smart', effort: 'high' })
+      for (const [optionId, value] of [
+        ['model', 'fast'],
+        ['effort', 'medium'],
+      ]) {
+        await externalRemote(ctx).setConfigOption({ sessionId, optionId, value }, sig())
+      }
+      expect(config(handle)).toMatchObject({ model: 'fast', effort: 'medium' })
+      expect(agent.model.current()).toMatchObject({ model: 'fast', reasoningEffort: 'medium' })
+      expect(lastTurnEndKind(await turn('gear-selected'))).toBe('completed')
+      const observed: Record<string, string>[] = []
+      const off = handle.subscribe(({ event }) => {
+        if (event.type === 'turn.started') observed.push(config(handle))
+      })
+      try {
+        await disable()
+        expect(lastTurnEndKind(await turn('after-disable'))).toBe('completed')
+        expect(observed).toMatchObject([{ model: 'fast', effort: 'medium' }])
+      } finally {
+        off()
+      }
+    }, 30000)
+
+    it('does not deliver a virtual task on a different model when the configuration response still advertises fast', async () => {
+      const ctx = hosts[0]!.ctx
+      const { sessionId } = await sessionController(ctx).create({ cwd: workdir })
+      const parent = agents(ctx).get(sessionId)
+      const activation = await subagents(ctx).startActivation({
+        provider: 'spawn',
+        label: 'review model',
+        parent,
+        prompt: [{ type: 'text', text: 'expect smart' }],
+        signal: AbortSignal.timeout(15000),
+        delivery: 'caller',
+        agentOptions: { provider: 'fixture-ignore', model: 'smart', reasoningEffort: 'high' },
+      })
+      try {
+        await activation.result
+        expect(mcpEvents('ignored-write')).toContainEqual(
+          expect.objectContaining({ optionId: 'model', value: 'smart' }),
+        )
+        const matched = mcpEvents('mcp-prompt').filter((e) => e.text?.includes('expect smart'))
+        expect(matched).toHaveLength(0)
+      } finally {
+        await activation.dispose()
+      }
+    }, 30000)
+
+    it('reapplies model and effort when a virtual child connection has detached', async () => {
+      // Retain the same DSH child across a transport detach and a follow-up.
+      const { SubagentRuntime } = await import('../../packages/adapter-dsh/src/native/subagent-runtime.ts')
+      const child = new SubagentRuntime()
+      const actual = service<ExternalAgentRuntimeApi>(hosts[0]!.ctx, 'externalAgentRuntime')
+      let handle: RuntimeSessionHandle
+      const observed: Record<string, string>[] = []
+      const api: Pick<ExternalAgentRuntimeApi, 'createSession'> = {
+        createSession: async (request) => {
+          const created = await actual.createSession(request)
+          handle = created
+          created.subscribe(({ event }) => {
+            if (event.type === 'turn.started') observed.push(config(created))
+          })
+          return created
+        },
+      }
+      async function step(text: string) {
+        const stream = child.run(api, 'same-id', workdir, {
+          provider: 'fixture-config',
+          model: 'smart',
+          reasoningEffort: 'high' as NonNullable<Parameters<typeof child.run>[3]['reasoningEffort']>,
+          messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+          signal: AbortSignal.timeout(8000),
+        })
+        const chunks = []
+        for await (const chunk of stream) chunks.push(chunk)
+        expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+      }
+      try {
+        await step('first child')
+        expect(observed).toMatchObject([{ model: 'smart', effort: 'high' }])
+        await handle!.detach()
+        await step('second child')
+        expect(observed[1]).toMatchObject({ model: 'smart', effort: 'high' })
+      } finally {
+        await child.dispose()
+      }
+    }, 30000)
+
+    it('refreshes the saved MCP server list on resume after disabling DSH delegation', async () => {
+      const { turn, disable } = await createParent('fixture-retain')
+      expect(lastTurnEndKind(await turn('retain-first'))).toBe('completed')
+      await disable()
+      expect(lastTurnEndKind(await turn('retain-second'))).toBe('completed')
+      expect(mcpEvents('retained-servers').at(-1)).toMatchObject({ count: 0, omitted: false })
+    }, 30000)
+
+    it('observes a child announced during replacement session/new on a blank revoke', async () => {
+      // Child publication has its own persistence queue, independent of
+      // the parent reaching idle. Wait for its durable catalog append.
+      const catalog = async (parent: Awaited<ReturnType<typeof createParent>>) => {
+        const { ctx, sc, sessionId } = parent
+        await waitFor(
+          'child catalog',
+          async () =>
+            (await readAllEvents(ctx, sc, sessionId)).some((event) => event.type === 'subagent/catalog'),
+          5000,
+        )
+      }
+      const regular = await createParent('fixture-early')
+      await regular.turn('ordinary-new')
+      await catalog(regular)
+      const replacement = await createParent('fixture-late')
+      await replacement.disable()
+      const events = await replacement.turn('new-with-child')
+      expect(lastTurnEndKind(events)).toBe('completed')
+      expect(mcpEvents('effective-instructions').at(-1)?.sessionId).toBe('fixture-session-2')
+      await catalog(replacement)
+    }, 30000)
+
+    it('settles the stopped host turn if the reattach does not answer', async () => {
+      const parent = await createParent('fixture-blocked')
+      const { sc, sessionId } = parent
+      await duringResume(parent, 'blocked', async () => {
+        expect((await sc.cancel({ sessionId }, sig())).accepted).toBe(true)
+        // Hold the response longer than the runtime's 10-second cancellation grace period.
+        expect.soft((await sc.wait({ sessionId, timeoutMs: 12000 }, sig())).reason).toBe('idle')
+      })
+      expect((await sc.wait({ sessionId, timeoutMs: 5000 }, sig())).reason).toBe('idle')
+    }, 30000)
+
+    it('an off call during a pending blank enable leaves DSH delegation disabled', async () => {
+      const { ctx, sessionId, disable, turn } = await createParent(AGENT_OFF)
+      const start = externalRemote(ctx).setNativeSubagents({ sessionId, enabled: true }, sig())
+      const [, stop] = await Promise.all([start, disable()])
+      expect(stop).toMatchObject({ enabled: false })
+      const events = await turn('first after concurrent toggle')
+      expect(lastTurnEndKind(events)).toBe('completed')
+      expect(outputText(events)).toContain('mcp-tools:none')
+    }, 30000)
+
+    it('blocks a cold restart with missing options after the same session advertised them', async () => {
+      const parent = await createParent('fixture-cold')
+      const { sc, sessionId, handle, turn, disable } = parent
+      await sc.selectModel({ sessionId, provider: 'fixture-cold', model: 'smart', reasoningEffort: 'high' })
+      expect(lastTurnEndKind(await turn('before-cold-restart'))).toBe('completed')
+      expect(config(handle)).toMatchObject({ model: 'smart', effort: 'high' })
+      await disable()
+      const previous = hosts.shift()!
+      await previous.shutdown.shutdown(0)
+      const restarted = await bootWebHost({ home, overlayPath, workdir })
+      hosts.push(restarted)
+      const { ctx } = restarted
+      llm = installScriptedLlm(ctx, scriptedRouter)
+      await waitFor('cold parent publication', () => agents(ctx).get(sessionId) !== undefined, 15000)
+      expect(agents(ctx).get(sessionId).model.current()).toMatchObject({
+        model: 'smart',
+        reasoningEffort: 'high',
+      })
+      const events = await promptAndWait(ctx, sessionId, 'after-cold-restart', 'after-cold-restart', 6000)
+      expect.soft(mcpEvents('mcp-prompt').some((e) => e.text === 'after-cold-restart')).toBe(false)
+      expect(events.filter((e) => e.type === 'turn/end').at(-1)?.data).toMatchObject({
+        reason: { kind: 'error', error: { code: 'INVALID_STATE' } },
+      })
+    }, 60000)
+  })
 })

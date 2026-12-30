@@ -178,7 +178,7 @@ class RuntimeServiceImpl implements RuntimeService {
         }
         // Eager resume of a detached (or still starting) session attaches now;
         // attached states resolve immediately inside `attach`.
-        if (options?.attach !== 'lazy') await live.attach()
+        if (options?.attach !== 'lazy') await live.attach(options?.signal)
         return live
       }
     }
@@ -217,7 +217,7 @@ class RuntimeServiceImpl implements RuntimeService {
     // doResume installs the handle synchronously before awaiting attach.
     // Another reader may already have installed it during our store lookup.
     if (this.sessions.get(sessionId) !== live) return this.resumeSession(sessionId, options)
-    return this.doResume(sessionId, binding, options?.attach, instructions)
+    return this.doResume(sessionId, binding, options?.attach, instructions, options?.signal)
   }
 
   getSession(sessionId: RuntimeSessionId): RuntimeSessionHandle | undefined {
@@ -335,6 +335,7 @@ class RuntimeServiceImpl implements RuntimeService {
     binding: RuntimeBinding,
     attach: 'eager' | 'lazy' | undefined,
     instructions: SessionInstructions | undefined,
+    signal?: AbortSignal,
   ): Promise<RuntimeSession> {
     const definition = this.agents.find(binding.agentDefinitionId)
     if (definition === undefined) {
@@ -354,7 +355,7 @@ class RuntimeServiceImpl implements RuntimeService {
     })
     this.sessions.set(sessionId, session)
     if (attach === 'lazy') return session
-    await session.attach()
+    await session.attach(signal)
     return session
   }
 

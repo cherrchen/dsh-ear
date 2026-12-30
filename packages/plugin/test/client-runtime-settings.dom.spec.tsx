@@ -528,7 +528,7 @@ describe('RuntimeSettingsSection', () => {
 })
 
 describe('native-subagent delegation field (ADR-0015)', () => {
-  it('the advanced checkbox rides along with create and edit saves', async () => {
+  it('the advanced switch rides along with create and edit saves', async () => {
     const { client, calls } = mockClient({ runtimes: [] })
     render(<Section {...props(client)} />)
     await screen.findByText(zh['runtimes.empty'])
@@ -536,9 +536,9 @@ describe('native-subagent delegation field (ADR-0015)', () => {
     expandAdvanced()
 
     // A create defaults to opted out.
-    const checkbox = screen.getByLabelText(zh['runtimes.fieldNativeSubagents']) as HTMLInputElement
-    expect(checkbox.type).toBe('checkbox')
-    expect(checkbox.checked).toBe(false)
+    const checkbox = screen.getByRole('switch', { name: zh['config.nativeSubagents'] })
+    expect(screen.getByText(zh['config.nativeDelegation'])).toBeDefined()
+    expect(checkbox.getAttribute('aria-checked')).toBe('false')
     fireEvent.change(screen.getByLabelText(zh['runtimes.fieldId']), { target: { value: 'delegator' } })
     fireEvent.change(screen.getByLabelText(zh['runtimes.fieldDisplayName']), {
       target: { value: 'Delegator' },
@@ -559,8 +559,8 @@ describe('native-subagent delegation field (ADR-0015)', () => {
     await screen.findByText('Local')
     fireEvent.click(screen.getByText(zh['runtimes.edit']))
     expandAdvanced()
-    const checkbox = screen.getByLabelText(zh['runtimes.fieldNativeSubagents']) as HTMLInputElement
-    expect(checkbox.checked).toBe(true)
+    const checkbox = screen.getByRole('switch', { name: zh['config.nativeSubagents'] })
+    expect(checkbox.getAttribute('aria-checked')).toBe('true')
     fireEvent.click(checkbox)
     fireEvent.click(screen.getByText(zh['runtimes.save']))
     await waitFor(() => {

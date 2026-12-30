@@ -467,6 +467,7 @@ export interface RuntimeBinding {
   readonly externalSessionId?: string
   readonly cwd: string
   readonly resumeStrategy: 'resume' | 'load' | 'none'
+  readonly toolGuidanceSent?: boolean
   readonly host?: { readonly kind: string; readonly ref: string }
   readonly status: 'active' | 'closed' | 'unrecoverable'
   readonly createdAt: number

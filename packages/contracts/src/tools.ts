@@ -35,6 +35,8 @@ import type { JsonObject, JsonSchemaObject, JsonValue } from './json.ts'
 
 /** Declaration of one contributed tool. */
 export interface ContributedToolDefinition {
+  /** Optional append-only guidance for compatible sessions exposing this tool. */
+  readonly sessionInstructions?: string
   /** Contributor-scoped name: `^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`. */
   readonly name: ContributedToolName
   readonly title?: string

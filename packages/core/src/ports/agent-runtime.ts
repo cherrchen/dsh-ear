@@ -61,6 +61,8 @@ export interface CreateNativeSessionRequest {
 
 /** Inputs for re-attaching to an existing native session. */
 export interface ResumeNativeSessionRequest extends CreateNativeSessionRequest {
+  /** Explicitly reset a previously sent tool-only append instead of omitting it. */
+  readonly clearInstructions?: true
   readonly externalSessionId: ExternalSessionId
   /** The strategy recorded in the binding; adapters must not substitute a different one. */
   readonly strategy: Exclude<ResumeStrategy, 'none'>
@@ -93,7 +95,7 @@ export interface AgentSessionPort {
    */
   steer?(turnId: TurnId, item: InputItem): Promise<void>
   /** @throws RuntimeError `UNSUPPORTED` or `INVALID_INPUT`. */
-  setConfigOption(optionId: string, value: string): Promise<readonly ConfigOption[]>
+  setConfigOption(optionId: string, value: string, signal?: AbortSignal): Promise<readonly ConfigOption[]>
   /**
    * Replace the host tool endpoints of the live native session. Present only
    * when the harness supports live injection.

@@ -88,7 +88,10 @@ describe('applyHarnessSelection', () => {
 
   it('writes the model and then the reasoning level', async () => {
     const { handle, sets } = runtime([MODEL], {
-      afterSet: (optionId) => (optionId === 'model' ? [MODEL, EFFORT] : [MODEL, EFFORT]),
+      afterSet: (optionId) => [
+        { ...MODEL, currentValue: 'swe-3' },
+        optionId === 'model' ? EFFORT : { ...EFFORT, currentValue: 'high' },
+      ],
     })
     await expect(
       applyHarnessSelection(handle, { provider: 'devin', model: 'swe-3', reasoningEffort: 'high' as never }),
