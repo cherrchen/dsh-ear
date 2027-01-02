@@ -140,7 +140,7 @@ for (const [provider, title, task] of [
     })
     await expect(page.getByText('One-shot tasks do not accept follow-ups').first()).toBeVisible()
     await expect(page.locator('[data-harness-child-stop]')).toHaveCount(0)
-    await expect(page.locator('[data-notice-kind="session-message"]')).toHaveText(task)
+    await expect(page.locator('[data-notice-kind="session-message"]')).toContainText(task)
     if (provider === 'devin') {
       await expect(page.locator('[data-harness-child-error]')).toHaveText('Canceled due to user interrupt')
     }

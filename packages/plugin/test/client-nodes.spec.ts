@@ -94,6 +94,20 @@ const OPEN_TURN = {
   turn: { status: 'open' },
 } as unknown as ConversationLocation
 
+/** A turn location whose turn closed with the given end reason. */
+function closedTurn(reason?: {
+  readonly kind: string
+  readonly error?: { readonly message?: string }
+}): ConversationLocation {
+  return {
+    kind: 'turn',
+    turn: {
+      status: 'closed',
+      ...(reason === undefined ? {} : { end: { data: { reason } } }),
+    },
+  } as unknown as ConversationLocation
+}
+
 const call = (over: Partial<ObservedToolCall> = {}): ObservedToolCall => ({
   id: 'call-9',
   title: 'Edit file',
@@ -173,6 +187,31 @@ describe('tool definition', () => {
   })
 })
 
+describe('tool stopped flag', () => {
+  const event = outputEvent({ type: 'tool.observed', turnId: 't1', call: call() }, 10)
+
+  it('marks an unsettled call stopped only when its turn is closed', () => {
+    const state = externalToolDefinition.start(contextFor(), startMatch(event), NO_READER)
+    const closed = externalToolDefinition.buildViewNode!(
+      contextWithState(state, closedTurn({ kind: 'aborted' })),
+    )
+    expect(closed?.data).toMatchObject({ stopped: true })
+    const open = externalToolDefinition.buildViewNode!(contextWithState(state, OPEN_TURN))
+    expect(open?.data).toMatchObject({ stopped: false })
+    const unresolved = externalToolDefinition.buildViewNode!(contextWithState(state))
+    expect(unresolved?.data).toMatchObject({ stopped: false })
+  })
+
+  it('never marks a settled call stopped', () => {
+    const settled = outputEvent({ type: 'tool.observed', call: call({ status: 'completed' }) }, 10)
+    const state = externalToolDefinition.start(contextFor(), startMatch(settled), NO_READER)
+    const node = externalToolDefinition.buildViewNode!(
+      contextWithState(state, closedTurn({ kind: 'aborted' })),
+    )
+    expect(node?.data).toMatchObject({ stopped: false })
+  })
+})
+
 describe('plan definition', () => {
   it('keeps one node per turn and emits the latest snapshot', () => {
     const entries = [{ content: 'a', priority: 'high' as const, status: 'pending' as const }]
@@ -201,6 +240,42 @@ describe('notice definitions', () => {
       event: { type: 'turn.ended', turnId: 't2', outcome: { kind: 'completed' } },
     })
     expect(externalTurnNoticeDefinition.match(completed)).toBeNull()
+  })
+
+  it('turn-notice: error outcomes defer to the native row while the turn is open or natively closed', () => {
+    const failedTurn = recordEvent('turn', 32, {
+      event: {
+        type: 'turn.ended',
+        turnId: 't3',
+        outcome: { kind: 'failed', failure: { code: 'RUNTIME_FAILED', message: 'boom' } },
+      },
+    })
+    const state = externalTurnNoticeDefinition.start(contextFor(), startMatch(failedTurn), NO_READER)
+    expect(externalTurnNoticeDefinition.buildViewNode!(contextWithState(state, OPEN_TURN))).toBeNull()
+    for (const kind of ['error', 'max-tokens', 'interrupted']) {
+      expect(
+        externalTurnNoticeDefinition.buildViewNode!(contextWithState(state, closedTurn({ kind }))),
+      ).toBeNull()
+    }
+    const kept = externalTurnNoticeDefinition.buildViewNode!(
+      contextWithState(state, closedTurn({ kind: 'aborted' })),
+    )
+    expect(kept?.kind).toBe('external-notice')
+    expect(externalTurnNoticeDefinition.buildViewNode!(contextWithState(state))?.kind).toBe('external-notice')
+  })
+
+  it('turn-notice: cancelled renders regardless of the turn location', () => {
+    const cancelled = recordEvent('turn', 33, {
+      event: { type: 'turn.ended', turnId: 't4', outcome: { kind: 'cancelled' } },
+    })
+    const state = externalTurnNoticeDefinition.start(contextFor(), startMatch(cancelled), NO_READER)
+    expect(externalTurnNoticeDefinition.buildViewNode!(contextWithState(state, OPEN_TURN))?.kind).toBe(
+      'external-notice',
+    )
+    expect(
+      externalTurnNoticeDefinition.buildViewNode!(contextWithState(state, closedTurn({ kind: 'aborted' })))
+        ?.kind,
+    ).toBe('external-notice')
   })
 
   it('status: healthy states emit nothing, failures emit a runtime notice', () => {
@@ -306,5 +381,38 @@ describe('externalSessionMessageDefinition (ADR-0016)', () => {
 
   it('is registered in EXTERNAL_NODE_DEFINITIONS', () => {
     expect(EXTERNAL_NODE_DEFINITIONS).toContain(externalSessionMessageDefinition)
+  })
+})
+
+describe('runtime notice dedupe', () => {
+  const failed = recordEvent('status', 50, {
+    event: {
+      type: 'session.state',
+      state: 'failed',
+      failure: { code: 'RUNTIME_FAILED', message: 'harness died' },
+    },
+  })
+
+  it('suppresses the runtime row when the closed turn carries the same error message', () => {
+    const state = externalStatusDefinition.start(contextFor(), startMatch(failed), NO_READER)
+    const same = closedTurn({ kind: 'error', error: { message: 'harness died' } })
+    expect(externalStatusDefinition.buildViewNode!(contextWithState(state, same))).toBeNull()
+    const different = closedTurn({ kind: 'error', error: { message: 'something else' } })
+    expect(externalStatusDefinition.buildViewNode!(contextWithState(state, different))?.kind).toBe(
+      'external-notice',
+    )
+    expect(externalStatusDefinition.buildViewNode!(contextWithState(state))?.kind).toBe('external-notice')
+  })
+
+  it('suppresses the runtime row while the owning turn is still open', () => {
+    const state = externalStatusDefinition.start(contextFor(), startMatch(failed), NO_READER)
+    // A red row here would only flash ahead of the native turn-error row the
+    // Host is about to close the turn with.
+    expect(externalStatusDefinition.buildViewNode!(contextWithState(state, OPEN_TURN))).toBeNull()
+    // Closed with a non-error reason, or never located into a turn: still shown.
+    expect(
+      externalStatusDefinition.buildViewNode!(contextWithState(state, closedTurn({ kind: 'aborted' })))?.kind,
+    ).toBe('external-notice')
+    expect(externalStatusDefinition.buildViewNode!(contextWithState(state))?.kind).toBe('external-notice')
   })
 })

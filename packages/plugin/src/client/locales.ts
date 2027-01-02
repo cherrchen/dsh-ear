@@ -25,16 +25,22 @@ export type ExternalAgentKey =
   | 'node.tool.input'
   | 'node.tool.output'
   | 'node.tool.terminal'
-  | 'node.tool.noContent'
   | 'node.plan.title'
-  | 'node.notice.turn.cancelled'
   | 'node.notice.turn.refused'
   | 'node.notice.turn.maxTokens'
   | 'node.notice.turn.maxTurnRequests'
   | 'node.notice.turn.failed'
   | 'node.notice.runtime.failed'
   | 'node.sessionMessage.unknownParty'
+  | 'node.sessionMessage.title'
   | 'node.tool.sessionRef'
+  | 'row.running'
+  | 'row.failed'
+  | 'row.stopped'
+  | 'plan.completed'
+  | 'plan.status.completed'
+  | 'plan.status.inProgress'
+  | 'plan.status.pending'
   /* Harness-child header (ADR-0016). */
   | 'child.source'
   | 'child.readonly'
@@ -104,7 +110,6 @@ export type ExternalAgentKey =
   | 'task.start'
   | 'task.status'
   | 'task.cancel'
-  | 'task.raw'
   | 'task.starting'
   | 'task.unknown'
   | 'task.running'
@@ -115,6 +120,8 @@ export type ExternalAgentKey =
   | 'task.empty'
   | 'task.truncated'
   | 'task.result'
+  | 'task.count'
+  | 'task.prompt'
   | 'config.nativeSubagents'
   | 'config.externalSubagents'
   | 'mode.aria'
@@ -220,15 +227,21 @@ export const zh: Record<ExternalAgentKey, string> = {
   'node.tool.input': '输入',
   'node.tool.output': '输出',
   'node.tool.terminal': '终端 {id}——其输出位于外部 Harness 的终端中',
-  'node.tool.noContent': '未报告内容',
-  'node.plan.title': '计划',
-  'node.notice.turn.cancelled': '轮次已取消',
+  'node.plan.title': '更新任务清单',
   'node.notice.turn.refused': '轮次被拒绝',
   'node.notice.turn.maxTokens': '轮次达到 token 上限',
   'node.notice.turn.maxTurnRequests': '轮次达到请求上限',
   'node.notice.turn.failed': '轮次失败',
   'node.notice.runtime.failed': '外部 Harness 失败',
   'node.sessionMessage.unknownParty': '未知会话',
+  'node.sessionMessage.title': '收到任务消息',
+  'row.running': '运行中',
+  'row.failed': '失败',
+  'row.stopped': '已停止',
+  'plan.completed': '{done}/{total} 已完成',
+  'plan.status.completed': '已完成',
+  'plan.status.inProgress': '进行中',
+  'plan.status.pending': '待处理',
   'node.tool.sessionRef': '会话 {id}',
   'child.source': '子智能体',
   'child.readonly': '只读',
@@ -291,10 +304,9 @@ export const zh: Record<ExternalAgentKey, string> = {
   'config.subagents': '子智能体',
   'config.dshDelegation': '通过 DSH 委派任务，在子智能体面板中查看进度。',
   'config.nativeDelegation': '使用外部框架自带的子智能体。',
-  'task.start': '委派子智能体',
-  'task.status': '查询子智能体',
-  'task.cancel': '停止子智能体',
-  'task.raw': '原始详情',
+  'task.start': '创建子智能体',
+  'task.status': '查看子智能体',
+  'task.cancel': '中断智能体',
   'task.starting': '启动中',
   'task.unknown': '状态未知',
   'task.running': '运行中',
@@ -304,7 +316,9 @@ export const zh: Record<ExternalAgentKey, string> = {
   'task.interrupted': '已中断',
   'task.empty': '暂无任务',
   'task.truncated': '结果已截断',
-  'task.result': '子智能体回复',
+  'task.result': '智能体回复',
+  'task.count': '{count} 个智能体',
+  'task.prompt': '任务内容',
   'config.nativeSubagents': 'DSH 子智能体',
   'config.externalSubagents': '外部子智能体',
   'mode.aria': '外部 Harness 模式:{name}',
@@ -389,7 +403,7 @@ export const zh: Record<ExternalAgentKey, string> = {
 /** English dictionary. */
 export const en: Record<ExternalAgentKey, string> = {
   'node.reasoning': 'Think',
-  'node.tool.kind.execute': 'Run command',
+  'node.tool.kind.execute': 'Bash',
   'node.tool.kind.read': 'Read',
   'node.tool.kind.edit': 'Edit',
   'node.tool.kind.delete': 'Delete',
@@ -399,18 +413,24 @@ export const en: Record<ExternalAgentKey, string> = {
   'node.tool.kind.think': 'Think',
   'node.tool.kind.switch-mode': 'Switch mode',
   'node.tool.kind.other': 'Tool call',
-  'node.tool.input': 'Input',
-  'node.tool.output': 'Output',
+  'node.tool.input': 'IN',
+  'node.tool.output': 'OUT',
   'node.tool.terminal': 'Terminal {id} — its output lives in the harness terminal',
-  'node.tool.noContent': 'No content reported',
-  'node.plan.title': 'Plan',
-  'node.notice.turn.cancelled': 'Turn cancelled',
+  'node.plan.title': 'Update to-do list',
   'node.notice.turn.refused': 'Turn refused',
   'node.notice.turn.maxTokens': 'Turn stopped at the token limit',
   'node.notice.turn.maxTurnRequests': 'Turn stopped at the request limit',
   'node.notice.turn.failed': 'Turn failed',
   'node.notice.runtime.failed': 'External harness failed',
   'node.sessionMessage.unknownParty': 'unknown session',
+  'node.sessionMessage.title': 'Task message received',
+  'row.running': 'Running',
+  'row.failed': 'Failed',
+  'row.stopped': 'Stopped',
+  'plan.completed': '{done}/{total} completed',
+  'plan.status.completed': 'Completed',
+  'plan.status.inProgress': 'In progress',
+  'plan.status.pending': 'Pending',
   'node.tool.sessionRef': 'Session {id}',
   'child.source': 'Subagent',
   'child.readonly': 'Read-only',
@@ -473,10 +493,9 @@ export const en: Record<ExternalAgentKey, string> = {
   'config.subagents': 'Subagents',
   'config.dshDelegation': 'Delegate through DSH and track tasks in the Subagents panel.',
   'config.nativeDelegation': 'Use the external harness’s built-in subagents.',
-  'task.start': 'Delegate to subagent',
-  'task.status': 'Check subagent',
-  'task.cancel': 'Stop subagent',
-  'task.raw': 'Raw details',
+  'task.start': 'Create subagent',
+  'task.status': 'List subagents',
+  'task.cancel': 'Interrupt agent',
   'task.starting': 'Starting',
   'task.unknown': 'Status unknown',
   'task.running': 'Running',
@@ -486,7 +505,9 @@ export const en: Record<ExternalAgentKey, string> = {
   'task.interrupted': 'Interrupted',
   'task.empty': 'No tasks',
   'task.truncated': 'Result truncated',
-  'task.result': 'Subagent response',
+  'task.result': 'Agent response',
+  'task.count': '{count} agents',
+  'task.prompt': 'Task',
   'config.nativeSubagents': 'DSH Subagent',
   'config.externalSubagents': 'Native Subagent',
   'mode.aria': 'External harness mode: {name}',

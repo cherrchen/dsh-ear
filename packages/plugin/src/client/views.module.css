@@ -1,52 +1,54 @@
-/* External-agent chat nodes. Token-only styling; layout mirrors the native
- * chat rows' density without copying their class names. */
+/* External-agent chat nodes. Geometry and tokens copied from the native
+ * rc.5 rows: ToolRow (dsh-client-ui-tool), ReasoningRow, MessageItem's
+ * turn-error rows, ContextInjectionRow, ToolDetails, AssistantMarkdown's
+ * stopped tag. Where the native rule is global (the chat flow gap), this
+ * file deliberately stays low-specificity so native rules still win. */
 
-.node {
+/* Assistant responses sit 12px from their neighbours (native response gap).
+ * Zero-specificity `:where` on purpose: the native 16px turn-process and 0px
+ * steering rules keep priority wherever both match. */
+:where([data-chat-flow-kind='external-message'], [data-chat-flow-kind='external-message'] + *) {
+  --dsh-chat-flow-gap: 12px;
+}
+
+/* The cancelled-turn stopped tag is the continuation of the partial reply:
+ * native renders it inside the assistant body whose block gap is 16px. */
+:where([data-chat-flow-kind='external-notice']:has([data-notice-outcome='cancelled'])) {
+  --dsh-chat-flow-gap: 16px;
+}
+
+/* --- Reasoning row (native ReasoningRow.module.css) ---------------------- */
+
+.thinkRoot {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 0;
 }
 
-.body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 4px 0 8px;
-  min-width: 0;
+.thinkRoot:not([data-expanded]) {
+  contain: size layout;
+  height: calc(24px + var(--dsh-content-font-delta, 0px));
 }
 
-.hint {
-  color: var(--dsw-alias-label-tertiary, #888);
-  font-size: 12px;
+.thinkRow {
+  overflow: hidden;
 }
 
-/* Native process-row separator: a 2px round dot aligned with the first text
-   line even when the summary wraps below it. */
-.sep {
-  flex: none;
-  align-self: flex-start;
-  width: 2px;
-  height: 2px;
-  border-radius: 1px;
-  margin: 11px 8px 0;
-  background: var(--dsw-alias-label-caption);
+.thinkRoot[data-expanded] [data-open] [data-disclosure-header] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--dsw-alias-bg-base);
 }
 
-.summary {
-  display: block;
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 2px 0;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
-  white-space: normal;
-  overflow-wrap: anywhere;
+.thinkLeading {
+  flex-shrink: 0;
 }
 
-/* Native one-line row summary: the text takes the remaining row width and
-   ends in an ellipsis instead of wrapping. */
-.sepInline {
+.thinkTitle {
+  font-weight: 400;
+}
+
+.thinkSeparator {
   flex: none;
   width: 2px;
   height: 2px;
@@ -55,121 +57,146 @@
   background: var(--dsw-alias-label-caption);
 }
 
-.summaryTruncate {
-  flex: 1 1 auto;
+.thinkSummary {
   min-width: 0;
   overflow: hidden;
+  flex: 1 1 auto;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
   white-space: nowrap;
 }
 
-.summaryTruncateText {
+.thinkSummaryText {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.thinkSummary[data-streaming] {
+  mask-image: linear-gradient(to right, black calc(100% - 48px), transparent);
+}
+
+.thinkSummary[data-streaming] .thinkSummaryText {
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.thinkRoot:not([data-preview]) .thinkSeparator,
+.thinkRoot:not([data-preview]) .thinkSummary {
+  display: none;
+}
+
+.thinkBody {
+  padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
+  min-width: 0;
+}
+
+/* --- Process row chrome (native ToolRow.module.css) ---------------------- */
+
+.rowRoot {
+  display: flex;
+  flex-direction: column;
+}
+
+.leading {
+  flex-shrink: 0;
+}
+
+.title {
+  font-weight: 400;
+}
+
+.sep {
+  flex: none;
+  width: 2px;
+  height: 2px;
+  border-radius: 1px;
+  margin: 0 8px;
+  background: var(--dsw-alias-label-caption);
+}
+
+.summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+}
+
+.summarySuffix {
+  flex: none;
+  margin-left: 4px;
+  white-space: nowrap;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+}
+
+.diffStat {
+  margin-left: 10px;
+  font-family: var(--ds-font-family-code);
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
+  transform: translateY(0.5px);
+}
+
+.row[aria-expanded='true'] .diffAdded {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+@media (hover: hover) {
+  .row:hover .diffAdded {
+    color: var(--dsw-alias-state-success-primary);
+  }
+}
+
+.row[aria-expanded='true'] .diffRemoved {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+@media (hover: hover) {
+  .row:hover .diffRemoved {
+    color: var(--dsw-alias-state-error-primary);
+  }
+}
+
+.fileLink {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  text-align: left;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  color: inherit;
+  text-decoration: underline dotted;
+  text-decoration-color: currentColor;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
 .errorSummary {
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* DisclosureRow's fixed 24px row is right for one-line native rows. External
-   harnesses report sentence-length read/edit titles, so non-execute rows keep
-   that height as their minimum but let the text flow onto following lines;
-   execute rows stay single-line because their expanded terminal card carries
-   the complete command. Doubled class names intentionally outspecify the
-   primitive's own single-class layout rules without touching upstream hashes. */
-.wrapRow.wrapRow {
-  height: auto;
-  min-height: calc(24px + var(--dsh-content-font-delta, 0px));
-  align-items: flex-start;
-  overflow: visible;
+.stoppedSummary {
+  color: var(--dsw-alias-state-warn-label);
 }
 
-.wrapLeading.wrapLeading {
-  align-self: flex-start;
-  margin-top: 4px;
-}
-
-.wrapContent.wrapContent {
-  flex: 1 1 auto;
-  width: auto;
-  max-width: 100%;
-  min-width: 0;
-}
-
-.wrapContentLayout.wrapContentLayout {
-  align-items: flex-start;
-  width: 100%;
-  min-width: 0;
-}
-
-.wrapTitle.wrapTitle {
-  flex: none;
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-/* Reasoning body indented under the title, as in the native Think row. */
-.thinkBody {
-  padding: 4px 0 4px 22px;
-  min-width: 0;
-}
-
-/* Expanded terminal card, matching the native Bash row: command lines wrap,
-   the output owns the 224px vertical cap, and the flow margin replaces the
-   primitive's standalone margin. */
-.terminal {
-  --dsl-terminal-font: var(--dsw-font-markdown-code-block-small);
-  --dsl-terminal-line-height: 18px;
-  --dsl-terminal-output-max-height: 224px;
-  --dsl-terminal-command-whitespace: pre-wrap;
-  margin: 4px 0 4px 4px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-}
-
-.locations {
+.bodyWrap {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
+  flex-direction: column;
 }
 
-.location {
-  font-family: var(--dsw-font-family-mono, monospace);
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary, #666);
-}
-
-.toolImage {
-  max-width: 100%;
-  max-height: 320px;
-  border-radius: 6px;
-  align-self: flex-start;
-}
-
-.link {
-  color: var(--dsw-alias-state-business-primary, #3a6fd8);
-}
-
-.terminalNote {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: 1px solid var(--dsw-alias-border-l1, #ddd);
-  border-radius: 6px;
-  color: var(--dsw-alias-label-secondary, #666);
-  font-size: 12px;
-  width: fit-content;
-}
-
-/* Expanded input/output card in the native shape: the code-block surface
-   and radius of the TerminalBlock family. The card itself is the gutter-label
-   grid; each section spans it with a subgrid so the divider can cross the
-   full card width and each section can scroll independently. */
-.inputOutputCard {
+/* Expanded input/output card (native figma 1249:35657). */
+.ioCard {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   column-gap: 14px;
@@ -180,7 +207,7 @@
   font: var(--dsw-font-markdown-code-block-small);
 }
 
-.inputOutputSection {
+.ioSection {
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
@@ -190,44 +217,188 @@
   overflow-y: auto;
 }
 
-.inputOutputSection::-webkit-scrollbar-thumb {
+.ioSection::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   background-clip: padding-box;
   border-radius: var(--dsw-radius-sm);
 }
 
-.inputOutputSection::-webkit-scrollbar-track {
+.ioSection::-webkit-scrollbar-track {
   margin: 6px 0;
 }
 
-.inputOutputLabel {
+.ioLabel {
   position: sticky;
   top: 0;
   align-self: start;
   color: var(--dsw-alias-label-caption);
 }
 
-.inputOutputDivider {
+.ioDivider {
   grid-column: 1 / -1;
   height: 0.5px;
   background: var(--dsw-alias-border-l2);
 }
 
-.inputOutputText {
+.ioText {
   min-width: 0;
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--dsw-alias-label-secondary);
 }
 
-.inputOutputText[data-error] {
+.ioText[data-error] {
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* Expanded plan details in the native tool-detail card shape: one rounded
-   surface, row dividers instead of floating checklist lines, and the same
-   flow indentation as the terminal and IN/OUT cards. */
-.planCard {
+.terminalBody,
+.diffBody {
+  margin: 4px 0 4px 4px;
+}
+
+.terminalBody {
+  --dsl-terminal-font: var(--dsw-font-markdown-code-block-small);
+  --dsl-terminal-line-height: 18px;
+  --dsl-terminal-output-max-height: 224px;
+  --dsl-terminal-command-whitespace: pre-wrap;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+/* Plain muted tertiary detail lines under a row: locations, terminal and
+   session references, links — the native search-recovery footer shape. */
+.detailLine {
+  margin: 4px 0 4px 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.toolImage {
+  max-width: 100%;
+  max-height: 320px;
+  margin: 4px 0 4px 4px;
+  border-radius: var(--dsw-radius-lg);
+  align-self: flex-start;
+}
+
+.link {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* --- Turn-error rows (native MessageItem.module.css) --------------------- */
+
+.turnErrorRow {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+  padding: 2px 0;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+}
+
+.turnErrorDot {
+  margin-top: 5px;
+}
+
+.turnErrorCopy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.turnErrorTitle {
+  margin-right: 6px;
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 600;
+}
+
+.turnErrorMessage {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.turnErrorCode {
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-markdown-code-block-small);
+}
+
+.maxTokensTitle {
+  margin-right: 6px;
+  color: var(--dsw-alias-state-warn-primary);
+  font-weight: 600;
+}
+
+/* Interrupted-turn terminal marker: quiet inline tag, no animation. */
+.stoppedTag {
+  align-self: flex-start;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+/* --- Inter-session message (native ContextInjectionRow.module.css) ------- */
+
+.injectionRoot {
+  min-width: 0;
+}
+
+.injectionRoot[data-open] {
+  padding-bottom: 4px;
+}
+
+.injectionChevron {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.injectionSource,
+.injectionSummary {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.injectionSource {
+  flex: 0 1 auto;
+  max-width: 50%;
+}
+
+.injectionSummary {
+  flex: 1 1 auto;
+}
+
+.injectionBody {
+  box-sizing: border-box;
+  width: calc(100% - 22px - var(--dsh-content-font-delta, 0px));
+  max-height: 141px;
+  margin: 4px 0 0 calc(22px + var(--dsh-content-font-delta, 0px));
+  overflow: auto;
+  padding: 10px 16px 12px 12px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-markdown-code-block);
+  color: var(--dsw-alias-label-tertiary);
+  font: 400 11px/16px var(--ds-font-family-code);
+}
+
+/* --- Details card (native ToolDetails.module.css) ------------------------ */
+
+.detailsRoot {
   margin: 4px 0 4px 4px;
   border: 0.5px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-lg);
@@ -237,89 +408,204 @@
   overflow: hidden;
 }
 
-.planList {
+.detailsList {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
   max-height: 320px;
   overflow-y: auto;
 }
 
-.planEntry {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+.detailsItem,
+.detailsEmpty {
+  margin: 0;
   padding: 10px 14px;
-  line-height: 20px;
 }
 
-.planEntry + .planEntry {
+.detailsItem + .detailsItem {
   border-top: 0.5px solid var(--dsw-alias-border-l2);
 }
 
-.planContent {
+.detailsHeading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.detailsText {
   flex: 1;
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.planDone {
-  color: var(--dsw-alias-state-success-primary, #2e9e5b);
+.detailsStatus {
   flex: none;
-}
-
-.planActive {
-  color: var(--dsw-alias-state-business-primary, #3a6fd8);
-  flex: none;
-}
-
-.planPending {
-  color: var(--dsw-alias-label-tertiary, #888);
-  flex: none;
-}
-
-.notice {
-  display: flex;
+  align-self: flex-start;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--dsw-alias-border-l1, #ddd);
+  justify-content: center;
+  width: 14px;
+  height: 18px;
+  font-size: 16px;
+  line-height: 18px;
+}
+
+.detailsPending {
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--dsw-alias-label-tertiary);
+  border-radius: 2px;
+}
+
+.detailsHeading[data-has-status] .detailsText {
+  flex-basis: 12em;
+}
+
+.detailsStatusText {
+  margin-inline-start: auto;
+  color: var(--dsw-alias-label-caption);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.detailsBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--dsw-alias-label-caption);
+  font-size: 12px;
+}
+
+.detailsBadge::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: currentColor;
+}
+
+.detailsBadge[data-tone='info'] {
+  color: var(--dsw-alias-state-business-primary);
+}
+.detailsBadge[data-tone='success'] {
+  color: var(--dsw-alias-state-success-primary);
+}
+.detailsBadge[data-tone='warning'] {
+  color: var(--dsw-alias-state-warn-primary);
+}
+.detailsBadge[data-tone='error'] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.detailsSubtitle {
+  margin-top: 3px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.detailsDescription {
+  margin: 6px 0;
+  color: var(--dsw-alias-label-caption);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.detailsFields {
+  margin: 0;
+}
+
+.detailsHeading + .detailsFields {
+  margin-top: 6px;
+}
+
+.detailsField {
+  display: grid;
+  grid-template-columns: 5.5em minmax(0, 1fr);
+  gap: 12px;
+}
+
+.detailsField + .detailsField {
+  margin-top: 4px;
+}
+
+.detailsField dt {
+  color: var(--dsw-alias-label-caption);
+}
+
+.detailsField dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.detailsLines {
+  margin: 6px 0 0;
+  padding-inline-start: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.detailsProse {
+  max-width: 100%;
+  margin-top: 8px;
   font-size: 13px;
 }
 
-.noticeWarn {
-  color: var(--dsw-alias-state-warning-primary, #b07d1a);
-  flex: none;
+.detailsLines li + li {
+  margin-top: 4px;
 }
 
-.noticeDanger {
-  color: var(--dsw-alias-state-danger-primary, #c0392b);
-  flex: none;
+.detailsGroup {
+  margin-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
 }
 
-.noticeText {
-  flex: 1;
-  min-width: 0;
-}
-
-.noticeCode {
-  font-family: var(--dsw-font-family-mono, monospace);
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary, #888);
-  flex: none;
-}
-
-.taskOutput {
-  margin-inline-start: 22px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: 1.55;
-  white-space: pre-wrap;
+.detailsGroup > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0 0;
+  color: var(--dsw-alias-label-caption);
+  list-style: none;
+  cursor: pointer;
   overflow-wrap: anywhere;
-  max-height: 180px;
-  overflow: auto;
+}
+
+.detailsGroup > summary::-webkit-details-marker {
+  display: none;
+}
+.detailsGroup[open] > summary svg {
+  transform: rotate(90deg);
+}
+.detailsGroup > summary svg {
+  flex: none;
+}
+.detailsGroup .detailsList {
+  max-height: none;
+  overflow: visible;
+}
+.detailsGroup .detailsItem {
+  padding: 9px 0 2px 20px;
+}
+
+/* Exit-status capsule beside an execute row's summary (native ExitCodeBadge). */
+.exitBadge {
+  flex: none;
+  margin-left: 8px;
+  gap: 5px;
+}
+
+.exitBadgeDot {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-state-error-primary);
 }

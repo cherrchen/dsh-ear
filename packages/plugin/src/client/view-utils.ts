@@ -58,32 +58,21 @@ export function toolOutputText(call: ObservedToolCall): string | undefined {
 }
 
 /**
- * Compact input text for the native IN/OUT card. Object inputs become one
- * line per own key; multiline strings own the following indented lines,
- * while nested values stay as compact JSON. An empty object carries no
- * information and therefore formats to undefined. Array and primitive inputs
- * use their JSON form, except strings which stay verbatim.
+ * Native IN-card input text: pretty JSON for structured input; a string input
+ * is re-printed as pretty JSON when it parses as JSON, verbatim otherwise. An
+ * empty object carries no information and therefore formats to undefined.
  */
 export function formatToolInput(rawInput: unknown): string | undefined {
   if (rawInput === undefined) return undefined
-  if (typeof rawInput === 'string') return rawInput
-  if (!isRecord(rawInput)) return JSON.stringify(rawInput, null, 2)
-  const lines: string[] = []
-  for (const key of Object.keys(rawInput)) {
-    const value = rawInput[key]
-    if (typeof value === 'string') {
-      if (/\r?\n/.test(value)) {
-        lines.push(`${key}:`, ...value.split(/\r?\n/).map((line) => `  ${line}`))
-      } else {
-        lines.push(`${key}: ${value}`)
-      }
-    } else if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
-      lines.push(`${key}: ${String(value)}`)
-    } else {
-      lines.push(`${key}: ${JSON.stringify(value)}`)
+  if (typeof rawInput === 'string') {
+    try {
+      return JSON.stringify(JSON.parse(rawInput), null, 2)
+    } catch {
+      return rawInput === '' ? undefined : rawInput
     }
   }
-  return lines.length === 0 ? undefined : lines.join('\n')
+  if (isRecord(rawInput) && Object.keys(rawInput).length === 0) return undefined
+  return JSON.stringify(rawInput, null, 2)
 }
 
 /**
@@ -110,12 +99,6 @@ export function terminalExecutionOf(call: ObservedToolCall): TerminalExecution |
   }
 }
 
-/** First line of settled reasoning text. */
-export function firstLine(text: string): string {
-  const newline = text.indexOf('\n')
-  return newline === -1 ? text : text.slice(0, newline)
-}
-
 /**
  * First line of the latest completed paragraph in streaming reasoning — the
  * same preview cadence as the native reasoning row.
@@ -138,7 +121,157 @@ export function latestCompletedParagraphFirstLine(text: string): string {
   }
 }
 
-/** Collapsed-row reasoning preview, without Markdown strong markers. */
-export function reasoningSummary(text: string, streaming: boolean): string {
-  return (streaming ? latestCompletedParagraphFirstLine(text) : firstLine(text)).replaceAll('**', '')
+/**
+ * Display text preparation for harness-reported reasoning: strip a leading
+ * `<signature>` block exactly like the native reasoning row.
+ */
+export function reasoningText(text: string): string {
+  if (text[0] !== '<') return text
+  const opening = '<signature>'
+  if (opening.startsWith(text)) return ''
+  if (!text.startsWith(opening)) return text
+  const closing = '</signature>'
+  const end = text.indexOf(closing, opening.length)
+  if (end === -1) return ''
+  let start = end + closing.length
+  while (start < text.length) {
+    if (text[start] === '\n') start++
+    else if (text[start] === '\r' && text[start + 1] === '\n') start += 2
+    else break
+  }
+  return text.slice(start)
+}
+
+/** First line of one text block. */
+export function firstLineOf(text: string): string {
+  const trimmed = text.trimStart()
+  const newline = trimmed.indexOf('\n')
+  return newline === -1 ? trimmed : trimmed.slice(0, newline)
+}
+
+/** Path relative to the session cwd when it sits inside it, verbatim otherwise. */
+export function relativePath(path: string, cwd: string | undefined): string {
+  if (cwd === undefined || cwd === '') return path
+  const base = cwd.endsWith('/') ? cwd : `${cwd}/`
+  return path.startsWith(base) ? path.slice(base.length) : path
+}
+
+function samePathBoundary(longer: string, shorter: string): boolean {
+  return (
+    longer.endsWith(shorter) &&
+    (longer.length === shorter.length || longer[longer.length - shorter.length - 1] === '/')
+  )
+}
+
+function normalizePathToken(value: string): string {
+  return value.replace(/^[.][/\\]/, '').replace(/[/\\]+$/, '')
+}
+
+/** Whether the harness title — verb and quotes stripped — names exactly this path. */
+export function titleIsJustPath(title: string, path: string): boolean {
+  const stripped = title
+    .trim()
+    .replace(/^(?:read|edit|write|create|update|delete|move)(?:\s+file)?\s+/i, '')
+    .replace(/^[`'"“”‘’]+|[`'"“”‘’]+$/g, '')
+    .trim()
+  if (stripped === '') return false
+  const candidate = normalizePathToken(stripped)
+  const target = normalizePathToken(path)
+  if (candidate === target) return true
+  const [longer, shorter] = candidate.length > target.length ? [candidate, target] : [target, candidate]
+  return samePathBoundary(longer, shorter)
+}
+
+function pushPath(paths: string[], value: unknown): void {
+  if (typeof value !== 'string' || value === '') return
+  if (!paths.includes(value)) paths.push(value)
+}
+
+/**
+ * The single path a file tool call names, deduplicated across locations,
+ * diff content entries, and the raw input's `path`/`file_path`. Returns
+ * undefined when the call names zero or several distinct paths.
+ */
+export function singleCallPath(call: ObservedToolCall): string | undefined {
+  const paths: string[] = []
+  for (const location of call.locations) pushPath(paths, location.path)
+  for (const item of call.content) {
+    if (item.type === 'diff') pushPath(paths, item.path)
+  }
+  if (isRecord(call.rawInput)) {
+    pushPath(paths, asString(call.rawInput['path']) ?? asString(call.rawInput['file_path']))
+  }
+  return paths.length === 1 ? paths[0] : undefined
+}
+
+/** Structured summary facts of one tool call for the native one-line row. */
+export interface ToolSummaryFacts {
+  readonly text: string
+  /** The single named path when the row summary is exactly that path. */
+  readonly filePath?: string
+  readonly fileLine?: number
+  /** Safe http(s) target the summary links to. */
+  readonly href?: string
+}
+
+function firstStringArgument(rawInput: unknown): string | undefined {
+  if (!isRecord(rawInput)) return undefined
+  for (const key of Object.keys(rawInput)) {
+    const value = rawInput[key]
+    if (typeof value === 'string' && value.trim() !== '') return firstLineOf(value)
+  }
+  return undefined
+}
+
+function inputText(rawInput: unknown, keys: readonly string[]): string | undefined {
+  if (!isRecord(rawInput)) return undefined
+  for (const key of keys) {
+    const value = asString(rawInput[key])
+    if (value !== undefined && value.trim() !== '') return firstLineOf(value)
+  }
+  return undefined
+}
+
+const FILE_KINDS = new Set(['read', 'edit', 'delete', 'move'])
+
+/**
+ * Summary of one tool call in the native row language. The harness title is
+ * information in its own right: kinds without a dedicated summary shape fall
+ * back to it verbatim, and generic calls prefix it to the argument base.
+ */
+export function toolSummaryOf(call: ObservedToolCall, cwd: string | undefined): ToolSummaryFacts {
+  const input = call.rawInput
+  if (call.kind === 'execute') {
+    const description = inputText(input, ['description'])
+    if (description !== undefined) return { text: description }
+    const command = terminalExecutionOf(call)
+    if (command !== undefined) return { text: firstLineOf(command.command) }
+    return { text: call.title }
+  }
+  if (FILE_KINDS.has(call.kind)) {
+    const path = singleCallPath(call)
+    if (path !== undefined && titleIsJustPath(call.title, path)) {
+      const line = call.locations.find((location) => location.path === path)?.line
+      return {
+        text: relativePath(path, cwd),
+        filePath: path,
+        ...(line === undefined ? {} : { fileLine: line }),
+      }
+    }
+    return { text: call.title }
+  }
+  if (call.kind === 'search') {
+    const query = inputText(input, ['query', 'pattern', 'url'])
+    return { text: query ?? call.title }
+  }
+  if (call.kind === 'fetch') {
+    const url = inputText(input, ['url'])
+    if (url !== undefined) {
+      return /^https?:\/\//i.test(url) ? { text: url, href: url } : { text: url }
+    }
+    return { text: call.title }
+  }
+  const base = inputText(input, ['description']) ?? firstStringArgument(input)
+  if (base === undefined || base === call.title) return { text: call.title }
+  return call.title === '' ? { text: base } : { text: `${call.title} · ${base}` }
 }

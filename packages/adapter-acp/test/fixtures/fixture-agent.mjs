@@ -32,6 +32,8 @@
  *   early-update   – session/new|resume emits an available_commands_update
  *                    BEFORE responding (Devin-style pre-response updates)
  *   slow           – prompt streams a chunk every 100 ms (cancel window)
+ *   tool-pending   – prompt first emits an execute tool call that stays
+ *                    in_progress (pair with cancel-honor: it never settles)
  *   basic          – (default) prompt streams "Hello world" then end_turn
  *   silent         – prompt answers end_turn with no updates at all
  *   rich           – prompt emits reasoning chunks, a plan (two snapshots),
@@ -1130,6 +1132,19 @@ app
       })
       await send(chunk('done'))
       return { stopReason: 'end_turn' }
+    }
+
+    if (has('tool-pending')) {
+      // One execute call that never settles: cancellation must freeze its row
+      // instead of letting it shimmer forever.
+      await send({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-pending',
+        title: 'Run long verification',
+        kind: 'execute',
+        status: 'in_progress',
+        rawInput: { command: 'sleep 999', cwd: '/work/repo' },
+      })
     }
 
     const iterations = has('slow') ? 50 : has('cancel-honor') || has('cancel-ignore') ? 100 : 2

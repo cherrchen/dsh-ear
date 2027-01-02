@@ -47,6 +47,7 @@ import {
   Menu,
   Modal,
   StateDot,
+  type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ExternalAgentRuntimeClient } from './rpc.ts'
@@ -54,6 +55,7 @@ import type { ConfigOption, ExternalAgentRuntimeProjection } from './wire.ts'
 import { externalProjectionOf, runtimeStateKey } from './projection.ts'
 import { describeError, groupConfigOptions, modeConfigOptions, stateDot } from './surface-utils.ts'
 import { SubagentToggle } from './subagent-toggle.tsx'
+import { TurnErrorRow } from './row-chrome.tsx'
 import css from './surfaces.module.css'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
@@ -83,6 +85,13 @@ export interface ExternalAgentInjected {
    */
   readonly conversation: IConversation
 }
+
+/** Native composer stop glyph. */
+const STOP_ICON = (
+  <svg viewBox="0 0 16 16" width={16} height={16} aria-hidden="true">
+    <rect x={3} y={3} width={10} height={10} rx={3} fill="currentColor" />
+  </svg>
+)
 
 /* ------------------------------------------------------------------------ */
 /* ExternalConfigModal — runtime-owned config options.                        */
@@ -440,6 +449,19 @@ function childActivityKey(activity: ChildActivity): Parameters<T>[0] {
   }
 }
 
+function childActivityDot(activity: ChildActivity): StateDotState {
+  switch (activity) {
+    case 'running':
+      return 'ongoing'
+    case 'requires-action':
+      return 'warning'
+    case 'idle':
+      return 'done'
+    default:
+      return 'idle'
+  }
+}
+
 /**
  * Header surface for harness-owned child sessions (ADR-0016): harness
  * display name, the 子智能体/read-only source label, an activity label, an
@@ -495,21 +517,29 @@ export function HarnessChildBadge({ sessionId, useProjection, client, t }: Exter
         {t('child.source')} · {t('child.readonly')}
         {label !== undefined && label !== '' ? ` · ${label}` : ''}
       </span>
-      <span className={css.hint} data-harness-child-activity={child.activity}>
+      <span className={`${css.hint} ${css.childActivity}`} data-harness-child-activity={child.activity}>
+        <StateDot state={childActivityDot(child.activity)} size={10} />
         {t(childActivityKey(child.activity))}
       </span>
       {child.error !== undefined && (
-        <span className={css.hint} data-harness-child-error title={child.error.message}>
+        <span className={css.error} data-harness-child-error title={child.error.message}>
           {child.error.message}
         </span>
       )}
       {error !== undefined && (
-        <span className={css.hint} data-harness-child-stop-error>
+        <span className={css.error} data-harness-child-stop-error>
           {error}
         </span>
       )}
       {child.cancellable && child.activity !== 'disconnected' && (
-        <Button variant="ghost" size="sm" disabled={stopping} onClick={stop} data-harness-child-stop>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={STOP_ICON}
+          disabled={stopping}
+          onClick={stop}
+          data-harness-child-stop
+        >
           {t('child.stop')}
         </Button>
       )}
@@ -804,8 +834,11 @@ export function ExternalRuntimeDock({
   const failure = external !== undefined ? external.handoffError : projection?.promotionError
   if (failure === undefined) return null
   return (
-    <div className={css.error} role="alert" data-external-runtime-error>
-      {failure}
-    </div>
+    <TurnErrorRow
+      tone="error"
+      message={failure}
+      role="alert"
+      dataAttributes={{ 'data-external-runtime-error': '' }}
+    />
   )
 }

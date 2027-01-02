@@ -15,7 +15,7 @@
  * 4. route a harness permission request through the native ApprovalPanel —
  *    approve maps to the offered `allow_once` option, reject to
  *    `reject_once` (never the `*_always` variants);
- * 5. stop a slow turn and assert the cancelled notice renders;
+ * 5. stop a slow turn and assert only the native-style stopped marker renders;
  * 6. a native session coexists in the same workspace list;
  * 7. restart the host process and prove the external session reopens and
  *    continues (persistence + lazy resume).
@@ -169,6 +169,10 @@ test.beforeAll(async () => {
       ),
       agentYaml(home, fixtureAgent, 'e2e-perm', 'permission-full,resume', 'e2e-perm', ['fast']),
       agentYaml(home, fixtureAgent, 'e2e-slow', 'slow,cancel-honor,resume', 'e2e-slow', ['fast']),
+      agentYaml(home, fixtureAgent, 'e2e-crash', 'crash,resume', 'e2e-crash', ['fast']),
+      agentYaml(home, fixtureAgent, 'e2e-toolstop', 'tool-pending,slow,cancel-honor,resume', 'e2e-toolstop', [
+        'fast',
+      ]),
     ]) + E2E_OVERLAY_TAIL,
   )
   const installCode = await lib.installPluginProfile('web', home, process.env.DSH_SMOKE_PLUGIN_SOURCE)
@@ -275,7 +279,7 @@ test('rich turn renders every external node kind', async ({ page }) => {
   // than the row.
   const reasoningRow = reasoning.locator('[data-disclosure-row]').first()
   const reasoningProbe = await reasoningRow.evaluate((row) => {
-    const summary = row.querySelector('[class*="summaryTruncateText"]')
+    const summary = row.querySelector('[class*="thinkSummaryText"]')
     const box = row.getBoundingClientRect()
     if (!(summary instanceof HTMLElement)) {
       return { height: box.height, textOverflow: null, scrollWidth: 0, clientWidth: 1 }
@@ -299,12 +303,20 @@ test('rich turn renders every external node kind', async ({ page }) => {
   await expect(longRead).toBeVisible()
   await expect(longRead).toContainText('Read')
   const longRow = longRead.locator('[data-disclosure-row]').first()
+  // Every tool row is the native 24px one-line shape: even a sentence-length
+  // harness title clips with ellipsis instead of wrapping.
   const wrapProbe = await longRow.evaluate((row) => {
     const box = row.getBoundingClientRect()
-    return { height: box.height, scrollWidth: row.scrollWidth, clientWidth: row.clientWidth }
+    const summary = row.querySelector('[class*="summary"]:not([class*="summarySuffix"])')
+    return {
+      height: box.height,
+      whiteSpace: summary === null ? null : getComputedStyle(summary).whiteSpace,
+      clipped: summary instanceof HTMLElement && summary.scrollWidth > summary.clientWidth,
+    }
   })
-  expect(wrapProbe.height).toBeGreaterThan(24)
-  expect(wrapProbe.scrollWidth).toBeLessThanOrEqual(wrapProbe.clientWidth + 1)
+  expect(wrapProbe.height).toBeLessThanOrEqual(26)
+  expect(wrapProbe.whiteSpace).toBe('nowrap')
+  expect(wrapProbe.clipped).toBe(true)
   await elementShot(longRead, 'e2e-03-long-tool-wrap')
   const reasoningBox = await reasoningRow.boundingBox()
   const longReadBox = await longRow.boundingBox()
@@ -347,7 +359,7 @@ test('rich turn renders every external node kind', async ({ page }) => {
   expect(planRowProbe.separatorWidth).toBeGreaterThan(1)
   expect(planRowProbe.separatorHeight).toBeGreaterThan(1)
   await plan.locator('[data-disclosure-row]').click()
-  const planCard = plan.locator('[class*="planCard"]').first()
+  const planCard = plan.locator('[class*="detailsRoot"]').first()
   await expect(planCard).toBeVisible()
   await expect(plan.locator('[data-plan-entries]')).toHaveAttribute('data-plan-entries', '3')
   await expect(planCard).toContainText('Inspect call sites')
@@ -364,27 +376,37 @@ test('rich turn renders every external node kind', async ({ page }) => {
   expect(planCardProbe.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
   await elementShot(plan, 'e2e-03-plan-card')
 
-  const tool = page
-    .locator('[data-chat-flow-kind="external-tool"]')
-    .filter({ hasText: 'Edit src/app.ts' })
-    .first()
+  const tool = page.locator('[data-chat-flow-kind="external-tool"]').filter({ hasText: 'src/app.ts' }).first()
   await expect(tool).toBeVisible()
   await expect(tool).toContainText('Edit')
+  // The title names exactly the call's one path, so the summary is the native
+  // dotted file link instead of the repeated harness title.
+  expect(await tool.locator('[data-disclosure-row] button[class*="fileLink"]').count()).toBe(1)
   expect(await tool.innerText()).not.toContain('Executed by')
   expect(await tool.locator('[data-tone]').count()).toBe(0)
+
+  // Enter on the focused file link activates the link itself; it must not
+  // bubble into the disclosure row's keydown handler and toggle expansion.
+  const editRow = tool.locator('[data-disclosure-row]').first()
+  const expandedBefore = await editRow.getAttribute('aria-expanded')
+  await tool.locator('button[class*="fileLink"]').first().focus()
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(400)
+  expect(await editRow.getAttribute('aria-expanded')).toBe(expandedBefore)
+  await dismissBlockingDialogs(page, 4)
 
   const execute = page
     .locator('[data-chat-flow-kind="external-tool"]')
     .filter({ hasText: 'pnpm vitest run packages/plugin' })
     .first()
   await expect(execute).toBeVisible()
-  await expect(execute).toContainText('Run command')
+  await expect(execute).toContainText('Bash')
   await expect(execute).toContainText('pnpm vitest run packages/plugin')
   const executeRowProbe = await execute
     .locator('[data-disclosure-row]')
     .first()
     .evaluate((row) => {
-      const summaryText = row.querySelector<HTMLElement>('[class$="summaryTruncateText"]')
+      const summaryText = row.querySelector<HTMLElement>('[class*="summary"]:not([class*="summarySuffix"])')
       const separatorBox = row.querySelector('[data-shimmer-decoration]')?.getBoundingClientRect()
       const style = summaryText === null ? null : getComputedStyle(summaryText)
       return {
@@ -392,7 +414,6 @@ test('rich turn renders every external node kind', async ({ page }) => {
         separatorWidth: separatorBox?.width ?? 0,
         whiteSpace: style?.whiteSpace ?? null,
         textOverflow: style?.textOverflow ?? null,
-        overflowX: style?.overflowX ?? null,
         clipped: summaryText !== null && summaryText.scrollWidth > summaryText.clientWidth,
       }
     })
@@ -400,7 +421,6 @@ test('rich turn renders every external node kind', async ({ page }) => {
   expect(executeRowProbe.separatorWidth).toBeGreaterThan(1)
   expect(executeRowProbe.whiteSpace).toBe('nowrap')
   expect(executeRowProbe.textOverflow).toBe('ellipsis')
-  expect(executeRowProbe.overflowX).toBe('hidden')
   expect(executeRowProbe.clipped).toBe(true)
 
   // Expand the edit card itself: diff + terminal reference + captured output.
@@ -426,21 +446,21 @@ test('rich turn renders every external node kind', async ({ page }) => {
   await longRead.locator('[data-disclosure-row]').click()
   const readBody = page.locator('[data-tool-call="tc-long-read"]')
   await expect(readBody).toBeVisible({ timeout: 10_000 })
-  const inputOutputCard = readBody.locator('[class*="inputOutputCard"]').first()
-  await expect(inputOutputCard).toBeVisible()
-  await expect(inputOutputCard).toContainText('file_path: src/client/styles.ts')
-  await expect(inputOutputCard).toContainText('offset: 1590')
-  await expect(inputOutputCard).toContainText('display: grid')
-  await expect(inputOutputCard.locator('[class*="inputOutputLabel"]').nth(0)).toHaveText('Input')
-  await expect(inputOutputCard.locator('[class*="inputOutputLabel"]').nth(1)).toHaveText('Output')
+  const ioCard = readBody.locator('[class*="ioCard"]').first()
+  await expect(ioCard).toBeVisible()
+  await expect(ioCard).toContainText('"file_path": "src/client/styles.ts"')
+  await expect(ioCard).toContainText('"offset": 1590')
+  await expect(ioCard).toContainText('display: grid')
+  await expect(ioCard.locator('[class*="ioLabel"]').nth(0)).toHaveText('IN')
+  await expect(ioCard.locator('[class*="ioLabel"]').nth(1)).toHaveText('OUT')
   await expect(readBody).not.toContainText('Raw input')
   await expect(readBody).not.toContainText('Raw output')
   await expect(readBody).not.toContainText('原始输入')
   await expect(readBody).not.toContainText('原始输出')
   expect(await readBody.locator('details').count()).toBe(0)
-  const ioProbe = await inputOutputCard.evaluate((card) => {
-    const section = card.querySelector('[class*="inputOutputSection"]')
-    const label = card.querySelector('[class*="inputOutputLabel"]')
+  const ioProbe = await ioCard.evaluate((card) => {
+    const section = card.querySelector('[class*="ioSection"]')
+    const label = card.querySelector('[class*="ioLabel"]')
     if (
       !(card instanceof HTMLElement) ||
       !(section instanceof HTMLElement) ||
@@ -463,7 +483,7 @@ test('rich turn renders every external node kind', async ({ page }) => {
     labelPosition: 'sticky',
   })
   await elementShot(longRead, 'e2e-05-io-card')
-  await elementShot(inputOutputCard, 'e2e-05-io-card-crop')
+  await elementShot(ioCard, 'e2e-05-io-card-crop')
   await shot(page, 'e2e-05-io-card-page')
   console.log('=== console errors/warnings ===')
   console.log(consoleLines.slice(0, 40).join('\n') || '(none)')
@@ -605,7 +625,7 @@ test('permission request answers through the native ApprovalPanel', async ({ pag
   await shot(page, 'e2e-11-rejected')
 })
 
-test('stop cancels a slow turn and renders the cancelled notice', async ({ page }) => {
+test('stop cancels a slow turn and renders only the native quiet stopped tag', async ({ page }) => {
   test.setTimeout(180_000)
   await openApp(page, host!)
   await dismissFirstRun(page)
@@ -617,12 +637,122 @@ test('stop cancels a slow turn and renders the cancelled notice', async ({ page 
   await stopButton.waitFor({ state: 'visible', timeout: 15_000 })
   await stopButton.click()
 
-  const cancelled = page
-    .locator('[data-chat-flow-kind="external-notice"], [data-notice-kind]')
-    .filter({ hasText: /turn cancelled|cancelled/i })
-    .first()
-  await expect(cancelled).toBeVisible({ timeout: 20_000 })
+  // The host closes the turn as aborted: the native process row reads Stopped.
+  const processRow = page.locator('[data-chat-flow-kind="turn-process"]').first()
+  await expect(processRow).toContainText('Stopped', { timeout: 20_000 })
+
+  // Exactly one quiet inline tag continues the partial reply — no bordered
+  // notice, no icon, no amber, and no 'Turn cancelled' copy anywhere.
+  const tag = page.locator('[data-notice-outcome="cancelled"]').first()
+  await expect(tag).toBeVisible({ timeout: 20_000 })
+  expect(await page.locator('[data-notice-outcome="cancelled"]').count()).toBe(1)
+  await expect(tag).toHaveText('Stopped')
+  const tagProbe = await tag.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return {
+      fontSize: style.fontSize,
+      lineHeight: style.lineHeight,
+      padding: `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`,
+      borderWidth: style.borderTopWidth,
+      backgroundColor: style.backgroundColor,
+    }
+  })
+  expect(tagProbe.fontSize).toBe('11px')
+  expect(tagProbe.lineHeight).toBe('18px')
+  expect(tagProbe.padding).toBe('0px 6px 0px 6px')
+  expect(tagProbe.borderWidth).toBe('0px')
+  expect(tagProbe.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+  expect(await page.locator('body').innerText()).not.toContain('Turn cancelled')
+
+  // The tag continues the partial text at the native 16px body gap.
+  const gapProbe = await page.evaluate(() => {
+    const tagEl = document.querySelector('[data-notice-outcome="cancelled"]')
+    const tagFlow = tagEl?.closest('[data-chat-flow-kind]')
+    const message = [...document.querySelectorAll('[data-chat-flow-kind="external-message"]')].at(-1)
+    if (!(tagFlow instanceof HTMLElement) || !(message instanceof HTMLElement)) return null
+    return tagFlow.getBoundingClientRect().top - message.getBoundingClientRect().bottom
+  })
+  expect(gapProbe).not.toBeNull()
+  expect(Math.abs((gapProbe ?? 0) - 16)).toBeLessThanOrEqual(2)
   await shot(page, 'e2e-12-cancelled')
+})
+
+test('a crashing harness yields exactly one red failure row for the turn', async ({ page }) => {
+  test.setTimeout(240_000)
+  await openApp(page, host!)
+  await dismissFirstRun(page)
+  await createExternalViaNativeUi(page, 'e2e-crash', 'fast')
+
+  await sendPrompt(page, 'crash mid turn')
+  // The harness exits(42) after one chunk: the Host closes the turn with the
+  // native error row, and the plugin's own notices must not duplicate it.
+  await expandTurnProcess(page)
+  await page.waitForTimeout(2_000)
+  // Every failure row — native or plugin — shares the turn-error geometry,
+  // so a single class-family count catches duplicates from either side.
+  const probe = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('[class*="turnErrorRow"]')].map((el) => ({
+      text: el.textContent?.slice(0, 200) ?? '',
+      flowKind: el.closest('[data-chat-flow-kind]')?.getAttribute('data-chat-flow-kind') ?? null,
+    }))
+    const pluginNotices = [...document.querySelectorAll('[data-notice-kind]')].map((el) => ({
+      kind: el.getAttribute('data-notice-kind'),
+      outcome: el.getAttribute('data-notice-outcome'),
+      text: el.textContent?.slice(0, 160) ?? '',
+    }))
+    return { rows, pluginNotices }
+  })
+  console.log('crash probe:', JSON.stringify(probe))
+  // Exactly one red failure row total: the native turn-error row alone, with
+  // no plugin notice duplicating it.
+  expect(probe.rows.length).toBe(1)
+  expect(probe.pluginNotices.length).toBe(0)
+  await shot(page, 'e2e-17-crash')
+})
+
+test('stopping during an unfinished tool call freezes the row as stopped', async ({ page }) => {
+  test.setTimeout(240_000)
+  await openApp(page, host!)
+  await dismissFirstRun(page)
+  await createExternalViaNativeUi(page, 'e2e-toolstop', 'fast')
+
+  await sendPrompt(page, 'run the endless tool')
+  // The fixture emits the never-settling execute call at prompt start, so the
+  // call is already in flight when the turn starts running. Stop as soon as
+  // the composer confirms the running turn — waiting for streamed output
+  // would eat the short turn window.
+  const stopButton = page.getByRole('button', { name: /stop generating/i }).first()
+  await stopButton.waitFor({ state: 'visible', timeout: 15_000 })
+  const probe = await page.evaluate(() => ({
+    toolFlowItems: document.querySelectorAll('[data-chat-flow-kind="external-tool"]').length,
+    visibleToolText: [...document.querySelectorAll('[data-chat-flow-kind="external-tool"]')]
+      .map((el) => (el instanceof HTMLElement ? el.innerText.slice(0, 120) : ''))
+      .join('|'),
+  }))
+  console.log('mid-turn tool visibility probe:', JSON.stringify(probe))
+  await stopButton.click()
+
+  // Once the turn closes, the unsettled call renders the warning-coloured
+  // stopped summary instead of shimmering forever.
+  await expandTurnProcess(page)
+  const tool = page.locator('[data-chat-flow-kind="external-tool"]').first()
+  await expect(tool).toBeVisible({ timeout: 20_000 })
+  await expect(tool).toContainText('Stopped', { timeout: 20_000 })
+  const stoppedProbe = await tool
+    .locator('[data-disclosure-row]')
+    .first()
+    .evaluate((row) => {
+      const summary = row.querySelector('[class*="stoppedSummary"]')
+      const shimmer = row.querySelector('[data-shimmer="true"]')
+      return {
+        hasStoppedSummary: summary instanceof HTMLElement,
+        color: summary instanceof HTMLElement ? getComputedStyle(summary).color : null,
+        stillShimmering: shimmer !== null,
+      }
+    })
+  expect(stoppedProbe.hasStoppedSummary).toBe(true)
+  expect(stoppedProbe.stillShimmering).toBe(false)
+  await shot(page, 'e2e-18-stop-in-tool')
 })
 
 test('a native session coexists in the same workspace', async ({ page }) => {

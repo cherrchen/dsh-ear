@@ -254,13 +254,16 @@ test('delegate to a native subagent and open it from the parent UI', async () =>
   await expect(invocation).toContainText('e2e child')
   await shot(page, 'native-subagents-parent-after')
   await invocation.getByRole('button').first().click()
-  await expect(invocation.locator('code')).toContainText('e2e-delegation-task')
-  await card.getByRole('button').first().click()
-  await expect(card.locator('code')).toContainText(childId)
+  // The task prompt sits in the collapsible Task group inside the details card.
+  const promptGroup = invocation.locator('details summary').first()
+  await expect(promptGroup).toHaveCount(1)
+  await promptGroup.click()
+  await expect(invocation).toContainText('e2e-delegation-task')
+  // The result echo starts open — it is the assistant's actual answer — so
+  // the child id is already visible in its details card without toggling.
+  await expect(card).toContainText(childId)
   await page.screenshot({ path: join(artifactDir(), 'task-details.png'), animations: 'disabled' })
-  await card.getByRole('button').first().click()
 
-  await invocation.getByRole('button').first().click()
   const statusTool = readMcpLog()
     .find((line) => line.event === 'mcp-connect')
     ?.tools?.find((name) => name.endsWith('dsh_subagent_status'))
