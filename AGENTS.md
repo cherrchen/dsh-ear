@@ -124,6 +124,8 @@ pnpm smoke:packed   # the composition smoke against the packed tarball
 pnpm docs:check     # documentation structure check
 ```
 
+Commit messages must not carry AI attribution; the commit-msg hook rejects it.
+
 `pnpm verify:all` runs the same list minus `compat:check`, deliberately: the upgrade lane must run the full matrix on a candidate the allowlist does not yet contain.
 
 Details live in `docs/development/plugin-development-workflow.md`; when the two disagree, the package scripts are the source of truth (and the doc is stale — fix it in the same change).

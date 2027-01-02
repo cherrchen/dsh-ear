@@ -4,6 +4,11 @@
 
 no_tty: true
 
+commit-msg:
+  jobs:
+    - name: no AI attribution
+      run: node scripts/check-commit-message.mjs "{1}"
+
 pre-commit:
   parallel: false
   jobs:
