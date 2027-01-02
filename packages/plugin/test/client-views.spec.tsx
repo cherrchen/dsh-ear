@@ -1,13 +1,13 @@
 /**
- * Server-render smoke tests for the chat-node views (`src/client/views.tsx`).
+ * Server-render smoke tests for the chat-node views (`src/client/views.tsx`
+ * and `src/client/tool-views.tsx`).
  *
  * `react-dom/server` runs every component body — hooks included — without a
  * DOM, and the primitives stub renders inspectable HTML, so these specs
- * assert the real emitted markup: native-shaped titles and summaries,
- * execute-row terminal extraction, the bounded IN/OUT card, tool-call
- * content variants (diff / terminal / rich content), plan rows, and
- * turn/runtime notices. Interaction
- * paths (disclosure toggles, selection) belong to the browser E2E lane.
+ * assert the real emitted markup: native-shaped one-line rows, the quiet
+ * stopped tag, turn-error rows, terminal/diff/IN-OUT bodies, details cards,
+ * and the inter-session disclosure. Interaction paths (disclosure toggles)
+ * belong to the DOM and browser lanes.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -55,16 +55,26 @@ interface ViewProps {
   readonly node: { readonly data: unknown }
   readonly t: typeof t
   readonly useDisclosure: () => { readonly expanded: boolean; readonly toggle: () => void }
+  readonly usePresentation: (selector: (policy: { settledReasoningPreview: boolean }) => unknown) => unknown
   readonly useProjection: (key: string, selector?: (value: unknown) => unknown) => unknown
+  readonly cwd?: string
+  readonly openFile: (path: string, options?: { line?: number }) => void
 }
 
-function viewProps(data: unknown, options: { expanded?: boolean; projection?: unknown } = {}): ViewProps {
+function viewProps(
+  data: unknown,
+  options: { expanded?: boolean; projection?: unknown; cwd?: string; reasoningPreview?: boolean } = {},
+): ViewProps {
   const projection = options.projection
+  const reasoningPreview = options.reasoningPreview ?? true
   return {
     node: { data },
     t,
     useDisclosure: () => ({ expanded: options.expanded ?? true, toggle: () => {} }),
+    usePresentation: (selector) => selector({ settledReasoningPreview: reasoningPreview }),
     useProjection: (_key, selector) => (selector === undefined ? projection : selector(projection)),
+    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    openFile: () => {},
   }
 }
 
@@ -90,6 +100,12 @@ const toolCall = (over: Partial<ObservedToolCall> = {}): ObservedToolCall => ({
   ...over,
 })
 
+const toolData = (call: ObservedToolCall, stopped = false): ExternalToolChatData => ({
+  call,
+  stopped,
+  time: 1,
+})
+
 const planEntry = (over: Partial<PlanEntry> = {}): PlanEntry => ({
   content: 'do the thing',
   priority: 'high',
@@ -104,7 +120,6 @@ describe('ExternalMessageView', () => {
     expect(html).toContain('data-streaming="true"')
     expect(html).not.toContain('data-tone')
     expect(html).not.toContain('助手')
-    expect(html).not.toContain('生成中')
   })
 })
 
@@ -116,19 +131,29 @@ describe('ExternalReasoningView', () => {
     ...over,
   })
 
-  it('renders the Think title with a first-line summary while collapsed', () => {
+  it('renders the Think disclosure with the native data attributes and a first-line preview', () => {
     const html = render(ExternalReasoningView, viewProps(data(), { expanded: false }))
+    expect(html).toContain('data-variant="think"')
+    expect(html).toContain('data-state="ok"')
+    expect(html).toContain('data-preview="true"')
     expect(html).toContain(`data-title="${zh['node.reasoning']}"`)
+    expect(html).toContain('data-icon="think"')
+    expect(html).toContain('thinkSeparator')
+    expect(html).toContain('thinkSummary')
     expect(html).toContain('first line')
     expect(html).not.toContain('second line')
-    expect(html).toContain('sepInline')
-    expect(html).toContain('summaryTruncate')
-    expect(html).toContain('summaryTruncateText')
-    expect(html).not.toContain('wrapRow')
-    expect(html).not.toContain('data-tone')
+    expect(html).not.toContain('data-expanded')
   })
 
-  it('summarizes the latest completed paragraph while streaming', () => {
+  it('hides the preview when the policy disables settled previews', () => {
+    const html = render(
+      ExternalReasoningView,
+      viewProps(data(), { expanded: false, reasoningPreview: false }),
+    )
+    expect(html).not.toContain('data-preview')
+  })
+
+  it('summarizes the latest completed paragraph while streaming and names the running state', () => {
     const streaming = data({
       text: 'alpha one\nalpha rest\n\n**beta one**\nbeta rest still streaming',
       streaming: true,
@@ -136,225 +161,25 @@ describe('ExternalReasoningView', () => {
     const html = render(ExternalReasoningView, viewProps(streaming, { expanded: false }))
     expect(html).toContain('beta one')
     expect(html).not.toContain('alpha one')
+    expect(html).toContain('data-state="running"')
+    expect(html).toContain(zh['row.running'])
+    expect(html).toContain('visuallyHidden')
   })
 
-  it('renders the reasoning body while expanded and returns null when empty', () => {
-    const html = render(ExternalReasoningView, viewProps(data(), { expanded: true }))
-    expect(html).toContain('**first** line')
-    expect(html).toContain('second line')
-    expect(render(ExternalReasoningView, viewProps(data({ text: '   ' })))).toBe('')
-  })
-})
-
-describe('ExternalToolView', () => {
-  const data = (call: ObservedToolCall): ExternalToolChatData => ({ call, time: 1 })
-
-  it('renders the localized action title and title summary without status capsules', () => {
-    const html = render(ExternalToolView, viewProps(data(toolCall()), { expanded: false }))
-    expect(html).toContain(`data-title="${zh['node.tool.kind.edit']}"`)
-    expect(html).toContain('Edit src/a.ts')
-    expect(html).not.toContain('summaryTruncate')
-    expect(html).not.toContain('已完成')
-    expect(html).not.toContain('由 devin 执行')
-    expect(html).not.toContain('data-tone')
-  })
-
-  it('uses the native action word for every tool kind', () => {
-    const cases: [ObservedToolKind, string][] = [
-      ['execute', zh['node.tool.kind.execute']],
-      ['read', zh['node.tool.kind.read']],
-      ['edit', zh['node.tool.kind.edit']],
-      ['delete', zh['node.tool.kind.delete']],
-      ['move', zh['node.tool.kind.move']],
-      ['search', zh['node.tool.kind.search']],
-      ['fetch', zh['node.tool.kind.fetch']],
-      ['think', zh['node.tool.kind.think']],
-      ['switch-mode', zh['node.tool.kind.switch-mode']],
-      ['other', zh['node.tool.kind.other']],
-    ]
-    for (const [kind, title] of cases) {
-      const html = render(ExternalToolView, viewProps(data(toolCall({ kind })), { expanded: false }))
-      expect(html).toContain(`data-title="${title}"`)
-    }
-  })
-
-  it('renders an extracted execute call as TerminalBlock and skips terminal/text duplicates', () => {
-    const call = toolCall({
-      kind: 'execute',
-      title: 'fixture title fallback',
-      status: 'completed',
-      rawInput: { command: 'pnpm test\n--reporter=dot', cwd: '/work/repo' },
-      content: [
-        { type: 'content', content: { type: 'text', text: 'tests passed\n' } },
-        { type: 'terminal', terminalId: 'term-9' },
-      ],
-      rawOutput: { exit_code: 2 },
-    })
-    const collapsed = render(ExternalToolView, viewProps(data(call), { expanded: false }))
-    expect(collapsed).toContain(`data-title="${zh['node.tool.kind.execute']}"`)
-    expect(collapsed).toContain('pnpm test')
-    expect(collapsed).not.toContain('--reporter=dot')
-    expect(collapsed).toContain('sepInline')
-    expect(collapsed).toContain('summaryTruncate')
-    expect(collapsed).toContain('summaryTruncateText')
-
-    const html = render(ExternalToolView, viewProps(data(call)))
-    expect(html).toContain('data-stub="TerminalBlock"')
-    expect(html).toContain('data-cwd="/work/repo"')
-    expect(html).toContain('data-output="tests passed\n"')
-    expect(html).toContain('data-exit-code="2"')
-    expect(html).toContain('data-max-lines="Infinity"')
-    expect(html).toContain('data-run-state-dot="false"')
-    expect(html).not.toContain('data-terminal-ref="term-9"')
-    expect(html).not.toContain('inputOutputCard')
-    expect(html).not.toContain('data-stub="JsonTree"')
-  })
-
-  it('keeps non-execute details and renders input/output in the bounded card', () => {
-    const call = toolCall({
-      locations: [{ path: 'src/a.ts', line: 12 }],
-      content: [
-        { type: 'diff', path: 'src/a.ts', oldText: 'a', newText: 'b' },
-        { type: 'terminal', terminalId: 'term-9' },
-      ],
-      rawInput: { cmd: 'ls' },
-      rawOutput: 'done',
-    })
-    const html = render(ExternalToolView, viewProps(data(call)))
-    expect(html).toContain('data-tool-call="call-1"')
-    expect(html).toContain('src/a.ts:12')
-    expect(html).toContain('data-diff-path="src/a.ts"')
-    expect(html).toContain('data-terminal-ref="term-9"')
-    expect(html).toContain('inputOutputCard')
-    expect(html).toContain('inputOutputDivider')
-    expect(html).toContain(zh['node.tool.input'])
-    expect(html).toContain(zh['node.tool.output'])
-    expect(html).toContain('cmd: ls')
-    expect(html).toContain('done')
-    expect(html).not.toContain('<details')
-    expect(html).not.toContain('data-stub="JsonTree"')
-    expect(html).not.toContain('原始输入')
-    expect(html).not.toContain('原始输出')
-  })
-
-  it('renders the empty-content hint when there is no extracted terminal or detail', () => {
-    const html = render(ExternalToolView, viewProps(data(toolCall({ status: 'failed' }))))
-    expect(html).toContain(zh['node.tool.noContent'])
-    expect(html).not.toContain('失败')
-  })
-
-  it('renders every output content variant', () => {
-    const contents: readonly OutputContent[] = [
-      { type: 'text', text: 'text body' },
-      { type: 'image', mimeType: 'image/png', data: 'aGk=' },
-      { type: 'image', mimeType: 'image/png', uri: 'https://x/img.png' },
-      { type: 'image', mimeType: 'image/png' },
-      { type: 'audio', mimeType: 'audio/wav', data: 'UklGRg==' },
-      { type: 'resource-link', uri: 'https://example.com', name: 'Example' },
-      { type: 'resource-link', uri: 'file:///etc/hosts', name: 'Hosts' },
-      { type: 'resource', uri: 'res://1', text: 'resource text' },
-      { type: 'resource', uri: 'res://2' },
-    ]
-    const call = toolCall({
-      content: contents.map((content): ToolCallContent => ({ type: 'content', content })),
-    })
-    const html = render(ExternalToolView, viewProps(data(call)))
-    expect(html).toContain('text body')
-    expect(html).toContain('data:image/png;base64,aGk=')
-    expect(html).toContain('https://x/img.png')
-    expect(html).toContain('image/png') // bare mimeType hint
-    expect(html).toContain('audio · audio/wav')
-    expect(html).toContain('>Example</a>')
-    expect(html).toContain('Hosts')
-    expect(html).toContain('resource text')
-    expect(html).toContain('resource · res://2')
-  })
-
-  it('does not duplicate text content below the OUT card and keeps non-text content', () => {
-    const call = toolCall({
-      rawInput: { file_path: 'src/a.ts' },
-      content: [
-        { type: 'content', content: { type: 'text', text: 'read output' } },
-        { type: 'diff', path: 'src/a.ts', oldText: 'a', newText: 'b' },
-        { type: 'content', content: { type: 'resource-link', uri: 'https://example.com', name: 'Example' } },
-      ],
-    })
-    const html = render(ExternalToolView, viewProps(data(call)))
-    expect(html).toContain('file_path: src/a.ts')
-    expect(html).toContain('read output')
-    expect(html.split('read output').length - 1).toBe(1)
-    expect(html).toContain('inputOutputCard')
-    expect(html).toContain('data-diff-path="src/a.ts"')
-    expect(html).toContain('>Example</a>')
-    expect(html).not.toContain('data-stub="MarkdownText"')
-  })
-
-  it('marks failed OUT text with data-error', () => {
+  it('renders the body while expanded and strips the signature block', () => {
     const html = render(
-      ExternalToolView,
-      viewProps(data(toolCall({ status: 'failed', rawOutput: 'permission denied' }))),
+      ExternalReasoningView,
+      viewProps(data({ text: '<signature>sec</signature>\nbody text' }), { expanded: true }),
     )
-    expect(html).toContain('inputOutputCard')
-    expect(html).toContain('data-error')
-    expect(html).toContain('permission denied')
+    expect(html).toContain('thinkBody')
+    expect(html).toContain('body text')
+    expect(html).not.toContain('sec')
+    expect(html).toContain('data-expanded="true"')
   })
 
-  it('shows the IN/OUT card for execute rows without terminal extraction', () => {
-    const call = toolCall({
-      kind: 'execute',
-      rawInput: { script: 'echo hi' },
-      rawOutput: { output: 'execution failed' },
-    })
-    const html = render(ExternalToolView, viewProps(data(call)))
-    expect(html).not.toContain('data-stub="TerminalBlock"')
-    expect(html).toContain('inputOutputCard')
-    expect(html).toContain('script: echo hi')
-    expect(html).toContain('execution failed')
-  })
-
-  it('formats primitive input in the card and does not resurrect unextractable raw output', () => {
-    const primitiveInput = render(ExternalToolView, viewProps(data(toolCall({ rawInput: 42 }))))
-    expect(primitiveInput).toContain('inputOutputCard')
-    expect(primitiveInput).toContain(zh['node.tool.input'])
-    expect(primitiveInput).toContain('>42<')
-
-    const hiddenOutput = render(ExternalToolView, viewProps(data(toolCall({ rawOutput: 42 }))))
-    expect(hiddenOutput).not.toContain('inputOutputCard')
-    expect(hiddenOutput).not.toContain('>42<')
-    expect(hiddenOutput).toContain(zh['node.tool.noContent'])
-    expect(hiddenOutput).not.toContain('data-stub="JsonTree"')
-  })
-})
-
-describe('ExternalPlanView', () => {
-  const data = (entries: readonly PlanEntry[]): ExternalPlanChatData => ({ entries, time: 1, turnId: 't1' })
-
-  it('renders the plan title, progress, and status-icon rows without capsules', () => {
-    const entries = [
-      planEntry({ status: 'completed', priority: 'low', content: 'done item' }),
-      planEntry({ status: 'in-progress', priority: 'medium', content: 'active item' }),
-      planEntry({ status: 'pending', priority: 'high', content: 'todo item' }),
-    ]
-    const collapsed = render(ExternalPlanView, viewProps(data(entries), { expanded: false }))
-    expect(collapsed).toContain(`data-title="${zh['node.plan.title']}"`)
-    expect(collapsed).toContain('1/3')
-    expect(collapsed).toContain('sepInline')
-    expect(collapsed).toContain('summaryTruncate')
-    const html = render(ExternalPlanView, viewProps(data(entries)))
-    expect(html).toContain('planCard')
-    expect(html).toContain('data-plan-entries="3"')
-    for (const content of ['done item', 'active item', 'todo item']) expect(html).toContain(content)
-    expect(html).toContain('data-plan-status="completed"')
-    expect(html).toContain('data-plan-status="in-progress"')
-    expect(html).toContain('data-plan-status="pending"')
-    expect(html).not.toContain('data-tone')
-  })
-
-  it('renders an empty plan without entries', () => {
-    const collapsed = render(ExternalPlanView, viewProps(data([]), { expanded: false }))
-    expect(collapsed).toContain('0/0')
-    const html = render(ExternalPlanView, viewProps(data([])))
-    expect(html).toContain('data-plan-entries="0"')
+  it('returns null for empty or signature-only text', () => {
+    expect(render(ExternalReasoningView, viewProps(data({ text: '   ' })))).toBe('')
+    expect(render(ExternalReasoningView, viewProps(data({ text: '<signature>only</signature>' })))).toBe('')
   })
 })
 
@@ -366,38 +191,43 @@ describe('ExternalNoticeView', () => {
     time: 1,
   })
 
-  it('renders cancelled, refused (with and without reason), and limit outcomes', () => {
-    expect(render(ExternalNoticeView, viewProps(turn({ kind: 'cancelled' })))).toContain(
-      zh['node.notice.turn.cancelled'],
-    )
-    expect(render(ExternalNoticeView, viewProps(turn({ kind: 'refused' })))).toContain(
-      zh['node.notice.turn.refused'],
-    )
-    const refused = render(ExternalNoticeView, viewProps(turn({ kind: 'refused', reason: 'policy' })))
-    expect(refused).toContain('policy')
-    expect(render(ExternalNoticeView, viewProps(turn({ kind: 'max-tokens' })))).toContain(
-      zh['node.notice.turn.maxTokens'],
-    )
-    expect(render(ExternalNoticeView, viewProps(turn({ kind: 'max-turn-requests' })))).toContain(
-      zh['node.notice.turn.maxTurnRequests'],
-    )
+  it('renders cancelled as only the quiet native stopped tag', () => {
+    const html = render(ExternalNoticeView, viewProps(turn({ kind: 'cancelled' })))
+    expect(html).toContain('stoppedTag')
+    expect(html).toContain(zh['row.stopped'])
+    expect(html).toContain('data-notice-kind="turn"')
+    expect(html).toContain('data-notice-outcome="cancelled"')
+    expect(html).not.toContain('turnErrorRow')
+    expect(html).not.toContain('data-stub="StateDot"')
+    expect(html).not.toContain('<div')
   })
 
-  it('renders failed turn and runtime notices with failure codes and no provenance capsule', () => {
-    const failedTurn = render(
+  it('renders other outcomes in the native turn-error geometry', () => {
+    const failed = render(
       ExternalNoticeView,
-      viewProps(
-        turn({
-          kind: 'failed',
-          failure: { code: 'RUNTIME_FAILED', message: 'boom' },
-        }),
-      ),
+      viewProps(turn({ kind: 'failed', failure: { code: 'RUNTIME_FAILED', message: 'boom' } })),
     )
-    expect(failedTurn).toContain(zh['node.notice.turn.failed'])
-    expect(failedTurn).toContain('boom')
-    expect(failedTurn).toContain('RUNTIME_FAILED')
-    expect(failedTurn).not.toContain('data-tone')
+    expect(failed).toContain('turnErrorRow')
+    expect(failed).toContain('data-stub="StateDot"')
+    expect(failed).toContain('data-state="error"')
+    expect(failed).toContain(zh['node.notice.turn.failed'])
+    expect(failed).toContain('boom')
+    expect(failed).toContain('RUNTIME_FAILED')
 
+    const maxTokens = render(ExternalNoticeView, viewProps(turn({ kind: 'max-tokens' })))
+    expect(maxTokens).toContain('data-state="warning"')
+    expect(maxTokens).toContain(zh['node.notice.turn.maxTokens'])
+
+    const refused = render(ExternalNoticeView, viewProps(turn({ kind: 'refused', reason: 'policy' })))
+    expect(refused).toContain(zh['node.notice.turn.refused'])
+    expect(refused).toContain('policy')
+
+    const maxRequests = render(ExternalNoticeView, viewProps(turn({ kind: 'max-turn-requests' })))
+    expect(maxRequests).toContain('data-state="warning"')
+    expect(maxRequests).toContain(zh['node.notice.turn.maxTurnRequests'])
+  })
+
+  it('renders runtime failures with the harness-failure title in the same geometry', () => {
     const runtime: ExternalNoticeChatData = {
       kind: 'runtime',
       state: 'failed',
@@ -406,13 +236,265 @@ describe('ExternalNoticeView', () => {
     }
     const html = render(ExternalNoticeView, viewProps(runtime))
     expect(html).toContain(zh['node.notice.runtime.failed'])
+    expect(html).toContain('dead')
     expect(html).toContain('RUNTIME_FAILED')
     expect(html).toContain('data-notice-kind="runtime"')
+    expect(html).toContain('turnErrorRow')
+  })
+})
 
-    const noFailure: ExternalNoticeChatData = { kind: 'runtime', state: 'detached', time: 1 }
-    const bare = render(ExternalNoticeView, viewProps(noFailure))
-    expect(bare).toContain('detached')
-    expect(bare).not.toContain('data-notice-outcome="failed"')
+describe('ExternalToolView rows', () => {
+  it('renders every kind as a one-line row with its native 14px icon', () => {
+    const cases: [ObservedToolKind, string][] = [
+      ['execute', 'api'],
+      ['read', 'browse'],
+      ['edit', 'edit'],
+      ['delete', 'edit'],
+      ['move', 'edit'],
+      ['search', 'search'],
+      ['fetch', 'browse'],
+      ['think', 'think'],
+      ['switch-mode', 'settings'],
+      ['other', 'sparkle'],
+    ]
+    for (const [kind, icon] of cases) {
+      const html = render(
+        ExternalToolView,
+        viewProps(toolData(toolCall({ kind, title: 'x' })), { expanded: false }),
+      )
+      expect(html).toContain(`data-icon="${icon}"`)
+      expect(html).toContain(`width="14"`)
+    }
+  })
+
+  it('uses the localized action title and keeps the full harness title as summary', () => {
+    const html = render(ExternalToolView, viewProps(toolData(toolCall()), { expanded: false }))
+    expect(html).toContain(`data-title="${zh['node.tool.kind.edit']}"`)
+    expect(html).toContain('Edit src/a.ts')
+    expect(html).toContain('sep')
+    expect(html).toContain('summary')
+    expect(html).not.toContain('data-tone')
+  })
+
+  it('links the path summary when the title names exactly the call’s one path', () => {
+    const call = toolCall({
+      kind: 'read',
+      title: 'Read src/a.ts',
+      locations: [{ path: '/work/repo/src/a.ts', line: 12 }],
+    })
+    const html = render(ExternalToolView, viewProps(toolData(call), { expanded: false, cwd: '/work/repo' }))
+    expect(html).toContain('fileLink')
+    expect(html).toContain('src/a.ts')
+    expect(html).not.toContain('/work/repo/src/a.ts')
+  })
+
+  it('keeps the path as plain text for delete rows and running rows', () => {
+    const del = toolCall({
+      kind: 'delete',
+      title: 'Delete src/a.ts',
+      locations: [{ path: '/work/repo/src/a.ts' }],
+    })
+    const html = render(ExternalToolView, viewProps(toolData(del), { expanded: false, cwd: '/work/repo' }))
+    expect(html).not.toContain('fileLink')
+    expect(html).toContain('src/a.ts')
+  })
+
+  it('renders execute rows as a terminal card with the first command line as summary', () => {
+    const call = toolCall({
+      kind: 'execute',
+      title: 'fallback',
+      rawInput: { command: 'pnpm test\n--reporter=dot', cwd: '/work/repo' },
+      content: [{ type: 'content', content: { type: 'text', text: 'tests passed\n' } }],
+      rawOutput: { exit_code: 0 },
+    })
+    const collapsed = render(ExternalToolView, viewProps(toolData(call), { expanded: false }))
+    expect(collapsed).toContain('pnpm test')
+    expect(collapsed).not.toContain('--reporter=dot')
+
+    const html = render(ExternalToolView, viewProps(toolData(call)))
+    expect(html).toContain('data-stub="TerminalBlock"')
+    expect(html).toContain('data-cwd="/work/repo"')
+    expect(html).toContain('data-exit-code="0"')
+    expect(html).toContain('data-max-lines="Infinity"')
+    expect(html).not.toContain('ioCard')
+  })
+
+  it('adds the exit-status capsule and error state for non-zero exits', () => {
+    const call = toolCall({
+      kind: 'execute',
+      rawInput: { command: 'false' },
+      rawOutput: { exit_code: 2 },
+    })
+    const html = render(ExternalToolView, viewProps(toolData(call), { expanded: false }))
+    expect(html).toContain('data-tone="neutral"')
+    expect(html).toContain(t('terminal.exitCode', { exitCode: 2 }))
+    expect(html).toContain(zh['row.failed'])
+  })
+
+  it('colours the first output line for failed calls without an exit status', () => {
+    const call = toolCall({ status: 'failed', rawOutput: 'permission denied\nsecond line' })
+    const html = render(ExternalToolView, viewProps(toolData(call), { expanded: false }))
+    expect(html).toContain('errorSummary')
+    expect(html).toContain('permission denied')
+    expect(html).not.toContain('second line')
+    expect(html).toContain(zh['row.failed'])
+  })
+
+  it('renders stopped rows with the warning-coloured stopped summary', () => {
+    const exec = toolCall({ kind: 'execute', status: 'in-progress', rawInput: { command: 'sleep 99' } })
+    const html = render(ExternalToolView, viewProps(toolData(exec, true), { expanded: false }))
+    expect(html).toContain('stoppedSummary')
+    expect(html).toContain(zh['row.stopped'])
+
+    const edit = toolCall({ status: 'pending', title: 'Edit src/a.ts' })
+    const plain = render(ExternalToolView, viewProps(toolData(edit, true), { expanded: false }))
+    expect(plain).toContain('stoppedSummary')
+    expect(plain).toContain('Edit src/a.ts')
+  })
+
+  it('names the running state for assistive technology while pending', () => {
+    const html = render(
+      ExternalToolView,
+      viewProps(toolData(toolCall({ status: 'in-progress' })), { expanded: false }),
+    )
+    expect(html).toContain(zh['row.running'])
+    expect(html).toContain('visuallyHidden')
+  })
+
+  it('renders one DiffBlock with all diffs and the +n -m totals while ok', () => {
+    const call = toolCall({
+      kind: 'edit',
+      title: 'Edit src/a.ts heavily',
+      content: [
+        { type: 'diff', path: 'src/a.ts', oldText: 'a', newText: 'a\nb' },
+        { type: 'diff', path: 'src/b.ts', oldText: null, newText: 'x' },
+      ],
+    })
+    const collapsed = render(ExternalToolView, viewProps(toolData(call), { expanded: false }))
+    expect(collapsed).toContain('diffAdded')
+    expect(collapsed).toContain('+2')
+    const html = render(ExternalToolView, viewProps(toolData(call)))
+    expect(html).toContain('data-stub="DiffBlock"')
+    expect(html).toContain('data-diff-path="src/a.ts"')
+    expect(html).toContain('data-diff-path="src/b.ts"')
+    expect(html).not.toContain(zh['node.tool.input'])
+  })
+
+  it('renders the IN/OUT card with pretty JSON input and output text', () => {
+    const call = toolCall({
+      kind: 'other',
+      title: 'MCP x',
+      rawInput: { query: 'needle' },
+      rawOutput: 'done',
+    })
+    const html = render(ExternalToolView, viewProps(toolData(call)))
+    expect(html).toContain('ioCard')
+    expect(html).toContain(zh['node.tool.input'])
+    expect(html).toContain(zh['node.tool.output'])
+    expect(html).toContain('&quot;query&quot;: &quot;needle&quot;')
+    expect(html).toContain('done')
+    expect(html).toContain('ioDivider')
+  })
+
+  it('is not expandable without details and shows no empty-content hint', () => {
+    const html = render(ExternalToolView, viewProps(toolData(toolCall())))
+    expect(html).toContain('data-expandable="false"')
+    expect(html).not.toContain('ioCard')
+  })
+
+  it('lists locations, terminal refs, and session refs as plain muted lines', () => {
+    const call = toolCall({
+      kind: 'edit',
+      title: 'Edit several files',
+      locations: [{ path: 'src/a.ts', line: 12 }, { path: 'src/b.ts' }],
+      content: [
+        { type: 'terminal', terminalId: 'term-9' },
+        { type: 'session', sessionId: 'child-1' } as ToolCallContent,
+      ],
+    })
+    const html = render(ExternalToolView, viewProps(toolData(call)))
+    expect(html).toContain('detailLine')
+    expect(html).toContain('src/a.ts:12')
+    expect(html).toContain('data-terminal-ref="term-9"')
+    expect(html).toContain('data-session-ref="child-1"')
+    expect(html).not.toContain('<a')
+  })
+
+  it('omits the locations list when the summary already is that path', () => {
+    const call = toolCall({
+      kind: 'read',
+      title: 'Read src/a.ts',
+      locations: [{ path: 'src/a.ts', line: 3 }],
+      rawInput: { file_path: 'src/a.ts' },
+    })
+    const html = render(ExternalToolView, viewProps(toolData(call)))
+    expect(html).not.toContain('src/a.ts:3')
+  })
+
+  it('renders rich content variants with the 4px indent', () => {
+    const contents: readonly OutputContent[] = [
+      { type: 'image', mimeType: 'image/png', data: 'aGk=' },
+      { type: 'audio', mimeType: 'audio/wav', data: 'UklGRg==' },
+      { type: 'resource-link', uri: 'https://example.com', name: 'Example' },
+      { type: 'resource', uri: 'res://1', text: 'resource text' },
+    ]
+    const call = toolCall({
+      content: contents.map((content): ToolCallContent => ({ type: 'content', content })),
+    })
+    const html = render(ExternalToolView, viewProps(toolData(call)))
+    expect(html).toContain('toolImage')
+    expect(html).toContain('data:image/png;base64,aGk=')
+    expect(html).toContain('audio · audio/wav')
+    expect(html).toContain('>Example</a>')
+    expect(html).toContain('resource text')
+  })
+
+  it('renders fetch rows with an external link summary', () => {
+    const call = toolCall({ kind: 'fetch', title: 'fetch', rawInput: { url: 'https://x.dev/page' } })
+    const html = render(ExternalToolView, viewProps(toolData(call), { expanded: false }))
+    expect(html).toContain('href="https://x.dev/page"')
+    expect(html).toContain('target="_blank"')
+    expect(html).toContain('rel="noopener noreferrer"')
+  })
+})
+
+describe('ExternalPlanView', () => {
+  const data = (entries: readonly PlanEntry[]): ExternalPlanChatData => ({ entries, time: 1, turnId: 't1' })
+
+  it('renders the native todo-row summary with progress, active item, and overflow count', () => {
+    const entries = [
+      planEntry({ status: 'completed', content: 'done item' }),
+      planEntry({ status: 'in-progress', content: 'active item' }),
+      planEntry({ status: 'in-progress', content: 'second active' }),
+      planEntry({ status: 'pending', content: 'todo item' }),
+    ]
+    const collapsed = render(ExternalPlanView, viewProps(data(entries), { expanded: false }))
+    expect(collapsed).toContain(`data-title="${zh['node.plan.title']}"`)
+    expect(collapsed).toContain('data-icon="checklist"')
+    expect(collapsed).toContain('1/4 已完成 · active item')
+    expect(collapsed).toContain('+1')
+    expect(collapsed).toContain('summarySuffix')
+  })
+
+  it('renders the details card with per-status icons and labels while expanded', () => {
+    const entries = [
+      planEntry({ status: 'completed', content: 'done item' }),
+      planEntry({ status: 'in-progress', content: 'active item' }),
+      planEntry({ status: 'pending', content: 'todo item' }),
+    ]
+    const html = render(ExternalPlanView, viewProps(data(entries)))
+    expect(html).toContain('detailsRoot')
+    expect(html).toContain('data-plan-entries="3"')
+    for (const content of ['done item', 'active item', 'todo item']) expect(html).toContain(content)
+    expect(html).toContain('data-icon="check"')
+    expect(html).toContain('data-icon="play"')
+    expect(html).toContain('detailsPending')
+    expect(html).toContain('已完成')
+    expect(html).toContain('进行中')
+    expect(html).toContain('待处理')
+    expect(html).toContain('data-status="completed"')
+    expect(html).toContain('data-status="in_progress"')
+    expect(html).toContain('data-status="pending"')
   })
 })
 
@@ -420,79 +502,92 @@ describe('ExternalSessionMessageView (ADR-0016)', () => {
   const sessionMessageData = (
     over: Partial<ExternalSessionMessageChatData> = {},
   ): ExternalSessionMessageChatData => ({
-    text: 'inter-session text',
+    text: 'inter-session text\nsecond line',
     time: 1,
     ...over,
   })
 
-  it('renders compact attributed text, never user-shaped', () => {
+  it('renders the native injection-row shape with attribution and a first-line summary', () => {
     const html = render(
       ExternalSessionMessageView,
-      viewProps(sessionMessageData({ senderId: 'root-1', recipientId: 'child-1' })),
+      viewProps(sessionMessageData({ senderId: 'root-1', recipientId: 'child-1' }), { expanded: false }),
     )
-    expect(html).toContain('inter-session text')
-    expect(html).toContain('root-1')
-    expect(html).toContain('child-1')
     expect(html).toContain('data-notice-kind="session-message"')
+    expect(html).toContain('data-icon="paper-plane"')
+    expect(html).toContain(zh['node.sessionMessage.title'])
+    expect(html).toContain('injectionSource')
+    expect(html).toContain('root-1 → child-1')
+    expect(html).toContain('inter-session text')
+    expect(html).not.toContain('second line')
   })
 
-  it('falls back to the unknown-party label when attribution is partial', () => {
-    const html = render(ExternalSessionMessageView, viewProps(sessionMessageData({ senderId: 'root-1' })))
-    expect(html).toContain('root-1')
-    expect(html).toContain(t('node.sessionMessage.unknownParty'))
+  it('expands into the compact markdown body box', () => {
+    const html = render(
+      ExternalSessionMessageView,
+      viewProps(sessionMessageData({ senderId: 'root-1' }), { expanded: true }),
+    )
+    expect(html).toContain('injectionBody')
+    expect(html).toContain('data-stub="MarkdownText"')
+    expect(html).toContain('second line')
+    const collapsed = render(
+      ExternalSessionMessageView,
+      viewProps(sessionMessageData({ senderId: 'root-1' }), { expanded: false }),
+    )
+    expect(collapsed).toContain(t('node.sessionMessage.unknownParty'))
   })
 
-  it('renders nothing for empty messages', () => {
-    const html = render(ExternalSessionMessageView, viewProps(sessionMessageData({ text: '   ' })))
-    expect(html).toBe('')
-  })
-})
-
-describe('tool content session reference (ADR-0016)', () => {
-  it('renders as a plain labelled text reference, never a link', () => {
-    const call = toolCall({
-      content: [{ type: 'session', sessionId: 'harness-child-abc' } as ToolCallContent],
-    })
-    const html = render(ExternalToolView, viewProps({ call, time: 1 }))
-    expect(html).toContain('data-session-ref="harness-child-abc"')
-    expect(html).not.toContain('<a')
+  it('omits the source when neither party is known and renders nothing for empty messages', () => {
+    const html = render(ExternalSessionMessageView, viewProps(sessionMessageData(), { expanded: false }))
+    expect(html).not.toContain('injectionSource')
+    expect(render(ExternalSessionMessageView, viewProps(sessionMessageData({ text: '   ' })))).toBe('')
   })
 })
 
 describe('DSH delegation rows', () => {
-  function card(patch: Partial<ObservedToolCall>) {
+  function card(patch: Partial<ObservedToolCall>, options: { expanded?: boolean } = {}) {
     return render(
       ExternalToolView,
-      viewProps({
-        call: toolCall({
-          title: 'MCP dsh-ear_native-subagents__dsh_subagent_start',
-          kind: 'other',
-          ...patch,
-        }),
-        time: 1,
-      }),
+      viewProps(
+        toolData(
+          toolCall({
+            title: 'MCP dsh-ear_native-subagents__dsh_subagent_start',
+            kind: 'other',
+            ...patch,
+          }),
+        ),
+        options,
+      ),
     )
   }
-  it('keeps the full call behind a disclosure and separates acceptance from task completion', () => {
+
+  it('renders the start call as a one-line row with the description summary', () => {
+    const html = card(
+      { status: 'pending', rawInput: { description: 'Audit', prompt: 'check <input>' } },
+      { expanded: false },
+    )
+    expect(html).toContain('data-subagent-task="start"')
+    expect(html).toContain('data-icon="agents"')
+    expect(html).toContain(zh['task.start'])
+    expect(html).toContain('Audit')
+    expect(html).toContain('data-task-state="running"')
+  })
+
+  it('renders the details card with badge, fields, and the collapsible prompt group', () => {
     const html = card({
       rawInput: { description: 'Audit', prompt: 'check <input>' },
       rawOutput: { id: 'session-a', state: 'running' },
     })
-    expect(html).toContain('data-subagent-task="start"')
-    expect(html).toContain('Audit')
-    expect(html).not.toContain('check &lt;input&gt;')
-    expect(html).toContain('data-task-state="running"')
-    expect(html).toContain('data-stub="DisclosureRow"')
-    expect(html).not.toContain('session-a')
-    expect(card({ status: 'pending' })).toContain('data-task-state="running"')
-    expect(
-      card({ status: 'failed', content: [{ type: 'content', content: { type: 'text', text: 'denied' } }] }),
-    ).toContain('denied')
+    expect(html).toContain('detailsRoot')
+    expect(html).toContain(zh['task.running'])
+    expect(html).toContain('session-a')
+    expect(html).toContain('<details')
+    expect(html).toContain(zh['task.prompt'])
+    expect(html).toContain('check &lt;input&gt;')
   })
-  it('renders status lists, messages, errors, cancellation and the empty state', () => {
-    const title = 'dsh_subagent_status'
+
+  it('renders status lists with per-task state badges, output, and truncation notes', () => {
     const html = card({
-      title,
+      title: 'dsh_subagent_status',
       rawOutput: {
         structuredContent: {
           tasks: [
@@ -509,28 +604,97 @@ describe('DSH delegation rows', () => {
         },
       },
     })
-    const visible = html
     for (const value of ['all clear', 'Update', 'offline', 'launch failed', zh['task.truncated']])
-      expect(visible).toContain(value)
-    expect(card({ title, rawOutput: { tasks: [] } })).toContain(zh['task.empty'])
-    expect(
-      card({
+      expect(html).toContain(value)
+    expect(html).toContain(zh['task.completed'])
+    expect(html).toContain(zh['task.interrupted'])
+    expect(html).toContain(zh['task.failed'])
+    // Completed output is the markdown prose block, never a bullet line.
+    expect(html).toContain('detailsProse')
+    // Error/diagnostic text renders in the description position.
+    expect(html).toMatch(/detailsDescription[^>]*>offline/)
+    expect(html).toMatch(/detailsDescription[^>]*>launch failed/)
+  })
+
+  it('summarizes multiple tasks with the agents count and none with the empty label', () => {
+    const multi = card(
+      {
+        title: 'dsh_subagent_status',
+        rawOutput: {
+          tasks: [
+            { state: 'running', label: 'a' },
+            { state: 'running', label: 'b' },
+          ],
+        },
+      },
+      { expanded: false },
+    )
+    expect(multi).toContain(t('task.count', { count: 2 }))
+    expect(card({ title: 'dsh_subagent_status', rawOutput: { tasks: [] } }, { expanded: false })).toContain(
+      zh['task.empty'],
+    )
+  })
+
+  it('renders cancellation with the input label or id', () => {
+    const html = card(
+      {
         title: 'Cancel',
         contributedToolId: 'dsh-ear.native-subagents/dsh_subagent_cancel#3',
         rawInput: { id: 'session-a' },
         rawOutput: '{"state":"cancelled"}',
-      }),
-    ).toContain(zh['task.cancelled'])
+      },
+      { expanded: false },
+    )
+    expect(html).toContain(zh['task.cancel'])
+    expect(html).toContain('session-a')
+  })
+
+  it('colours the first error line for failed delegation calls', () => {
+    const html = card(
+      { status: 'failed', content: [{ type: 'content', content: { type: 'text', text: 'denied\nmore' } }] },
+      { expanded: false },
+    )
+    expect(html).toContain('errorSummary')
+    expect(html).toContain('denied')
+    expect(html).not.toContain('more')
+  })
+
+  it('falls back to the IN/OUT card when nothing parses', () => {
+    const html = card({ title: 'dsh_subagent_status', rawOutput: 'unstructured output text' })
+    expect(html).toContain('ioCard')
+    expect(html).toContain('unstructured output text')
+    expect(html).not.toContain('detailsRoot')
+  })
+
+  it('ignores non-delegation titles', () => {
     expect(card({ title: 'dsh_subagent_start_extra' })).not.toContain('data-subagent-task')
   })
-  it('recognizes only complete assistant echoes for DSH child sessions', () => {
-    const text = 'mcp-result:{"id":"session-1","state":"running","name":"worker"}'
-    const echo = (patch: Partial<ExternalMessageChatData>) =>
-      render(ExternalMessageView, viewProps(messageData({ text, ...patch })))
-    expect(echo({})).toContain('data-subagent-task="result"')
-    expect(echo({ text: 'mcp-result:{"tasks":[{"id":"session-a","state":"completed"}]}' })).toContain(
-      zh['task.completed'],
+
+  it('does not report task completion on a successful start RPC without task state', () => {
+    const html = card({
+      status: 'completed',
+      rawInput: { description: 'Check files' },
+      content: [{ type: 'content', content: { type: 'text', text: 'Task accepted' } }],
+    })
+    expect(html).toContain('data-task-state="unknown"')
+    expect(html).toContain(zh['task.unknown'])
+    expect(html).not.toContain(zh['task.completed'])
+  })
+})
+
+describe('delegation echoes', () => {
+  const echo = (patch: Partial<ExternalMessageChatData>) =>
+    render(
+      ExternalMessageView,
+      viewProps(
+        messageData({ text: 'mcp-result:{"id":"session-1","state":"running","name":"worker"}', ...patch }),
+      ),
     )
+
+  it('recognizes only complete assistant echoes for DSH child sessions', () => {
+    const html = echo({})
+    expect(html).toContain('data-subagent-task="result"')
+    expect(html).toContain(zh['task.result'])
     for (const patch of [
       { streaming: true },
       { role: 'user' as const },
@@ -539,18 +703,10 @@ describe('DSH delegation rows', () => {
     ])
       expect(echo(patch)).not.toContain('data-subagent-task')
   })
-})
 
-it('does not report task completion on a successful start RPC without task state', () => {
-  const call = toolCall({
-    title: 'MCP dsh-ear_native-subagents__dsh_subagent_start',
-    kind: 'other',
-    status: 'completed',
-    rawInput: { description: 'Check files' },
-    content: [{ type: 'content', content: { type: 'text', text: 'Task accepted' } }],
+  it('starts open because the echo is the assistant’s answer', () => {
+    const html = echo({})
+    expect(html).toContain('detailsRoot')
+    expect(html).toContain('worker')
   })
-  const html = render(ExternalToolView, viewProps({ call, time: 1 }))
-  expect(html).toContain('data-task-state="unknown"')
-  expect(html).toContain(zh['task.unknown'])
-  expect(html).not.toContain(zh['task.completed'])
 })

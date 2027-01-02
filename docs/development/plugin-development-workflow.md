@@ -26,7 +26,7 @@
 | 测试               | vitest              | 根 `vitest.config.ts` projects：各包 `test/**/*.spec.ts` + `tests/**/*.spec.ts`（`pool: forks`）                                                                                                                                                                               |
 | 覆盖率             | @vitest/coverage-v8 | `pnpm test:coverage` 写 `coverage/coverage-summary.json`；`scripts/check-coverage.mjs` 对照 `coverage-baseline.json` 做非回归门禁                                                                                                                                              |
 | 架构边界           | tsc API             | `scripts/check-architecture.mjs` + `architecture.rules.json`；`tests/architecture/` 存负向 fixture 与真实仓库正向测试                                                                                                                                                          |
-| Git 钩子           | lefthook            | `lefthook.yml` + `scripts/install-lefthook.mjs`（`pnpm hooks:install` 手动安装到 worktree 本地）                                                                                                                                                                               |
+| Git 钩子           | lefthook            | `lefthook.yml` + `scripts/install-lefthook.mjs`（`pnpm hooks:install` 手动安装到 worktree 本地）；commit-msg 钩子拒绝携带 AI 署名的提交信息（`Co-authored-by: Claude` 之类的 trailer、`Generated with …` 行），存量 clone 需重跑 `pnpm hooks:install` 才会装上该钩子           |
 
 源码里的相对导入写 `.ts` 后缀（`./compat.ts`）：tsc 以 `rewriteRelativeImportExtensions` 重写为 `.js`，tsdown 在打包时直接解析。
 

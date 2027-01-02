@@ -89,6 +89,12 @@ export interface ExternalReasoningChatData {
 /** Latest merged snapshot of one observed tool call. */
 export interface ExternalToolChatData {
   readonly call: ObservedToolCall
+  /**
+   * The owning turn closed while the call was still pending/in-progress:
+   * nothing will settle it anymore, so the row renders stopped instead of
+   * shimmering forever.
+   */
+  readonly stopped: boolean
   readonly time: number
 }
 
@@ -165,6 +171,28 @@ function contextLocation(context: ConversationNodeContext): ConversationLocation
 function turnIsOpen(location: ConversationLocation): boolean {
   if (location.kind !== 'turn' && location.kind !== 'step') return false
   return location.turn.status === 'open'
+}
+
+/** The owning turn's durable end reason, when the Location resolves to a closed turn. */
+function turnEndReason(location: ConversationLocation) {
+  if (location.kind !== 'turn' && location.kind !== 'step') return undefined
+  return location.turn.end?.data?.reason
+}
+
+/**
+ * Outcome-notice suppression: the Host closes every runtime turn with a
+ * native turn/end, whose own process row already carries error, max-tokens,
+ * and interrupted reasons. While the turn is still open the native closing
+ * reason is not decided yet, so the notice waits instead of duplicating it.
+ */
+function noticeCoveredNatively(location: ConversationLocation): boolean {
+  if (location.kind !== 'turn' && location.kind !== 'step') return false
+  if (location.turn.status === 'open') return true
+  const reason = turnEndReason(location)
+  return (
+    reason !== undefined &&
+    (reason.kind === 'error' || reason.kind === 'max-tokens' || reason.kind === 'interrupted')
+  )
 }
 
 /**
@@ -311,8 +339,13 @@ export const externalToolDefinition: ConversationNodeDefinition<ExternalCallStat
   buildViewNode: (context) => {
     const state = context.state
     if (state === undefined) return null
+    const location = contextLocation(context)
+    const turnClosed =
+      (location.kind === 'turn' || location.kind === 'step') && location.turn.status === 'closed'
+    const unsettled = state.call.status === 'pending' || state.call.status === 'in-progress'
     return externalNode(context, 'external-tool', state.firstSeq - 0.1, {
       call: state.call,
+      stopped: turnClosed && unsettled,
       time: state.time,
     })
   },
@@ -367,7 +400,12 @@ export const externalTurnNoticeDefinition: ConversationNodeDefinition<ExternalTu
   buildViewNode: (context) => {
     const state = context.state
     if (state === undefined) return null
-    // Turn/runtime outcomes stay visible like native turn-error rows.
+    // Cancelled turns always render: their row is only the quiet stopped tag.
+    // Every other outcome defers to the native turn-end process row, which the
+    // Host closes with the matching error/max-tokens/interrupted reason.
+    if (state.outcome.kind !== 'cancelled' && noticeCoveredNatively(contextLocation(context))) {
+      return null
+    }
     return externalNode(
       context,
       'external-notice',
@@ -404,6 +442,22 @@ export const externalStatusDefinition: ConversationNodeDefinition<ExternalStatus
     // Only failures earn a timeline row; healthy transitions live in the
     // header badge through the session projection instead.
     if (state.state !== 'failed' && state.failure === undefined) return null
+    // While the owning turn is still open the native turn-error row has not
+    // decided yet — the plugin row would only flash red ahead of it. Once
+    // closed, the native row already carries this failure verbatim when the
+    // Host closed the turn with the same message.
+    const location = contextLocation(context)
+    if ((location.kind === 'turn' || location.kind === 'step') && location.turn.status === 'open') {
+      return null
+    }
+    const reason = turnEndReason(location)
+    if (
+      state.failure !== undefined &&
+      reason?.kind === 'error' &&
+      reason.error?.message === state.failure.message
+    ) {
+      return null
+    }
     return externalNode(
       context,
       'external-notice',

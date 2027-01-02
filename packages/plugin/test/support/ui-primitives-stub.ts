@@ -117,6 +117,22 @@ export function TerminalBlock(props: StubProps) {
   )
 }
 
+/** diffTotals → count +/- lines across hunks, enough for row-level totals. */
+export function diffTotals(diffs: readonly { oldText: string | null; newText: string }[]) {
+  let added = 0
+  let removed = 0
+  for (const diff of diffs) {
+    const oldLines = diff.oldText === null ? 0 : diff.oldText.split('\n').length
+    const newLines = diff.newText.split('\n').length
+    if (newLines >= oldLines) {
+      added += newLines - oldLines
+    } else {
+      removed += oldLines - newLines
+    }
+  }
+  return { added, removed }
+}
+
 /** Menu → anchor plus selectable rows while open. */
 export function Menu(props: StubProps) {
   const items = Array.isArray(props.items) ? props.items : []
@@ -344,6 +360,11 @@ const icon = (name: string) => {
 }
 
 export const IconApiOutlineRegular = icon('api')
+export const IconBrowseOutlineRegular = icon('browse')
+export const IconChecklistOutlineRegular = icon('checklist')
+export const IconPaperPlaneOutlineRegular = icon('paper-plane')
+export const IconPlayOutlineRegular = icon('play')
+export const IconSparkleRegular = icon('sparkle')
 export const IconAgentsOutlineRegular = icon('agents')
 export const IconBranchOutlineRegular = icon('branch')
 export const IconCheckCircleFillRegular = icon('check-circle')

@@ -647,7 +647,14 @@ describe('ExternalRuntimeDock handoff redirect', () => {
     vi.mocked(workspace.openSession).mockClear()
     const { props } = dockProps(externalProjection({ handoffError: 'harness spawn failed' }))
     render(<ExternalRuntimeDock {...(props as unknown as ExternalRuntimeDockProps)} />)
-    expect(screen.getByRole('alert').textContent).toBe('harness spawn failed')
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toContain('harness spawn failed')
+    expect(alert.className).toContain('turnErrorRow')
+    expect(alert.querySelector('[data-stub="StateDot"]')?.getAttribute('data-state')).toBe('error')
+    expect(alert.hasAttribute('data-external-runtime-error')).toBe(true)
+    // The failure is the secondary message, not an all-bold red title.
+    expect(alert.querySelector('[class*="turnErrorTitle"]')).toBeNull()
+    expect(alert.querySelector('[class*="turnErrorMessage"]')?.textContent).toContain('harness spawn failed')
     expect(workspace.openSession).not.toHaveBeenCalled()
   })
 
@@ -703,6 +710,41 @@ describe('HarnessChildBadge (ADR-0016)', () => {
     expect(document.querySelector('[data-harness-child-activity]')?.textContent).toBe(
       t('child.activity.running'),
     )
+    expect(
+      document
+        .querySelector('[data-harness-child-activity] [data-stub="StateDot"]')
+        ?.getAttribute('data-state'),
+    ).toBe('ongoing')
+  })
+
+  it('maps activity to the native StateDot states', async () => {
+    const { client } = clientMock()
+    const cases: [string, string][] = [
+      ['requires-action', 'warning'],
+      ['idle', 'done'],
+      ['disconnected', 'idle'],
+      ['unknown', 'idle'],
+      ['unconfirmed', 'idle'],
+    ]
+    for (const [activity, dot] of cases) {
+      cleanup()
+      render(<HarnessChildBadge {...badgeProps(childProjection({ activity: activity as never }), client)} />)
+      expect(
+        document
+          .querySelector('[data-harness-child-activity] [data-stub="StateDot"]')
+          ?.getAttribute('data-state'),
+      ).toBe(dot)
+    }
+  })
+
+  it('renders the stop button with the native composer stop glyph and its label', async () => {
+    const { client } = clientMock()
+    render(<HarnessChildBadge {...badgeProps(childProjection(), client)} />)
+    const button = document.querySelector('[data-harness-child-stop]')
+    expect(button?.textContent).toContain(t('child.stop'))
+    expect(button?.querySelector('svg rect')).not.toBeNull()
+    expect(button?.getAttribute('data-variant')).toBe('ghost')
+    expect(button?.getAttribute('data-size')).toBe('sm')
   })
 
   it('returns null for sessions without the harnessChild marker', () => {

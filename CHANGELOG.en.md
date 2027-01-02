@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - Virtual models are refused as the deployment default at the write, instead of being saved and then restored.
+- Tool, reasoning, plan, and subagent rows now look like the native ones: single-line collapsed rows, clickable file-path summaries, and subagent tasks with state badges in a details card.
+- Stopping a turn no longer draws a bordered notice: a quiet "Stopped" tag continues the partial reply, and unfinished tool rows read stopped.
+- Turn failures and limits show once — through the native turn row, with no duplicated error rows.
 
 ### Fixed
 

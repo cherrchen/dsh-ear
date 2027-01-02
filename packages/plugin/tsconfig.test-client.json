@@ -18,6 +18,7 @@
     "test/client-views.spec.tsx",
     "test/support/ui-primitives-stub.ts",
     "src/client/css-modules.d.ts",
+    "test/client-row-chrome.dom.spec.tsx",
     "test/client-runtime-settings.dom.spec.tsx"
   ]
 }
